@@ -129,6 +129,11 @@ it is.
   same size in the arm; otherwise the parts are counted and the count drops.
 - A call whose answer fills the last field of a new box is given the field's
   address and made a tail call, so a list is rebuilt in constant stack.
+- `s.set(i, x)` on a span the call owns answers the same span where it was.
+  Its array is written in place when the span is its one owner, and the span
+  is rewritten to hold a copy first otherwise; so a copy of a span is given
+  three words of its own, which no other owner shares.
+
 - A variable owns its value: a parameter, a `let`, a name a pattern binds. So
   does the call for a value it just made.
 - The last use of a value hands it on, and counts nothing: to a callee as an
