@@ -117,9 +117,15 @@ and evaluation is strict, so no cycle of boxes can form, and counting frees
 everything.
 
 Counts follow Perceus (Reinking, Xie, de Moura and Leijen, "Perceus: garbage
-free reference counting with reuse", 2021), without its reuse of freed blocks:
-a value moves by default, and is counted only where it has to be.
+free reference counting with reuse", 2021): a value moves by default, is
+counted only where it has to be, and a block with one owner is reused where
+it is.
 
+- A box that a `match` takes apart is let go of there. If its count was one,
+  its parts move out uncounted and its block is kept for the next box of the
+  same size in the arm; otherwise the parts are counted and the count drops.
+- A call whose answer fills the last field of a new box is given the field's
+  address and made a tail call, so a list is rebuilt in constant stack.
 - A variable owns its value: a parameter, a `let`, a name a pattern binds. So
   does the call for a value it just made.
 - The last use of a value hands it on, and counts nothing: to a callee as an
