@@ -788,6 +788,40 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_each_way_a_review_found_a_count_lost(self) -> None:
         # One small program for each miscompile an independent review found.
+        untaken_block = (
+            # A block kept at a match that no box of its size takes is freed
+            # on entry to the arm, so the arm's last call is still the
+            # function's last: a million cells go by in constant stack, and a
+            # call fills the last field of a cell of another size.
+            textwrap.dedent("""\
+                enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }
+
+                struct G
+
+                impl G =
+                    def build(n: Int32, acc: &List<Int32>) -> &List<Int32> =
+                        if n == 0 then acc else G.build(n - 1, &List.Cons { head = n, tail = acc })
+                    def len<T: Any>(xs: &List<T>, acc: Int32) -> Int32 =
+                        match xs with
+                        | List.Nil -> acc
+                        | List.Cons { head = _, tail } -> G.len(tail, acc + 1)
+                    def widen(xs: &List<Int32>, acc: &List<Int64>) -> &List<Int64> =
+                        match xs with
+                        | List.Nil -> acc
+                        | List.Cons { head, tail } ->
+                            G.widen(tail, &List.Cons { head = Int64(head), tail = acc })
+                    def map64(xs: &List<Int32>) -> &List<Int64> =
+                        match xs with
+                        | List.Nil -> &List.Nil
+                        | List.Cons { head, tail } ->
+                            &List.Cons { head = Int64(head), tail = G.map64(tail) }
+                """),
+            textwrap.dedent("""\
+                show(G.len(G.widen(G.build(1000000, &List.Nil), &List.Nil), 0));
+                show(G.len(G.map64(G.build(1000000, &List.Nil)), 0))
+                """),
+            "1000000\n1000000\n",
+        )
         field_by_name = (
             # A field of `self` read by its name is a part of `self`: a
             # number read first leaves the rest for the operands after it.
@@ -807,6 +841,7 @@ class BackendTests(unittest.TestCase):
             "2:account-number-2\n",
         )
         modes = {
+            "a kept block no box takes": untaken_block,
             "a field read by its name": field_by_name,
         }
         for mode, (declarations, body, printed) in modes.items():
@@ -815,6 +850,149 @@ class BackendTests(unittest.TestCase):
                     self.assertEqual(
                         run(main_program(body, declarations), arch), printed
                     )
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_a_box_with_one_owner_is_reused(self) -> None:
+        # Each case ends with no block left allocated, whether the boxes it
+        # takes apart have one owner, and are reused, or several, and are not.
+        declarations = textwrap.dedent("""\
+            enum List = Nil | Cons { head: Int32, tail: &List }
+
+            enum Tree = Leaf | Node { left: &Tree, name: Text, right: &Tree }
+
+            struct L
+
+            impl L =
+                def build(n: Int32, acc: &List) -> &List =
+                    if n == 0 then acc else L.build(n - 1, &List.Cons { head = n, tail = acc })
+                def map(xs: &List) -> &List =
+                    match xs with
+                    | List.Nil -> &List.Nil
+                    | List.Cons { head, tail } -> &List.Cons { head = head * 10, tail = L.map(tail) }
+                def sum(xs: &List, acc: Int32) -> Int32 =
+                    match xs with
+                    | List.Nil -> acc
+                    | List.Cons { head, tail } -> L.sum(tail, acc + head)
+                def shared(xs: &List) -> Int32 = L.sum(L.map(xs), 0) + L.sum(xs, 0)
+                def tails(xs: &List) -> &List =
+                    match xs with
+                    | List.Nil -> &List.Nil
+                    | List.Cons { tail } -> tail
+                def firsts(xs: &List) -> &List =
+                    match xs with
+                    | List.Cons { head, tail = _ } -> &List.Cons { head = head, tail = &List.Nil }
+                    | _ -> &List.Nil
+                def rename(tree: &Tree, to: Text) -> &Tree =
+                    match tree with
+                    | Tree.Leaf -> &Tree.Leaf
+                    | Tree.Node { left, name = _, right } ->
+                        &Tree.Node { left = L.rename(left, to), name = to, right = L.rename(right, to) }
+                def names(tree: &Tree, so_far: Text) -> Text =
+                    match tree with
+                    | Tree.Leaf -> so_far
+                    | Tree.Node { left, name, right } -> L.names(right, L.names(left, so_far).concat(name))
+            """)
+
+        def node(name: str) -> str:
+            return f'&Tree.Node {{ left = &Tree.Leaf, name = fmt("{name}{{}}", 1), right = &Tree.Leaf }}'
+
+        cases = {
+            "L.sum(L.map(L.build(5, &List.Nil)), 0)": "150",
+            "L.shared(L.build(5, &List.Nil))": "165",
+            "let xs = L.build(4, &List.Nil) in L.sum(L.map(xs), 0) + L.sum(L.map(xs), 0)": "200",
+            "L.sum(L.tails(L.build(5, &List.Nil)), 0)": "14",
+            "L.sum(L.firsts(L.build(5, &List.Nil)), 0)": "1",
+            f'L.names(L.rename(&Tree.Node {{ left = {node("a")}, name = fmt("b{{}}", 2), right = {node("c")} }}, fmt("x{{}}", 0)), "")': "x0x0x0",
+            f'let t = {node("a")} in L.names(L.rename(t, "z"), "").concat(L.names(t, ""))': "za1",
+        }
+        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        expected = "".join(f"{answer}\n" for answer in cases.values())
+        program = main_program(body, declarations)
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                self.assertEqual(run(program, arch), expected)
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_a_box_is_rebuilt_where_it_was_taken_apart(self) -> None:
+        # A box with one owner is rebuilt in its own block, and a call whose
+        # answer fills its last field writes it there itself, as a tail call:
+        # `ones` walks a million cells in constant stack. Each case ends with
+        # no block left allocated.
+        declarations = textwrap.dedent("""\
+            enum List = Nil | Cons { head: Int32, tail: &List }
+
+            struct Node { left: Option<&Node>, key: Int32, right: Option<&Node> }
+
+            struct W
+
+            impl W =
+                def build(n: Int32, acc: &List) -> &List =
+                    if n == 0 then acc else W.build(n - 1, &List.Cons { head = n, tail = acc })
+                def eat(xs: &List, acc: Int32) -> Int32 =
+                    match xs with
+                    | List.Nil -> acc
+                    | List.Cons { head, tail } -> W.eat(tail, acc + head)
+                def ones(xs: &List) -> &List =
+                    match xs with
+                    | List.Nil -> &List.Nil
+                    | List.Cons { head = _, tail } -> &List.Cons { head = 1, tail = W.ones(tail) }
+                def keep_if(xs: &List, keep: Bool) -> &List =
+                    match xs with
+                    | List.Nil -> &List.Nil
+                    | List.Cons { head, tail } ->
+                        if keep then &List.Cons { head = head + 10, tail = tail } else tail
+                def check(xs: &List, look: Bool) -> Bool =
+                    match xs with
+                    | List.Nil -> false
+                    | List.Cons { head, tail } ->
+                        look and W.eat(&List.Cons { head = head, tail = tail }, 0) > 5
+                def twin(xs: &List) -> &List =
+                    match xs with
+                    | List.Nil -> &List.Nil
+                    | List.Cons { head, tail } ->
+                        &List.Cons { head = head, tail = &List.Cons { head = head, tail = tail } }
+                def total(xs: &List) -> &List =
+                    match xs with
+                    | List.Nil -> &List.Nil
+                    | List.Cons { head, tail } -> &List.Cons { head = W.eat(tail, head), tail = &List.Nil }
+                def insert(tree: Option<&Node>, key: Int32) -> Option<&Node> =
+                    match tree with
+                    | Option.None ->
+                        Option.Some { value = &Node { left = Option.None, key = key, right = Option.None } }
+                    | Option.Some { value } -> W.inserted(value, key)
+                def inserted(node: &Node, key: Int32) -> Option<&Node> =
+                    match node with
+                    | Node { left, key = at, right } ->
+                        if key < at then
+                            Option.Some { value = &Node { left = W.insert(left, key), key = at, right = right } }
+                        else
+                            Option.Some { value = &Node { left = left, key = at, right = W.insert(right, key) } }
+                def fill(n: Int32, tree: Option<&Node>) -> Option<&Node> =
+                    if n == 0 then tree else W.fill(n - 1, W.insert(tree, (n * 37) % 101))
+                def keys(tree: Option<&Node>, so_far: Int32) -> Int32 =
+                    match tree with
+                    | Option.None -> so_far
+                    | Option.Some { value } -> W.keys_of(value, so_far)
+                def keys_of(node: &Node, so_far: Int32) -> Int32 =
+                    match node with
+                    | Node { left, key, right } -> W.keys(right, W.keys(left, so_far) * 3 % 1000003 + key)
+            """)
+        cases = {
+            "W.eat(W.ones(W.build(1000000, &List.Nil)), 0)": "1000000",
+            "W.eat(W.keep_if(W.build(3, &List.Nil), true), 0)": "16",
+            "W.eat(W.keep_if(W.build(3, &List.Nil), false), 0)": "5",
+            "if W.check(W.build(3, &List.Nil), true) then 1 else 0": "1",
+            "if W.check(W.build(3, &List.Nil), false) then 1 else 0": "0",
+            "W.eat(W.twin(W.build(2, &List.Nil)), 0)": "4",
+            "W.eat(W.total(W.build(4, &List.Nil)), 0)": "10",
+            "W.keys(W.fill(100, Option.None), 0)": "642264",
+        }
+        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        expected = "".join(f"{answer}\n" for answer in cases.values())
+        program = main_program(body, declarations)
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                self.assertEqual(run(program, arch), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_memory_values_are_passed_where_they_are(self) -> None:
