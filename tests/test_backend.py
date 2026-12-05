@@ -788,6 +788,34 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_each_way_a_review_found_a_count_lost(self) -> None:
         # One small program for each miscompile an independent review found.
+        lent_part = (
+            # A first field, and the bytes of a text, stand at their owner's
+            # own address. At the owner's last use they are not lent: the
+            # owner is released before the call.
+            textwrap.dedent("""\
+                struct Person { name: Text, title: Text }
+
+                struct M
+
+                impl M =
+                    def greet(name: Text) -> Text = fmt("hello {} and {}!", fmt("{}", 12345678), name)
+                    def last_arg(p: Person) -> Text = M.greet(p.name)
+                    def two(a: Text, b: Text) -> Text = fmt("{}/{}", a, b)
+                    def person(n: Int32) -> Person =
+                        Person { name = fmt("name-number-{}", n), title = fmt("title-number-{}", n) }
+                    def count(bytes: Span<UInt8>) -> Text = fmt("{}:{}", fmt("{}", 12345678), bytes[0])
+
+                impl Person =
+                    def describe(self) -> Text = M.two(name, title)
+                """),
+            textwrap.dedent("""\
+                show(M.last_arg(M.person(1)));
+                show(M.person(2).describe());
+                (let t = fmt("abcdefghij{}", 1) in show(M.count(t.utf8())));
+                show(fmt("abcdefghij{}", 1) == fmt("abcdefghiJ{}", 1))
+                """),
+            "hello 12345678 and name-number-1!\nname-number-2/title-number-2\n12345678:97\nfalse\n",
+        )
         untaken_block = (
             # A block kept at a match that no box of its size takes is freed
             # on entry to the arm, so the arm's last call is still the
@@ -841,6 +869,7 @@ class BackendTests(unittest.TestCase):
             "2:account-number-2\n",
         )
         modes = {
+            "a part of a value at its last use, lent": lent_part,
             "a kept block no box takes": untaken_block,
             "a field read by its name": field_by_name,
         }
