@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
+import fuzz
+
 from snail import ast, dist, lir, lower, modules, parser, source, vocab, wasm
 from snail.excepts import UserError
 from snail.parser import ParseError
@@ -786,6 +788,58 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("@release", code)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_a_span_is_set_where_it_is_unless_it_is_shared(self) -> None:
+        # `set` writes into a span's array when the call owns the span and
+        # nothing else refers to the array, and the answer is the span where
+        # it was: a loop that sets one value each time copies nothing. A span
+        # that is used again afterwards is as it was. Each case ends with no
+        # block left allocated.
+        declarations = textwrap.dedent("""\
+            struct V
+
+            impl V =
+                def texts(n: USize) -> Span<Text> = Span<Text>.make(n, |i| fmt("s{}", i))
+                def all(xs: Span<Text>, i: USize, acc: Text) -> Text =
+                    if i == xs.len() then acc else V.all(xs, i + 1, acc.concat(xs[i]))
+                def bump(n: Int32, v: Span<Int32>) -> Span<Int32> =
+                    if n == 0 then v else V.bump(n - 1, v.set(0, v[0] + 1))
+                def marked(n: USize, v: Span<Text>) -> Span<Text> =
+                    if n == 0 then v else V.marked(n - 1, v.set(n - 1, v[n - 1].concat("!")))
+                def count(n: Int32, seed: UInt32, c: Span<Int32>) -> Span<Int32> =
+                    if n == 0 then c
+                    else
+                        let next = seed * 1664525 + 1013904223 in
+                        let at = USize((next >> 8) % 4) in
+                        V.count(n - 1, next, c.set(at, c[at] + 1))
+            """)
+        cases = {
+            "V.bump(100000, Span<Int32>.make(1, |i| 0))[0]": "100000",
+            "(let v = Span<Int32>.make(3, |i| Int32(i)) in let w = v.set(0, 9) in v[0] + w[0] + w[2])": "11",
+            'V.all(V.texts(3).set(1, "new"), 0, "")': "s0news2",
+            # The new value is worked out before the old one is let go of.
+            'V.all(V.marked(2, V.texts(2)), 0, "")': "s0!s1!",
+            '(let v = V.texts(2) in let w = v.set(0, "new") in fmt("{}{}{}", V.all(v, 0, ""), w[0], w[1]))': "s0s1news1",
+            # A part of a span is set in the array the whole span refers to.
+            'V.all(V.texts(4).subspan(1, 2).set(0, "new"), 0, "")': "news2",
+            '(let v = V.texts(3) in V.all(v.subspan(1, 2).set(0, "new"), 0, "").concat(V.all(v, 0, "")))': "news2s0s1s2",
+            # A span used again holds a span of its own, which a later `set`
+            # of the other does not rewrite: here, in a callee, in a closure.
+            '(let s = V.texts(2) in let keep = s in let t = s.set(0, "x") in V.all(keep, 0, "").concat(V.all(t, 0, "")))': "s0s1xs1",
+            '(let s = V.texts(2) in let t = V.marked(2, s) in V.all(s, 0, "").concat(V.all(t, 0, "")))': "s0s1s0!s1!",
+            '(let s = V.texts(2) in let t = s.set(0, "x") in let u = s.set(1, "y") in V.all(t, 0, "").concat(V.all(u, 0, "")))': "xs1s0y",
+            '(let s = V.texts(2) in let f = || V.all(s.set(0, "c"), 0, "") in f().concat(f()))': "cs1cs1",
+            '(let empty = Span<Int32>.make(4, |i| 0) in let first = V.count(1000, 1, empty) in let snapshot = first in let second = V.count(1000, 7, first) in fmt("{} {} {}", empty[0], snapshot[0], second[0]))': "0 251 501",
+            # A closure that passes what it captures on as its last call.
+            '(let v = V.texts(3) in (|i: USize| V.all(v, i, ""))(1))': "s1s2",
+            '(let v = V.texts(3) in let f = |i: USize| V.all(v, i, "") in f(0).concat(f(2)))': "s0s1s2s2",
+        }
+        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        printed = "".join(f"{answer}\n" for answer in cases.values())
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                self.assertEqual(run(main_program(body, declarations), arch), printed)
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_each_way_a_review_found_a_count_lost(self) -> None:
         # One small program for each miscompile an independent review found.
         lent_part = (
@@ -815,6 +869,22 @@ class BackendTests(unittest.TestCase):
                 show(fmt("abcdefghij{}", 1) == fmt("abcdefghiJ{}", 1))
                 """),
             "hello 12345678 and name-number-1!\nname-number-2/title-number-2\n12345678:97\nfalse\n",
+        )
+        copied_span = (
+            # A span mentioned before a later operand hands it away is a copy
+            # with three words of its own, which `set` may rewrite.
+            textwrap.dedent("""\
+                struct V
+
+                impl V =
+                    def ints(n: USize) -> Span<Int32> = Span<Int32>.make(n, |i| Int32(i) + 5)
+                    def sum(v: Span<Int32>) -> Int32 = v[0] * 10 + v[1]
+                """),
+            textwrap.dedent("""\
+                (let v = V.ints(2) in show(V.sum((v).set(0, 100)) + V.sum(v)));
+                (let v = V.ints(2) in let k = |s: Span<Int32>| V.sum(s.set(0, 100)) in show(k(v) + V.sum(v)))
+                """),
+            "1062\n1062\n",
         )
         untaken_block = (
             # A block kept at a match that no box of its size takes is freed
@@ -870,6 +940,7 @@ class BackendTests(unittest.TestCase):
         )
         modes = {
             "a part of a value at its last use, lent": lent_part,
+            "a span copied where its variable stands": copied_span,
             "a kept block no box takes": untaken_block,
             "a field read by its name": field_by_name,
         }
@@ -879,6 +950,17 @@ class BackendTests(unittest.TestCase):
                     self.assertEqual(
                         run(main_program(body, declarations), arch), printed
                     )
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_random_programs_print_what_they_must(self) -> None:
+        # Forty random expressions a program over texts, spans, lists and a
+        # struct, each made with the text it must print. Before the fixes
+        # above, each of these seeds printed something else or lost a block;
+        # `tests/fuzz.py SEED ROUNDS` runs as many more as wanted.
+        for seed in (6, 8, 12):
+            declarations, body, printed = fuzz.program(seed, 40)
+            with self.subTest(seed=seed):
+                self.assertEqual(run(main_program(body, declarations)), printed)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_a_box_with_one_owner_is_reused(self) -> None:
@@ -920,6 +1002,10 @@ class BackendTests(unittest.TestCase):
                     match tree with
                     | Tree.Leaf -> so_far
                     | Tree.Node { left, name, right } -> L.names(right, L.names(left, so_far).concat(name))
+                def sets(n: Int32, xs: Span<Text>) -> Span<Text> =
+                    if n == 0 then xs else L.sets(n - 1, xs.set(USize(n - 1), fmt("t{}", n)))
+                def join(xs: Span<Text>, i: USize, acc: Text) -> Text =
+                    if i == xs.len() then acc else L.join(xs, i + 1, acc.concat(xs[i]))
             """)
 
         def node(name: str) -> str:
@@ -933,6 +1019,9 @@ class BackendTests(unittest.TestCase):
             "L.sum(L.firsts(L.build(5, &List.Nil)), 0)": "1",
             f'L.names(L.rename(&Tree.Node {{ left = {node("a")}, name = fmt("b{{}}", 2), right = {node("c")} }}, fmt("x{{}}", 0)), "")': "x0x0x0",
             f'let t = {node("a")} in L.names(L.rename(t, "z"), "").concat(L.names(t, ""))': "za1",
+            'let xs = Span<Text>.make(3, |i| fmt("s{}", i)) in L.join(L.sets(3, xs), 0, "")': "t1t2t3",
+            'let xs = Span<Text>.make(3, |i| fmt("s{}", i)) in L.join(L.sets(2, xs), 0, "").concat(L.join(xs, 0, ""))': "t1t2s2s0s1s2",
+            'let xs = Span<Text>.make(4, |i| fmt("s{}", i)) in L.join(xs.subspan(1, 2).set(0, "new"), 0, "").concat(L.join(xs, 0, ""))': "news2s0s1s2s3",
         }
         body = "\n".join(f"show({case});" for case in cases) + "\n()"
         expected = "".join(f"{answer}\n" for answer in cases.values())
