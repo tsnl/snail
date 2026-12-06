@@ -60,7 +60,9 @@ __all__ = ["lower"]
 
 
 def lower(
-    sources: tuple[modules.Source, ...], entry: str, arch: vocab.Arch = "wasm32"
+    sources: tuple[modules.Source, ...],
+    entry: str,
+    arch: vocab.Arch,
 ) -> lir.Module:
     program = Program(Context(declare(sources), pointer_type(arch)))
     program.lower_declarations()
@@ -214,7 +216,11 @@ class Program:
         self.export_main(root.name, result)
 
     def lower_method(
-        self, node: ast.Def, types: Scope, name: str, module: t.Module
+        self,
+        node: ast.Def,
+        types: Scope,
+        name: str,
+        module: t.Module,
     ) -> lir.Function:
         parameters, result = self.parameter_and_result_types(node, types)
         slots = Slots(self.pointer)
@@ -231,7 +237,9 @@ class Program:
         return lir.Function(name, taken, returned, body, frame=slots.frame)
 
     def parameter_and_result_types(
-        self, node: ast.Def, types: Scope
+        self,
+        node: ast.Def,
+        types: Scope,
     ) -> tuple[tuple[tuple[str, t.Type], ...], t.Type]:
         self_type = types["Self"]
         assert not isinstance(self_type, t.StructDecl | t.EnumDecl | t.TraitDecl)
