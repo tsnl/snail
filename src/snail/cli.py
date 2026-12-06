@@ -71,22 +71,26 @@ class Options:
 def compile_program(options: Options) -> None:
     """Go as far as `--emit` asks, and write or run what is there."""
     path, output, parser = options.path, options.output, Parser()
+
     tree = parser.parse(source.File(path=path, text=path.read_bytes().decode("utf-8")))
     if options.emit == "ast":
         text = pformat(tree, sort_dicts=False) + "\n"
         return write_output(output.with_suffix(".ast"), text)
+
     module = lower.lower(modules.load(path, parser), options.entry, options.arch)
-    if options.emit == "check":
-        return None
     if options.emit == "lir":
         return write_output(output.with_suffix(".lir"), lir.format_lir(module))
+
     wat = wasm.emit(module)
     if options.emit == "wat":
         return write_output(output.with_suffix(".wat"), wat)
+
     bundle = dist.build(wat, output, options.target, tree.loc)
     if options.command == "run":
         raise SystemExit(dist.execute(bundle, tree.loc))
+
     print(bundle.entry)
+
     return None
 
 
@@ -106,7 +110,7 @@ def configure_arguments(parser: argparse.ArgumentParser) -> None:
         help="how wide an address is; USize follows it",
     )
     parser.add_argument(
-        "--emit", choices=("ast", "check", "lir", "wat", "bundle"), default="bundle"
+        "--emit", choices=("ast", "lir", "wat", "bundle"), default="bundle"
     )
 
 
