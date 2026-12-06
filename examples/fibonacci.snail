@@ -4,16 +4,7 @@ struct Fibonacci
 
 impl Fibonacci =
     def main() =
-        Fibonacci.print_fn_until(40)
-
-    def print_fn_until(n: Int64) =
-        if n < 0 then
-            ()
-        else
-            let _ = Fibonacci.print_fn(n) in
-            Fibonacci.print_fn_until(n - 1)
-
-    def print_fn(n: Int64) =
+        let n: Int64 = 40 in
         Print.print(fmt("fibonacci({}) = {}\n", n, Fibonacci.fn(n)))
 
     def fn(n: Int64) -> Int64 =

@@ -2345,7 +2345,7 @@ class BackendTests(unittest.TestCase):
         examples = Path(__file__).parent.parent / "examples"
         entries = {
             "arrays_records": ("CollectionDemo", "first 10, total 60\n"),
-            "fibonacci": ("Fibonacci", "969323029\n"),
+            "fibonacci": ("Fibonacci", "fibonacci(40) = 102334155\n"),
             "generics": ("GenericDemo", "42 hello\n"),
             "hello_world": ("HelloWorld", "Hello, world!\n"),
             "traits": ("TraitDemo", "origin-ish (2, 3)\n"),
