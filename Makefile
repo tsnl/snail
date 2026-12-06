@@ -8,7 +8,7 @@ default: sync check
 #
 
 sync: tree-sitter-snail
-	uv sync --reinstall-package tree-sitter-snail
+	uv sync --all-extras --reinstall-package tree-sitter-snail
 
 tree-sitter-snail:
 	cd tree-sitter-snail && tree-sitter generate
@@ -21,6 +21,9 @@ wheel: sync
 
 # Development
 #
+
+test: sync
+	uv run --locked pytest tests/
 
 check: sync
 	uv run --locked ruff check .
