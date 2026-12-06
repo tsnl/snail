@@ -64,6 +64,7 @@ def library() -> tuple[Source, ...]:
     )
 
 
+@cache
 def prelude() -> Source:
     """The library module that every module imports whole."""
     return next(s for s in library() if s.name == f"{LIBRARY.name}.prelude")
