@@ -62,7 +62,7 @@ __all__ = ["lower"]
 def lower(
     sources: tuple[modules.Source, ...],
     entry: str,
-    arch: vocab.Arch,
+    arch: vocab.Arch = "wasm32",
 ) -> lir.Module:
     program = Program(Context(declare(sources), pointer_type(arch)))
     program.lower_declarations()
