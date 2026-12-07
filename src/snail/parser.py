@@ -24,7 +24,7 @@ class ParseError(UserError):
 
 @dataclass(frozen=True)
 class Parser:
-    """Reuse one Tree-sitter parser across independent source files."""
+    """Reuse one Tree-sitter parser across independent modules."""
 
     tree_sitter_parser: tree_sitter.Parser = field(
         default_factory=lambda: tree_sitter.Parser(
@@ -32,13 +32,13 @@ class Parser:
         )
     )
 
-    def parse(self, source: source.File) -> ast.File:
+    def parse(self, module: source.Module) -> ast.Module:
         """Parse the supplied text without performing file I/O."""
-        root = self.tree_sitter_parser.parse(source.text.encode("utf-8")).root_node
-        builder = Builder(source, source.text.encode("utf-8"), doc_comments(root))
+        root = self.tree_sitter_parser.parse(module.text.encode("utf-8")).root_node
+        builder = Builder(module, module.text.encode("utf-8"), doc_comments(root))
         check_syntax(root, builder)
         result = builder.build(root)
-        if not isinstance(result, ast.File):
+        if not isinstance(result, ast.Module):
             raise NotImplementedError()
         return result
 
@@ -160,7 +160,7 @@ class Fields:
 class Builder:
     """Build syntax nodes; `notes` holds every doc comment, in source order."""
 
-    file: source.File
+    module: source.Module
     data: bytes
     notes: tuple[tree_sitter.Node, ...]
 
@@ -176,8 +176,8 @@ class Builder:
 
     def build_declaration(self, of: Fields) -> ast.BaseNode:
         match of.kind:
-            case "file":
-                return self.build_file(of)
+            case "module":
+                return self.build_module(of)
             case "constant":
                 return ast.Constant(
                     loc=of.loc,
@@ -510,10 +510,10 @@ class Builder:
             case _:
                 raise NotImplementedError()
 
-    def build_file(self, of: Fields) -> ast.File:
+    def build_module(self, of: Fields) -> ast.Module:
         children = of.node.named_children
         docs = tuple(self.note(n) for n in self.notes if n.type == "module_doc")
-        return ast.File(
+        return ast.Module(
             loc=of.loc,
             docs=docs,
             definitions=tuple(self.definition(n) for n in children if is_definition(n)),
@@ -672,7 +672,7 @@ class Builder:
 
     def loc(self, node: tree_sitter.Node) -> source.Loc:
         return source.Loc(
-            self.file,
+            self.module,
             source.Span(
                 source.Cursor(
                     node.start_byte, node.start_point.row, node.start_point.column

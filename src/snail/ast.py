@@ -36,7 +36,6 @@ __all__ = [
     "Expr",
     "Field",
     "FieldPattern",
-    "File",
     "FloatExpr",
     "FmtExpr",
     "FnType",
@@ -55,6 +54,7 @@ __all__ = [
     "MatchArm",
     "MatchExpr",
     "MethodCallExpr",
+    "Module",
     "Param",
     "ParenExpr",
     "Pattern",
@@ -85,13 +85,13 @@ class BaseNode:
 
 
 #
-# Source file
+# Module
 #
 
 
 @dataclass(frozen=True, kw_only=True)
-class File(BaseNode):
-    """A module: what it exports, what it imports, and what it declares."""
+class Module(BaseNode):
+    """A module's syntax: what it exports, what it imports, and what it declares."""
 
     definitions: tuple[Struct | Enum | Trait | Impl, ...] = ()
     constants: tuple[Constant, ...] = ()

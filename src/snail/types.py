@@ -166,13 +166,14 @@ type Type = (
 
 @dataclass(eq=False)
 class Module:
-    """A file's module: the names visible in it and the impls in scope there.
+    """A module: the names visible in it and the impls in scope there.
 
     Declaring fills both, after which they are only read. Each declaration
     points to its module, so a body is resolved where it is written.
     """
 
     name: str
+    node: ast.Module
     visible: dict[str, Declaration] = field(
         default_factory=lambda: dict[str, Declaration]()
     )

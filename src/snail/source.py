@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-__all__ = ["Cursor", "File", "Loc", "Span"]
+__all__ = ["Cursor", "Loc", "Module", "Span"]
 
 
 #
@@ -13,12 +13,12 @@ __all__ = ["Cursor", "File", "Loc", "Span"]
 
 @dataclass(frozen=True)
 class Loc:
-    source: File
+    module: Module
     span: Span
 
     def as_link(self) -> str:
         """Return path:line:column, using one-based display coordinates."""
-        return f"{self.source.path}:{self.span.beg.line + 1}:{self.span.beg.column + 1}"
+        return f"{self.module.path}:{self.span.beg.line + 1}:{self.span.beg.column + 1}"
 
 
 #
@@ -44,6 +44,8 @@ class Cursor:
 
 
 @dataclass(frozen=True)
-class File:
+class Module:
+    """A module as it is written: where, and its text."""
+
     path: Path
     text: str

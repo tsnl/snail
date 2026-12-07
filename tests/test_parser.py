@@ -24,26 +24,26 @@ class ParserTests(unittest.TestCase):
     def test_parser_reuses_instance_and_keeps_sources_separate(self) -> None:
         reusable = Parser()
         engine = reusable.tree_sitter_parser
-        first_source = source.File(Path("first.snail"), "struct First")
-        second_source = source.File(Path("second.snail"), "struct Second")
+        first_source = source.Module(Path("first.snail"), "struct First")
+        second_source = source.Module(Path("second.snail"), "struct Second")
         first = reusable.parse(first_source)
         with self.assertRaises(ParseError) as raised:
             reusable.parse(
-                source.File(
+                source.Module(
                     Path("broken.snail"),
                     "struct A impl A = def f() = [",
                 )
             )
         second = reusable.parse(second_source)
         self.assertIs(reusable.tree_sitter_parser, engine)
-        self.assertIs(first.loc.source, first_source)
-        self.assertIs(second.loc.source, second_source)
+        self.assertIs(first.loc.module, first_source)
+        self.assertIs(second.loc.module, second_source)
         self.assertEqual(expect(first.definitions[0], ast.Struct).name, "First")
         self.assertEqual(expect(second.definitions[0], ast.Struct).name, "Second")
-        self.assertEqual(raised.exception.loc.source.path, Path("broken.snail"))
+        self.assertEqual(raised.exception.loc.module.path, Path("broken.snail"))
 
     def test_bare_fields_docs_and_definition_boundaries(self) -> None:
-        file = parse_text(
+        module = parse_text(
             textwrap.dedent("""\
             #! Module
             #! More
@@ -61,8 +61,8 @@ class ParserTests(unittest.TestCase):
             struct B
             """)
         )
-        self.assertEqual(file.docs, ("Module", "More"))
-        a, impl, b = file.definitions
+        self.assertEqual(module.docs, ("Module", "More"))
+        a, impl, b = module.definitions
         a, b = expect(a, ast.Struct), expect(b, ast.Struct)
         self.assertEqual(a.docs, ("First struct",))
         self.assertEqual(b.docs, ("Second struct",))
@@ -85,12 +85,12 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(expect(items[5], ast.ParenExpr).value)
         literal = expect(items[4], ast.StringExpr)
         self.assertEqual(literal.value, "é\n")
-        data = node.loc.source.text.encode()
+        data = node.loc.module.text.encode()
         self.assertEqual(
             data[literal.loc.span.beg.offset : literal.loc.span.end.offset],
             b'"\xc3\xa9\\n"',
         )
-        self.assertIs(literal.loc.source, node.loc.source)
+        self.assertIs(literal.loc.module, node.loc.module)
         self.assertEqual(literal.loc.span.beg.column, literal.loc.span.beg.offset)
         with self.assertRaises(dataclasses.FrozenInstanceError):
             mutate(literal, "value", "changed")
@@ -104,7 +104,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(escaped.value, '\n\r\t\0\\"é🐌')
 
     def test_types_and_declarations(self) -> None:
-        file = parse_text(
+        module = parse_text(
             textwrap.dedent("""\
             struct A {
                 x: Arr<{
@@ -119,9 +119,9 @@ class ParserTests(unittest.TestCase):
             trait I = def f(self, x: Float64) -> Unit
             """)
         )
-        struct = expect(file.definitions[0], ast.Struct)
-        impl = expect(file.definitions[1], ast.Impl)
-        trait = expect(file.definitions[2], ast.Trait)
+        struct = expect(module.definitions[0], ast.Struct)
+        impl = expect(module.definitions[1], ast.Impl)
+        trait = expect(module.definitions[2], ast.Trait)
         array = expect(struct.field_list[0].declaration.type, ast.ArrayType)
         self.assertEqual(expect(array.length, ast.Const).value, 3)
         record = expect(array.element, ast.RecordType)
@@ -193,7 +193,7 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(expression("T {}", ast.ConstructionExpr).trailing_comma)
 
     def test_polymorphic_declarations_and_nested_arguments(self) -> None:
-        file = parse_text(
+        module = parse_text(
             textwrap.dedent("""\
             ## Box docs
             struct Box<
@@ -216,9 +216,9 @@ class ParserTests(unittest.TestCase):
             )
             """)
         )
-        box = expect(file.definitions[0], ast.Struct)
-        impl = expect(file.definitions[1], ast.Impl)
-        main = expect(file.definitions[2], ast.Impl)
+        box = expect(module.definitions[0], ast.Struct)
+        impl = expect(module.definitions[1], ast.Impl)
+        main = expect(module.definitions[2], ast.Impl)
         self.assertEqual([f.name for f in box.formals], ["T"])
         self.assertEqual(box.docs, ("Box docs",))
         self.assertTrue(box.formals_trailing_comma)
@@ -233,13 +233,13 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(inner.arguments[0], ast.PrimitiveType).name, "Int32")
 
     def test_generic_parameter_suffixes(self) -> None:
-        file = parse_text(
+        module = parse_text(
             "struct Pair<T: Any, U: Any> for<T: Any, U: Any> impl Pair<T, U> = def choose<V: Any>(self, value: V) = value"
         )
-        pair = expect(file.definitions[0], ast.Struct)
+        pair = expect(module.definitions[0], ast.Struct)
         self.assertEqual([f.name for f in pair.formals], ["T", "U"])
         self.assertFalse(pair.formals_trailing_comma)
-        method = expect(file.definitions[1], ast.Impl).def_list[0]
+        method = expect(module.definitions[1], ast.Impl).def_list[0]
         self.assertEqual([f.name for f in method.formals], ["V"])
         self.assertFalse(method.formals_trailing_comma)
         self.assertTrue(method.has_self)
@@ -255,7 +255,7 @@ class ParserTests(unittest.TestCase):
                 parse_text(text)
 
     def test_self_parameter_and_formal_convention(self) -> None:
-        file = parse_text(
+        module = parse_text(
             textwrap.dedent("""\
             struct Box<T: Any> { value: T }
             for<T: Any>
@@ -268,9 +268,9 @@ class ParserTests(unittest.TestCase):
                 ) = x
             """)
         )
-        box = expect(file.definitions[0], ast.Struct)
+        box = expect(module.definitions[0], ast.Struct)
         self.assertFalse(box.formals_trailing_comma)
-        instance, static = expect(file.definitions[1], ast.Impl).def_list
+        instance, static = expect(module.definitions[1], ast.Impl).def_list
         self.assertTrue(instance.has_self)
         self.assertEqual(instance.params, ())
         self.assertTrue(instance.params_trailing_comma)
@@ -288,9 +288,9 @@ class ParserTests(unittest.TestCase):
                 parse_text(text)
 
     def test_parser_uses_text_without_reading_path(self) -> None:
-        file = source.File(Path("/nonexistent/snail-input.snail"), "struct A")
-        parsed = parser.parse(file)
-        self.assertIs(parsed.loc.source, file)
+        module = source.Module(Path("/nonexistent/snail-input.snail"), "struct A")
+        parsed = parser.parse(module)
+        self.assertIs(parsed.loc.module, module)
         self.assertEqual(expect(parsed.definitions[0], ast.Struct).name, "A")
 
     def test_conversions_and_let_annotations(self) -> None:
@@ -303,7 +303,7 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(expression("let x = 1 in x", ast.LetExpr).type)
 
     def test_enums_and_matches(self) -> None:
-        file = parse_text(
+        module = parse_text(
             textwrap.dedent("""\
             enum List<T: Any> =
             | Empty
@@ -314,14 +314,14 @@ class ParserTests(unittest.TestCase):
                 | other -> List<Int32>.Cons { head = 1, tail = List.Empty }
             """)
         )
-        list_ = expect(file.definitions[0], ast.Enum)
+        list_ = expect(module.definitions[0], ast.Enum)
         self.assertEqual([c.name for c in list_.cases], ["Empty", "Cons"])
         self.assertEqual(list_.cases[0].fields, ())
         self.assertEqual(
             [f.declaration.name for f in list_.cases[1].fields], ["head", "tail"]
         )
         body = expect(
-            expect(file.definitions[1], ast.Impl).def_list[0].body, ast.MatchExpr
+            expect(module.definitions[1], ast.Impl).def_list[0].body, ast.MatchExpr
         )
         self.assertIsInstance(body.value, ast.CaseExpr)
         first, second, third = body.arms
@@ -463,7 +463,7 @@ class ParserTests(unittest.TestCase):
         self.assertIsInstance(call.receiver, ast.ParenExpr)
 
     def test_doc_comments_attach_to_what_follows(self) -> None:
-        file = parse_text(
+        module = parse_text(
             textwrap.dedent("""\
             impl A =
                 ## Doubled.
@@ -477,7 +477,7 @@ class ParserTests(unittest.TestCase):
             derive(Eq)
             """)
         )
-        impl, struct = file.definitions
+        impl, struct = module.definitions
         self.assertEqual(expect(impl, ast.Impl).def_list[0].docs, ("Doubled.",))
         self.assertIsInstance(expect(impl, ast.Impl).def_list[0].body, ast.LidExpr)
         struct = expect(struct, ast.Struct)
@@ -489,8 +489,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(struct.field_list[0].docs, ("The count.",))
 
     def test_trait_members(self) -> None:
-        file = parse_text("trait I = def f(self) -> Int32 def g(self, x: Int32) = x")
-        trait = expect(file.definitions[0], ast.Trait)
+        module = parse_text("trait I = def f(self) -> Int32 def g(self, x: Int32) = x")
+        trait = expect(module.definitions[0], ast.Trait)
         abstract, concrete = trait.body
         self.assertTrue(abstract.has_self)
         self.assertIsNone(abstract.body)
@@ -501,16 +501,16 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expression("[]", ast.ArrayExpr).elements, ())
         self.assertEqual(expression("{}", ast.RecordExpr).fields, ())
         self.assertIsNone(expression("()", ast.ParenExpr).value)
-        # A file states only the clauses it uses, the export first.
-        file = parse_text("export { A } import { m { B } } struct A")
-        self.assertEqual((len(file.exports), len(file.imports)), (1, 1))
+        # A module states only the clauses it uses, the export first.
+        module = parse_text("export { A } import { m { B } } struct A")
+        self.assertEqual((len(module.exports), len(module.imports)), (1, 1))
         self.assertEqual(parse_text("import { m { B } }").exports, ())
         self.assertEqual(parse_text("export {} import {}").imports, ())
         with self.assertRaises(ParseError):
             parse_text("import { m { B } } export { A }")
         # What has nothing in it has no braces and no `=` either.
-        file = parse_text("struct Marker trait Any impl Marker: Any impl Marker")
-        marker, any_, with_trait, own = file.definitions
+        module = parse_text("struct Marker trait Any impl Marker: Any impl Marker")
+        marker, any_, with_trait, own = module.definitions
         self.assertEqual(expect(marker, ast.Struct).field_list, ())
         self.assertEqual(expect(any_, ast.Trait).body, ())
         self.assertEqual(expect(with_trait, ast.Impl).def_list, ())
@@ -525,7 +525,7 @@ class ParserTests(unittest.TestCase):
                 parse_text(text)
 
     def test_consts(self) -> None:
-        file = parse_text(
+        module = parse_text(
             textwrap.dedent("""\
             export { Main, tau, pair }
             import { tables { powers, Table } }
@@ -537,16 +537,16 @@ class ParserTests(unittest.TestCase):
             const pair: Arr<Int8, 2> = [1, -1]
             """)
         )
-        tau, pair = file.constants
+        tau, pair = module.constants
         self.assertEqual((tau.name, tau.docs), ("tau", ("A full turn.",)))
         self.assertEqual(expect(tau.type, ast.PrimitiveType).name, "Float64")
         self.assertEqual(expect(tau.value, ast.FloatExpr).value, 6.28)
         self.assertEqual(len(expect(pair.value, ast.ArrayExpr).elements), 2)
         # A const is exported and imported by its name, which is lower case.
-        self.assertEqual(file.exports[0].names, ("Main", "tau", "pair"))
-        self.assertEqual(file.imports[0].names, ("powers", "Table"))
+        self.assertEqual(module.exports[0].names, ("Main", "tau", "pair"))
+        self.assertEqual(module.imports[0].names, ("powers", "Table"))
         # `const` is reserved, so it ends the def before it and names nothing.
-        impl = expect(file.definitions[1], ast.Impl)
+        impl = expect(module.definitions[1], ast.Impl)
         self.assertIsInstance(impl.def_list[0].body, ast.IntExpr)
         for text in (
             "impl A = def f(const: Int32) = ()",
@@ -574,12 +574,12 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(rule_kinds(grammar["rules"]) & settled, set())
 
     def test_arrays_and_spans_are_written_as_generic_types(self) -> None:
-        file = parse_text(
+        module = parse_text(
             "struct S { a: Arr<Int32, 3>, s: Span<Arr<&T, 2>>, p: Pair<Span<T>> }"
         )
         a, s, p = (
             f.declaration.type
-            for f in expect(file.definitions[0], ast.Struct).field_list
+            for f in expect(module.definitions[0], ast.Struct).field_list
         )
         array = expect(a, ast.ArrayType)
         self.assertEqual(expect(array.element, ast.PrimitiveType).name, "Int32")
@@ -593,11 +593,11 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(expect(argument, ast.ArrayType).length)
         # A const parameter has a lower-case name and a type; a length is a
         # number or such a name, wherever a type argument stands.
-        file = parse_text(
+        module = parse_text(
             "struct M<T: Any, rows: USize> { cells: Arr<T, rows> }"
             " for<n: USize> impl Arr<Int32, n> = def f() = x.g::<3, n>()"
         )
-        matrix, impl = file.definitions
+        matrix, impl = module.definitions
         element, rows = expect(matrix, ast.Struct).formals
         self.assertEqual((element.name, element.type), ("T", None))
         self.assertEqual((rows.name, rows.bounds), ("rows", ()))
@@ -654,7 +654,7 @@ class ParserTests(unittest.TestCase):
         ]:
             with self.subTest(text=text), self.assertRaises(ParseError) as raised:
                 parse_text(text)
-            self.assertEqual(raised.exception.loc.source.path, Path("test.snail"))
+            self.assertEqual(raised.exception.loc.module.path, Path("test.snail"))
             self.assertEqual(raised.exception.id, "invalid-syntax")
         # The innermost error is reported: the line of the mistake, not the
         # def the parser gave up on, and a token it skipped by name.
@@ -682,13 +682,15 @@ class ParserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "input.snail"
             path.write_bytes(b"impl A =\r\ndef f() = 1\r\n")
-            file = parser.parse(source.File(path, path.read_bytes().decode("utf-8")))
-            value = expect(file.definitions[0], ast.Impl).def_list[0].body
+            module = parser.parse(
+                source.Module(path, path.read_bytes().decode("utf-8"))
+            )
+            value = expect(module.definitions[0], ast.Impl).def_list[0].body
             assert value is not None
             self.assertEqual(value.loc.span.beg.line, 1)
             self.assertEqual(value.loc.span.beg.column, 10)
-            self.assertEqual(file.loc.source.text.encode(), path.read_bytes())
-            self.assertEqual(parser.parse(source.File(path, "")).definitions, ())
+            self.assertEqual(module.loc.module.text.encode(), path.read_bytes())
+            self.assertEqual(parser.parse(source.Module(path, "")).definitions, ())
 
     def test_cli_requires_entry_and_uses_explicit_emit(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
@@ -740,7 +742,7 @@ class ParserTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("File(", Path(result.stdout.strip()).read_text())
+                self.assertIn("Module(", Path(result.stdout.strip()).read_text())
 
     def test_cli_output_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -788,7 +790,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             len(
                 parser.parse(
-                    source.File(path, path.read_bytes().decode("utf-8"))
+                    source.Module(path, path.read_bytes().decode("utf-8"))
                 ).definitions
             ),
             4,
@@ -808,7 +810,7 @@ class ParserTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("File(", Path(result.stdout.strip()).read_text())
+        self.assertIn("Module(", Path(result.stdout.strip()).read_text())
         with tempfile.TemporaryDirectory() as directory:
             bad = Path(directory) / "bad.snail"
             bad.write_text("struct A impl A = def f() = [")
@@ -856,8 +858,8 @@ def rule_kinds(node: object) -> set[str]:
     return own.union(*(rule_kinds(n) for n in rule.values()))
 
 
-def parse_text(text: str) -> ast.File:
-    return parser.parse(source.File(Path("test.snail"), text))
+def parse_text(text: str) -> ast.Module:
+    return parser.parse(source.Module(Path("test.snail"), text))
 
 
 def expect[T](value: object, cls: type[T]) -> T:

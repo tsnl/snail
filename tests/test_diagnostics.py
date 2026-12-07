@@ -19,7 +19,7 @@ __all__ = ["DiagnosticTests"]
 class DiagnosticTests(unittest.TestCase):
     def test_location_link(self) -> None:
         loc = source.Loc(
-            source.File(Path("dir/my file.snail"), ""),
+            source.Module(Path("dir/my file.snail"), ""),
             source.Span(source.Cursor(12, 2, 4), source.Cursor(15, 2, 7)),
         )
         self.assertEqual(loc.as_link(), "dir/my file.snail:3:5")
@@ -27,7 +27,7 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_cli_formats_user_error_subclasses(self) -> None:
         loc = source.Loc(
-            source.File(Path("input.snail"), ""),
+            source.Module(Path("input.snail"), ""),
             source.Span(source.Cursor(0, 0, 0), source.Cursor(0, 0, 0)),
         )
         for error_type in (UserError, ParseError, TypeCheckError):
