@@ -17,11 +17,10 @@ from unittest.mock import Mock, patch
 
 import fuzz
 
-from snail import ast, dist, lir, lower, parser, scopes, source, vocab, wasm
-from snail.config import Config
+from snail import ast, dist, lir, lower, scopes, source, vocab, wasm
+from snail.compiler import Compiler, Session, SessionConfig
 from snail.excepts import UserError
 from snail.parser import ParseError
-from snail.session import Session
 
 __all__ = ["BackendTests"]
 
@@ -2699,14 +2698,18 @@ class BackendTests(unittest.TestCase):
     def test_session_writes_where_its_config_says(self) -> None:
         hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
         with tempfile.TemporaryDirectory() as directory:
-            config = Config(hello, "HelloWorld", Path(directory), "wasm64", emit="wat")
-            session = Session(config, PARSER)
+            config = SessionConfig(
+                hello, "HelloWorld", Path(directory), "wasm64", emit="wat"
+            )
+            session = Session(COMPILER, config)
             written = session.emit()
             self.assertEqual(written, Path(directory) / "HelloWorld.wat")
             self.assertEqual(written.read_text(), wasm.emit(session.executable))
             self.assertEqual(session.executable.pointer, "i64")
             lir_config = replace(config, emit="lir")
-            self.assertEqual(Session(lir_config, PARSER).emit().name, "HelloWorld.lir")
+            self.assertEqual(
+                Session(COMPILER, lir_config).emit().name, "HelloWorld.lir"
+            )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
@@ -2941,7 +2944,8 @@ def load_program(files: dict[str, str]) -> lir.Executable:
         return lower.lower(scopes.declare(parsed), "Main", "wasm32")
 
 
-PARSER = parser.Parser()
+COMPILER = Compiler()
+PARSER = COMPILER.parser
 MAIN = Path("main.snail")
 
 

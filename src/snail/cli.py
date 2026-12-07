@@ -1,14 +1,14 @@
-"""The command line: read what is asked, hand it to a session, and exit as it
-went."""
+"""The command line: read what is asked, compile it in a session, and exit as
+that went."""
 
 import argparse
+import sys
 from pathlib import Path
 from typing import cast
 
 from . import vocab
-from .config import Config, default_output_directory
+from .compiler import Compiler, Session, SessionConfig, default_output_directory
 from .excepts import UserError
-from .session import Session
 
 __all__ = ["main"]
 
@@ -19,6 +19,27 @@ __all__ = ["main"]
 
 
 def main() -> None:
+    compiler = Compiler()
+    command, config = parse_cli_args(compiler, sys.argv[1:])
+    session = Session(compiler, config)
+    try:
+        match command, config.emit:
+            case "run", "bundle":
+                raise SystemExit(session.run())
+            case _:
+                print(session.emit())
+    except UserError as error:
+        fail(f"{error.loc.as_link()}: error[{error.id}]: {error.message}")
+    except (OSError, UnicodeError) as error:
+        fail(str(error))
+
+
+def parse_cli_args(
+    compiler: Compiler,
+    argv: list[str],
+) -> tuple[str, SessionConfig]:
+    """The command, and the config of the session it asks for. `--emit` other
+    than `bundle` writes that stage, for `run` as for `build`."""
     command_line = argparse.ArgumentParser(
         description="Compile a Snail entry struct to Wasm."
     )
@@ -26,22 +47,11 @@ def main() -> None:
     for command in ("build", "run"):
         help_ = f"{command.capitalize()} a Snail program"
         configure_arguments(commands.add_parser(command, help=help_))
-    args = command_line.parse_args()
-    session = Session(config_of(args))
-    if not session.parser.is_type_identifier(session.config.entry):
-        command_line.error("entry struct must be a type identifier")
-    try:
-        dispatch(cast(str, args.command), session)
-    except UserError as error:
-        message = f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
-        command_line.exit(1, message)
-    except (OSError, UnicodeError) as error:
-        command_line.exit(1, f"{error}\n")
-
-
-def config_of(args: argparse.Namespace) -> Config:
+    args = command_line.parse_args(argv)
     path, entry = cast(Path, args.path), cast(str, args.entry)
-    return Config(
+    if not compiler.parser.is_type_identifier(entry):
+        command_line.error("entry struct must be a type identifier")
+    config = SessionConfig(
         path,
         entry,
         default_output_directory(path, entry),
@@ -49,14 +59,12 @@ def config_of(args: argparse.Namespace) -> Config:
         cast(vocab.Target, args.target),
         cast(vocab.Emit, args.emit),
     )
+    return cast(str, args.command), config
 
 
-def dispatch(command: str, session: Session) -> None:
-    """Go as far as `--emit` asks and print where that is written. `run`
-    runs the bundle instead, and exits as it does."""
-    if command == "run" and session.config.emit == "bundle":
-        raise SystemExit(session.run())
-    print(session.emit())
+def fail(message: str) -> None:
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
 
 
 #
@@ -68,16 +76,16 @@ def configure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=Path, help="Snail source file")
     parser.add_argument("entry", help="class containing static main()")
     parser.add_argument(
-        "--target", choices=("nodejs", "browser"), default=Config.target
+        "--target", choices=("nodejs", "browser"), default=SessionConfig.target
     )
     parser.add_argument(
         "--arch",
         choices=("wasm32", "wasm64"),
-        default=Config.arch,
+        default=SessionConfig.arch,
         help="how wide an address is; USize follows it",
     )
     parser.add_argument(
-        "--emit", choices=("ast", "lir", "wat", "bundle"), default=Config.emit
+        "--emit", choices=("ast", "lir", "wat", "bundle"), default=SessionConfig.emit
     )
 
 

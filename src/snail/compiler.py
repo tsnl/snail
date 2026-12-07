@@ -1,17 +1,18 @@
-"""One program's compilation, stage by stage, from its entry's path to a bundle."""
+"""A compiler, and the sessions it takes programs through, stage by stage, from
+an entry's path to a bundle."""
 
 from dataclasses import dataclass, field
 from functools import cached_property
+from hashlib import sha256
 from pathlib import Path
 from pprint import pformat
 
-from . import ast, dist, lir, lower, source, wasm
-from .config import Config
+from . import ast, dist, lir, lower, source, vocab, wasm
 from .parser import Parser
 from .scopes import Declarations, declare
 from .source import Loc
 
-__all__ = ["Session"]
+__all__ = ["Compiler", "Session", "SessionConfig", "default_output_directory"]
 
 
 #
@@ -20,12 +21,19 @@ __all__ = ["Session"]
 
 
 @dataclass(frozen=True)
+class Compiler:
+    """What is slow to set up, made once and shared by every session."""
+
+    parser: Parser = field(default_factory=Parser)
+
+
+@dataclass(frozen=True)
 class Session:
     """A program and how far it has come. Each stage is made from the one
     before it, once, when something first asks for it."""
 
-    config: Config
-    parser: Parser = field(default_factory=Parser)
+    compiler: Compiler
+    config: SessionConfig
 
     def emit(self) -> Path:
         """Write what the stage the config names makes, and answer where it is."""
@@ -67,7 +75,8 @@ class Session:
     @cached_property
     def parsed(self) -> tuple[ast.Module, ...]:
         path = self.config.path
-        return self.parser.load(source.Module(path, path.read_bytes().decode("utf-8")))
+        text = path.read_bytes().decode("utf-8")
+        return self.compiler.parser.load(source.Module(path, text))
 
     #
     # Output files
@@ -88,3 +97,19 @@ class Session:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    path: Path
+    entry: str
+    output_directory: Path
+    arch: vocab.Arch = "wasm32"
+    target: vocab.Target = "nodejs"
+    emit: vocab.Emit = "bundle"
+
+
+def default_output_directory(path: Path, entry: str) -> Path:
+    """A directory of the program's own under build/."""
+    digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+    return Path("build/snail") / f"{path.stem}-{digest}-{entry}"
