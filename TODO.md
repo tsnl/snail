@@ -4,15 +4,7 @@ Code
 
 - `__main__.py`
     - Improve subcommand description and registration
-- `lower.py`
-    - Not sure I love this:
-
-        > What is lowered is thrown away: the errors are what it is for.
-
-        I recognize that we don't want to process anything with this. However, I think it still makes sense to assemble a program-wide data structure containing the lowered declarations' data.
-
-        What do production compilers do here?
-
+- `lir_lower.py`
     - What if `main` requires template parameters?
 
 Language

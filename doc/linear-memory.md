@@ -1,8 +1,9 @@
 # Linear memory
 
 How the compiler represents values, passes them, and frees them, in one linear
-memory with no garbage collector. `lower.py` decides everything here; `wasm.py`
-prints it and emits the allocator.
+memory with no garbage collector. `mir_lower.py` decides who owns each value,
+and `lir_lower.py` where each value is; `wasm.py` prints it and emits the
+allocator.
 
 ## What the owner decided
 
@@ -124,15 +125,17 @@ it is.
 - A call keeps an argument for its caller where the caller uses it again
   later, and counts nothing: a method is lowered once for each way it is
   passed its arguments.
-- A box that a `match` takes apart is let go of there. If its count was one,
+- A box that a pattern takes apart is let go of there. If its count was one,
   its parts move out uncounted and its block is kept for the next box of the
-  same size in the arm; otherwise the parts are counted and the count drops.
+  same size in the code after; otherwise the parts are counted and the count
+  drops.
 - A call whose answer fills the last field of a new box is given the field's
   address and made a tail call, so a list is rebuilt in constant stack.
 - `s.set(i, x)` on a span the call owns answers the same span where it was.
   Its array is written in place when the span is its one owner, and the span
   is rewritten to hold a copy first otherwise; so a copy of a span is given
-  three words of its own, which no other owner shares.
+  three words of its own, which no other owner shares. A span the call does
+  not own is first counted once more, as a copy of the call's own.
 
 - A variable owns its value: a parameter, a `let`, a name a pattern binds. So
   does the call for a value it just made.
@@ -143,7 +146,9 @@ it is.
   owner of each block the value holds. Passing a text to two calls counts it
   once.
 - Reading counts nothing: a field, an index, a length, an argument of an
-  `extern def`. What is read stays where it is, in its owner.
+  `extern def`. What is read stays where it is, in its owner. An `extern def`
+  that a trait's method turns out to be is handed what any method would be,
+  and the call lets go of it once the host returns.
 - What is handed to nobody is released where it is used no more. A value read
   for the last time is released after the reading. A variable one branch uses
   and another does not is released on entry to the other; so is a parameter
@@ -163,10 +168,20 @@ it is.
   after the box is freed, so that release is still the last thing done, and a
   list of 100,000 boxes is freed in constant stack.
 
-`lower.py` does this in two steps. `LastUses` goes backward through a body once
-and notes where each variable is mentioned last, and what each branch leaves
-unused. Lowering then gives every value it makes, and every variable at its
-last mention, to whoever takes it next, and releases it otherwise.
+`mir_lower.py` does this in two steps, before a type stands in the place of
+any type parameter. `LastUses` goes backward through a body once and notes
+where each variable is mentioned last, and what each branch leaves unused.
+The elaboration then gives every value it makes, and every variable at its
+last mention, to whoever takes it next, and drops it otherwise. What it
+writes (`mir.py`) names every owner: `Own` where a call makes a value, `Dup`
+where a value is taken while it stays whose it was, `Drop` where an owner
+lets go, `Take` where a value is taken apart. A value of a type parameter is
+counted as if it held a block.
+
+`lir_lower.py` says what each of these is in memory, once the types are known.
+A `Dup` or a `Drop` of a type that holds no block is nothing. A `Dup` of a
+value read out of a box copies its bytes into the frame, since the box may be
+freed first. A `Take` keeps the block of a box, for the next box of its size.
 
 One case needs care. What an operand reads out of a variable is held until
 all the operands are evaluated; if a later operand hands the variable away,
@@ -200,10 +215,6 @@ its size, so a block carries none.
 
 ## What is left
 
-- Lending a value to a callee that only reads it. A callee owns each
-  parameter, so a caller that keeps the value counts one more owner for the
-  call, and the callee gives it up.
-- Building `&Point { x = 1, y = 2 }` in the box instead of copying it there.
 - A block's size is rounded up to a power of two, which wastes up to half of a
   large block.
 - A growable buffer, so that text built in a loop is not copied on every turn.

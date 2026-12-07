@@ -33,7 +33,8 @@ localhost and opens the browser (Ctrl-C to stop). Targets are `nodejs` (the
 default) and `browser`. `--arch` says how wide an address is: `wasm32` (the
 default) or `wasm64`. Each stage's output is written beside the bundle as the
 stage is made, so a failure leaves those before it: `<Entry>.ast` for every
-module of the program, `<Entry>.lir` and `<Entry>.wat`.
+module of the program, `<Entry>.hir`, `<Entry>.mir`, `<Entry>.lir` and
+`<Entry>.wat`.
 
 ## The language
 
@@ -327,13 +328,23 @@ the library's source, and carries only the methods it reaches.
   (`types.py`).
 - `typer.py` is the type rules: a visit function takes the types of a node's
   parts and answers the node's type. It visits nothing itself.
-- `lower.py` walks each body once, handing the results for an expression's
-  parts to the typer and to its own lowerer, so lowering checks types as it
-  goes. Nothing only checks. Every declaration is lowered where it is written,
-  with its type parameters standing for nothing: that reports its errors, and
-  what it lowers is thrown away. Then, starting from `main`, each method a call
-  reaches is lowered once per set of type arguments, and kept. `builtins.py`
-  holds the primitive types' representations, operators and conversions.
+- `hir_lower.py` walks each body once, handing the types of an expression's
+  parts to the typer, and builds the typed program of `hir.py`: the language
+  as it is written, with the type of every expression and the method every
+  call names. Every declaration is lowered where it is written, with its type
+  parameters standing for nothing, which reports every type error. Nothing
+  only checks. It is written to `<Entry>.hir`.
+- `mir_lower.py` works out who owns each value, and writes it into the tree
+  of `mir.py`: where a value is handed on, where it counts one more owner,
+  where it is let go of, and which arguments a call is only lent. A method is
+  still one tree for every type it is called at. It is written to
+  `<Entry>.mir`.
+- `lir_lower.py` starts from `main` and lowers each method a call reaches,
+  once per set of type arguments: a type stands in the place of each type
+  parameter, every value is laid out in memory, and owning becomes counts and
+  frees. What it reports depends on a layout: a type that holds itself, a cast
+  between two sizes. `builtins.py` holds the primitive types' representations,
+  operators and conversions.
 - `lir.py` is the lowered program: functions whose bodies are expression trees
   over scalars and addresses in one linear memory. It is written to `<Entry>.lir`.
 - `wasm.py` prints that IR as Wasm text, with the allocator and the counting of
