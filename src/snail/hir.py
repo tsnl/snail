@@ -8,7 +8,7 @@ asked of it, and in a struct's own method a field's name reads the field of
 `self`.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import cast
 
@@ -49,6 +49,7 @@ __all__ = [
     "Seq",
     "Wildcard",
     "format_hir",
+    "format_trees",
     "spell",
 ]
 
@@ -59,11 +60,18 @@ __all__ = [
 
 
 def format_hir(program: Program) -> str:
+    return format_trees(program.constants, program.functions.values())
+
+
+def format_trees(
+    constants: Mapping[types.ConstDecl, Node], functions: Iterable[Node]
+) -> str:
+    """Each const's value, then each function, as the trees they are."""
     lines: list[str] = []
-    for declared, value in program.constants.items():
+    for declared, value in constants.items():
         lines.append(f"const {spell(declared)}")
         format_tree(value, 1, lines, spell)
-    for function in program.functions.values():
+    for function in functions:
         format_tree(function, 0, lines, spell)
     return "\n".join(lines) + "\n"
 
@@ -96,12 +104,14 @@ class Program:
 @dataclass(frozen=True, kw_only=True)
 class Function(Node):
     """A method where it is declared. An extern and an abstract method have
-    no body."""
+    no body. `fields` are the fields of `self` that the body reads by their
+    names: those of a struct, in its own method."""
 
     name: str
     parameters: tuple[Parameter, ...]
     result: types.Type
     body: Expr | None
+    fields: tuple[types.Field, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)

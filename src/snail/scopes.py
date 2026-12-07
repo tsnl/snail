@@ -83,6 +83,7 @@ class Context:
     sizes: dict[str, bool] = field(default_factory=dict)
     requirements: dict[types.TraitDecl, types.ImplDecl] = field(default_factory=dict)
     matching: set[tuple[str, str]] = field(default_factory=set)
+    counted: dict[types.Type, bool] = field(default_factory=dict)
     struct_fields: dict[types.StructType, tuple[types.Field, ...]] = field(
         default_factory=dict
     )
@@ -662,14 +663,56 @@ class Context:
     def impl_declared_by(self, node: ast.Impl) -> types.ImplDecl:
         return next(i for i in self.impls if i.node is node)
 
-    def self_fields(
-        self, node: ast.Def, self_type: types.Type
+    def case_fields(
+        self, type_: types.Type, tag: int | None
     ) -> tuple[types.Field, ...]:
-        """The fields a method's body reads by their names: in a struct's
-        instance method a field's name reads the field of `self`."""
-        if node.has_self and isinstance(self_type, types.StructType):
-            return self.fields(self_type)
-        return ()
+        """The fields of a struct or a record, or of one case of an enum."""
+        if tag is None:
+            return self.fields(type_)
+        assert isinstance(type_, types.EnumType)
+        return self.cases(type_)[tag][1]
+
+    def holds_block(self, type_: types.Type) -> bool:
+        """Whether a value of the type holds a counted block somewhere: a box,
+        the boxed array a span or a text refers to, or a closure's
+        environment. A type that holds none needs no counting at all. A type
+        parameter may hold one, until a type stands in its place."""
+        if type_ not in self.counted:
+            self.counted[type_] = self.holds_block_by_kind(type_)
+        return self.counted[type_]
+
+    def holds_block_by_kind(self, type_: types.Type) -> bool:
+        match type_:
+            case (
+                types.BoxType() | types.SpanType() | types.FnType() | types.ParamType()
+            ):
+                return True
+            case types.PrimitiveType(name=name):
+                return name == "Text"
+            case types.ArrayType(element=element, length=length):
+                empty = isinstance(length, types.LengthType) and length.value == 0
+                return not empty and self.holds_block(element)
+            case types.StructType() | types.RecordType():
+                return any(self.holds_block(f.type) for f in self.fields(type_))
+            case types.EnumType():
+                return any(
+                    self.holds_block(f.type)
+                    for _, fields in self.cases(type_)
+                    for f in fields
+                )
+            case types.LengthType():
+                raise AssertionError("no value's type")
+
+    def implementations(self, method: Method) -> tuple[ast.Def, ...]:
+        """Every definition a method may turn out to be once its receiver is
+        known: itself, or for what a bound promised, the trait's own and each
+        impl's."""
+        trait, name = method.impl.trait, method.node.name
+        if trait is None or method.impl is not self.requirements.get(trait):
+            return (method.node,)
+        written = (i.node.def_list for i in self.impls if i.trait is trait)
+        defs = (trait.node.body, *written)
+        return tuple(d for body in defs for d in body if d.name == name)
 
 
 @dataclass(frozen=True)

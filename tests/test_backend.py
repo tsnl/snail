@@ -17,7 +17,20 @@ from unittest.mock import Mock, patch
 
 import fuzz
 
-from snail import ast, dist, feedback, hir_lower, lir, lir_lower, scopes, vocab, wasm
+from snail import (
+    ast,
+    dist,
+    feedback,
+    hir,
+    hir_lower,
+    lir,
+    lir_lower,
+    mir,
+    mir_lower,
+    scopes,
+    vocab,
+    wasm,
+)
 from snail.compiler import Compiler, Session, SessionConfig, pointer_type
 from snail.excepts import UserError
 from snail.parser import ParseError
@@ -2704,12 +2717,17 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(
                 output.with_suffix(".ast").read_text(), ast.format_ast(parsed)
             )
-            self.assertFalse(output.with_suffix(".lir").exists())
+            self.assertFalse(output.with_suffix(".hir").exists())
             wat = session.wat
             self.assertEqual(session.executable.pointer, "i64")
-            lir_text = lir.format_lir(session.executable)
-            self.assertEqual(output.with_suffix(".lir").read_text(), lir_text)
-            self.assertEqual(output.with_suffix(".wat").read_text(), wat)
+            written = {
+                ".hir": hir.format_hir(session.hir),
+                ".mir": mir.format_mir(session.mir),
+                ".lir": lir.format_lir(session.executable),
+                ".wat": wat,
+            }
+            for suffix, text in written.items():
+                self.assertEqual(output.with_suffix(suffix).read_text(), text)
 
     def test_serving_a_page_says_so_on_stderr(self) -> None:
         server = nullcontext(Mock(server_port=8000))
@@ -2966,7 +2984,8 @@ def lower(
 ) -> lir.Executable:
     """A parsed program through every stage that lowers it."""
     context = declare(parsed, arch)
-    return lir_lower.lower(context, hir_lower.lower(context), entry)
+    elaborated = mir_lower.lower(context, hir_lower.lower(context))
+    return lir_lower.lower(context, elaborated, entry)
 
 
 def declare(

@@ -152,9 +152,9 @@ class Declarations:
         returned = node.return_type
         result = types.UNIT if returned is None else resolve(returned, scope)
         parameters = receiver + written
+        fields = self.context.fields(self_type) if receiver else ()
         body = None
         if node.body is not None:
-            fields = self.context.self_fields(node, self_type)
             values = {
                 **{f.name: f.type for f in fields},
                 **{p.name: p.type for p in parameters},
@@ -167,6 +167,7 @@ class Declarations:
             parameters=parameters,
             result=result,
             body=body,
+            fields=fields if isinstance(self_type, types.StructType) else (),
         )
 
 
