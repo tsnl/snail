@@ -1,12 +1,13 @@
 """Types and the declarations they name.
 
-There are no type variables, schemes or substitutions. Inside the body it
-parameterizes, a type parameter is a type of its own, `ParamType`, and a method
-is lowered only once every type parameter stands for a concrete type. A struct
-type aliases its declaration, and declarations compare by identity, so types
-are nominal.
+There are no type variables or schemes. Inside the body it parameterizes, a
+type parameter is a type of its own, `ParamType`: a method is typed once with
+its parameters standing for nothing, and lowered once for each set of types
+`instantiate` puts in their place. A struct type aliases its declaration, and
+declarations compare by identity, so types are nominal.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -42,7 +43,7 @@ __all__ = [
     "TraitDecl",
     "Type",
     "describe",
-    "erase",
+    "instantiate",
     "is_rigid",
     "number",
 ]
@@ -87,11 +88,10 @@ def describe(type_: Type, qualified: bool = False) -> str:
 
 
 def is_rigid(type_: Type) -> bool:
-    """Whether a type mentions a parameter that stands for nothing, as every
-    type parameter does while a method is checked where it is declared."""
+    """Whether a type mentions a type parameter."""
     match type_:
-        case ParamType(actual=actual):
-            return actual is None or is_rigid(actual)
+        case ParamType():
+            return True
         case ArrayType(element=element, length=length):
             return is_rigid(element) or is_rigid(length)
         case SpanType(element=element):
@@ -109,38 +109,37 @@ def is_rigid(type_: Type) -> bool:
 
 
 def number(length: LengthType | ParamType) -> int:
-    """The number a length is, or the one a const parameter stands for. A
-    parameter that stands for nothing counts as none, since what is lowered
-    for it is thrown away."""
-    if isinstance(length, ParamType):
-        actual = length.actual
-        return actual.value if isinstance(actual, LengthType) else 0
-    return length.value
+    """The number a length is. A const parameter counts as none."""
+    return 0 if isinstance(length, ParamType) else length.value
 
 
-def erase(type_: Type) -> Type:
-    """Replace each type parameter by the type it stands for."""
+def instantiate(type_: Type, arguments: Mapping[str, Type]) -> Type:
+    """Replace each type parameter by what it stands for."""
+
+    def change(part: Type) -> Type:
+        return instantiate(part, arguments)
+
     match type_:
-        case ParamType(actual=None, const=True):
-            return LengthType(0)
-        case ParamType(actual=actual):
-            # What is lowered for a parameter that stands for nothing is thrown
-            # away, so any type will do: take the one that is not stored.
-            return PrimitiveType("Unit") if actual is None else erase(actual)
-        case ArrayType(element=element):
-            return ArrayType(erase(element), LengthType(type_.count))
+        case _ if not arguments:
+            return type_
+        case ParamType(name=name):
+            return arguments[name]
+        case ArrayType(element=element, length=length):
+            count = change(length)
+            assert isinstance(count, LengthType | ParamType)
+            return ArrayType(change(element), count)
         case SpanType(element=element):
-            return SpanType(erase(element))
+            return SpanType(change(element))
         case BoxType(element=element):
-            return BoxType(erase(element))
+            return BoxType(change(element))
         case RecordType(fields=fields):
-            return RecordType(tuple(Field(f.name, erase(f.type)) for f in fields))
-        case StructType(declaration=declaration, arguments=arguments):
-            return StructType(declaration, tuple(map(erase, arguments)))
-        case EnumType(declaration=declaration, arguments=arguments):
-            return EnumType(declaration, tuple(map(erase, arguments)))
+            return RecordType(tuple(Field(f.name, change(f.type)) for f in fields))
+        case StructType(declaration=declaration, arguments=given):
+            return StructType(declaration, tuple(map(change, given)))
+        case EnumType(declaration=declaration, arguments=given):
+            return EnumType(declaration, tuple(map(change, given)))
         case FnType(params=params, result=result):
-            return FnType(tuple(map(erase, params)), erase(result))
+            return FnType(tuple(map(change, params)), change(result))
         case PrimitiveType() | LengthType():
             return type_
 
@@ -336,16 +335,12 @@ class FnType:
 
 @dataclass(frozen=True)
 class ParamType:
-    """A type parameter inside the body it parameterizes.
-
-    It stands for `actual`, which decides its layout, but it is a type of its
+    """A type parameter inside the body it parameterizes. It is a type of its
     own: it equals no other type, and it has the methods of its bounds alone.
-    Where a body is checked for every type at once, it stands for nothing.
-    """
+    `instantiate` puts a type in its place."""
 
     name: str
     bounds: tuple[TraitDecl, ...]
-    actual: Type | None
     # A const parameter, `n: USize`: it stands for a number, a `LengthType`,
     # where a type argument is written, and has no bounds.
     const: bool = False

@@ -6,13 +6,11 @@ All nodes carry their own source location. No parsing or type checking lives her
 Precedence levels of the grammar are not classes here: an operand is any Expr.
 """
 
-import dataclasses
 from dataclasses import dataclass
-from functools import cache
-from typing import Literal, cast
+from typing import Literal
 
 from . import vocab
-from .feedback import Loc
+from .tree import Node, format_tree
 
 __all__ = [
     "ArrayExpr",
@@ -87,14 +85,13 @@ def format_ast(modules: tuple[Module, ...]) -> str:
     indented below it by a tab. A field left at its default is left out."""
     lines: list[str] = []
     for module in modules:
-        lines.append(node_header(module))
-        format_fields(module, 1, lines)
+        format_tree(module, 0, lines)
     return "\n".join(lines) + "\n"
 
 
 @dataclass(frozen=True, kw_only=True)
-class BaseNode:
-    loc: Loc
+class BaseNode(Node):
+    pass
 
 
 #
@@ -558,39 +555,3 @@ class FieldPattern(BaseNode):
 
     name: str
     pattern: Pattern | None = None
-
-
-#
-# Formatting
-#
-
-
-def format_fields(node: BaseNode, depth: int, lines: list[str]) -> None:
-    indent = "\t" * depth
-    for name, default in written_fields(type(node)):
-        value = cast(object, getattr(node, name))
-        match value:
-            case _ if value == default:
-                pass
-            case BaseNode():
-                lines.append(f"{indent}{name}: {node_header(value)}")
-                format_fields(value, depth + 1, lines)
-            case tuple() if value and isinstance(value[0], BaseNode):
-                lines.append(f"{indent}{name}:")
-                for item in cast(tuple[BaseNode, ...], value):
-                    lines.append(f"{indent}\t{node_header(item)}")
-                    format_fields(item, depth + 2, lines)
-            case _:
-                lines.append(f"{indent}{name}: {value!r}")
-
-
-def node_header(node: BaseNode) -> str:
-    return f"{type(node).__name__} {node.loc!r}"
-
-
-@cache
-def written_fields(node_type: type[BaseNode]) -> tuple[tuple[str, object], ...]:
-    """A node's fields and their defaults, but its location, which its header
-    shows."""
-    fields = dataclasses.fields(node_type)
-    return tuple((f.name, cast(object, f.default)) for f in fields if f.name != "loc")

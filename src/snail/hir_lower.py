@@ -1,0 +1,641 @@
+"""Type every declaration, where it is written.
+
+One walk of a body, `Body`, visits each expression's parts and hands their
+types to the typer (typer.py), which answers the expression's type; the walk
+builds the typed expression from the answer. Every method is typed once,
+whether or not `main` reaches it, with each type parameter standing for
+nothing: an error is reported for every type the method could be called at.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+
+from . import ast, builtins, hir, types
+from .excepts import TypeCheckError
+from .scopes import (
+    Builtin,
+    Context,
+    Scope,
+    require_unique_names,
+    resolve_type,
+)
+from .typer import (
+    Parts,
+    Signature,
+    Typer,
+    boxed_hint,
+    element_hint,
+    expect_type,
+    is_constant,
+    is_irrefutable,
+    is_literal,
+    lambda_hint,
+    literal_first,
+    literal_value,
+    record_hints,
+    written_pattern,
+)
+
+__all__ = ["lower"]
+
+
+#
+# Public API
+#
+
+
+def lower(context: Context) -> hir.Program:
+    declarations = Declarations(context)
+    for module in context.modules.values():
+        for constant in module.constants.values():
+            declarations.lower_constant(constant)
+    for module, node in context.definitions:
+        declarations.lower_declaration(module, node)
+    return hir.Program(declarations.functions, declarations.constants)
+
+
+#
+# Declarations
+#
+
+
+@dataclass
+class Declarations:
+    """What is typed so far."""
+
+    context: Context
+    functions: dict[int, hir.Function] = field(default_factory=dict[int, hir.Function])
+    constants: dict[types.ConstDecl, hir.Expr] = field(
+        default_factory=dict[types.ConstDecl, hir.Expr]
+    )
+
+    def lower_constant(self, declared: types.ConstDecl) -> None:
+        """For now a const's value is a literal, and its type is Pod, so the
+        value is its bytes and nothing else."""
+        if declared in self.constants:
+            return
+        node, module = declared.node, declared.module
+        type_ = self.constant_type(declared)
+        if not is_constant(node.value):
+            only = "a const is a literal: a number, or an array or a record of literals"
+            raise TypeCheckError(node.value.loc, "not-constant", only)
+        body = Body(Typer(self.context, module), module.visible, {})
+        self.constants[declared] = body.expr_of_type(node.value, type_)
+
+    def constant_type(self, declared: types.ConstDecl) -> types.Type:
+        context, written = self.context, declared.node.type
+        type_ = context.resolve_bounded_type(written, declared.module.visible)
+        if not context.implements(type_, context.prelude_trait("Pod")):
+            message = f"a const is Pod, and {types.describe(type_)} is not"
+            raise TypeCheckError(written.loc, "not-pod", message)
+        return type_
+
+    def lower_declaration(
+        self, module: types.Module, node: ast.Struct | ast.Enum | ast.Trait | ast.Impl
+    ) -> None:
+        match node:
+            case ast.Struct() | ast.Enum():
+                self.context.layout(self.context.rigid_declared_type(module, node))
+            case ast.Trait():
+                self.lower_trait(module, node)
+            case ast.Impl():
+                self.lower_impl(module, node)
+
+    def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
+        trait = module.visible[node.name]
+        assert isinstance(trait, types.TraitDecl)
+        self_type = types.ParamType("Self", self.context.with_supertraits(trait))
+        self.lower_defs(node.body, module.visible, self_type, trait.qualified, module)
+
+    def lower_impl(self, module: types.Module, node: ast.Impl) -> None:
+        context = self.context
+        scope = context.with_rigid_parameters(module.visible, module, node.formals)
+        self_type = context.resolve_bounded_type(node.type, scope)
+        impl = context.impl_declared_by(node)
+        Typer(context, module).visit_impl(impl, self_type, scope)
+        via = f" as {impl.trait.qualified}" if impl.trait is not None else ""
+        owner = types.describe(self_type, qualified=True) + via
+        self.lower_defs(node.def_list, scope, self_type, owner, module)
+
+    def lower_defs(
+        self,
+        defs: tuple[ast.Def, ...],
+        enclosing: Scope,
+        self_type: types.Type,
+        owner: str,
+        module: types.Module,
+    ) -> None:
+        for d in defs:
+            scope = self.context.with_rigid_parameters(
+                {**enclosing, "Self": self_type}, module, d.formals
+            )
+            self.functions[id(d)] = self.lower_def(d, scope, self_type, owner, module)
+
+    def lower_def(
+        self,
+        node: ast.Def,
+        scope: Scope,
+        self_type: types.Type,
+        owner: str,
+        module: types.Module,
+    ) -> hir.Function:
+        resolve = self.context.resolve_bounded_type
+        receiver = (
+            (hir.Parameter(loc=node.loc, name="self", type=self_type),)
+            if node.has_self
+            else ()
+        )
+        written = tuple(
+            hir.Parameter(loc=p.loc, name=p.name, type=resolve(p.type, scope))
+            for p in node.params
+        )
+        returned = node.return_type
+        result = types.UNIT if returned is None else resolve(returned, scope)
+        parameters = receiver + written
+        body = None
+        if node.body is not None:
+            fields = self.context.self_fields(node, self_type)
+            values = {
+                **{f.name: f.type for f in fields},
+                **{p.name: p.type for p in parameters},
+            }
+            typed = Body(Typer(self.context, module), scope, values)
+            body = typed.expr_of_type(node.body, result)
+        return hir.Function(
+            loc=node.loc,
+            name=f"{owner}.{node.name}",
+            parameters=parameters,
+            result=result,
+            body=body,
+        )
+
+
+#
+# Expressions
+#
+
+
+@dataclass(frozen=True)
+class Body:
+    """The walk of one body. It visits the parts of each expression, then
+    hands their types to the typer. `values` is the type of each name a
+    value has here."""
+
+    typer: Typer
+    scope: Scope
+    values: Mapping[str, types.Type]
+
+    def expr_of_type(self, node: ast.Expr, required: types.Type | None) -> hir.Expr:
+        value = self.expr(node, required)
+        if required is not None:
+            expect_type(required, value.type, node.loc)
+        return value
+
+    def expr(self, node: ast.Expr, expected: types.Type | None = None) -> hir.Expr:
+        """A typed expression. `expected` is only a hint: a literal takes
+        its type from it."""
+        loc = node.loc
+        match node:
+            case ast.BoolExpr(value=value):
+                return hir.Literal(loc=loc, type=types.BOOL, value=value)
+            case ast.IntExpr() | ast.FloatExpr() | ast.UnaryExpr() if is_literal(node):
+                return self.number_literal(node, expected)
+            case ast.StringExpr(value=value):
+                return hir.Literal(loc=loc, type=types.TEXT, value=value)
+            case ast.LidExpr():
+                return self.lid_expr(node)
+            case ast.ParenExpr(value=None):
+                return hir.Literal(loc=loc, type=types.UNIT, value=None)
+            case ast.ParenExpr(value=value) if value is not None:
+                return self.expr(value, expected)
+            case ast.LetExpr():
+                return self.let_expr(node, expected)
+            case ast.SequenceExpr():
+                return self.sequence_expr(node, expected)
+            case ast.IfExpr():
+                return self.if_expr(node, expected)
+            case ast.UnaryExpr(operator="&"):
+                return self.box_expr(node, expected)
+            case ast.UnaryExpr():
+                return self.unary_expr(node)
+            case ast.DerefExpr():
+                return self.deref_expr(node)
+            case ast.BinaryExpr(operator="and" | "or"):
+                return self.logical_expr(node)
+            case ast.BinaryExpr():
+                return self.binary_expr(node)
+            case ast.ConversionExpr():
+                return self.conversion_expr(node)
+            case ast.FmtExpr():
+                return self.fmt_expr(node)
+            case ast.ArrayExpr():
+                return self.array_expr(node, expected)
+            case ast.RecordExpr():
+                return self.record_expr(node, expected)
+            case ast.ConstructionExpr():
+                return self.construction_expr(node, expected)
+            case ast.CaseExpr():
+                return self.case_expr(node, expected)
+            case ast.LambdaExpr():
+                return self.lambda_expr(node, expected)
+            case ast.CallExpr():
+                return self.call_expr(node)
+            case ast.MatchExpr():
+                return self.match_expr(node, expected)
+            case ast.DotExpr():
+                return self.dot_expr(node)
+            case ast.IndexExpr():
+                return self.index_expr(node)
+            case ast.MethodCallExpr():
+                return self.method_call_expr(node, expected)
+            case ast.StaticMethodCallExpr():
+                return self.static_method_call_expr(node, expected)
+            case _:
+                raise NotImplementedError()
+
+    #
+    # Literals, names and operators
+    #
+
+    def number_literal(self, node: ast.Expr, expected: types.Type | None) -> hir.Expr:
+        value = literal_value(node)
+        assert value is not None
+        type_ = self.typer.visit_number(node, value, expected)
+        return hir.Literal(loc=node.loc, type=type_, value=value)
+
+    def lid_expr(self, node: ast.LidExpr) -> hir.Expr:
+        name, loc, typer = node.name, node.loc, self.typer
+        if name in self.values:
+            return hir.Local(loc=loc, type=self.values[name], name=name)
+        if isinstance(self.scope.get(name), types.ParamType):
+            return hir.ConstParameter(loc=loc, type=types.USIZE, name=name)
+        declared = typer.module.constants.get(name)
+        if declared is None:
+            raise TypeCheckError(loc, "missing-symbol", f"unknown name {name!r}")
+        type_ = resolve_type(declared.node.type, declared.module.visible)
+        return hir.Constant(loc=loc, type=type_, declaration=declared)
+
+    def box_expr(self, node: ast.UnaryExpr, expected: types.Type | None) -> hir.Expr:
+        operand = self.expr(node.operand, boxed_hint(expected))
+        type_ = self.typer.visit_box_expr(node, operand.type)
+        return hir.Box(loc=node.loc, type=type_, operand=operand)
+
+    def unary_expr(self, node: ast.UnaryExpr) -> hir.Expr:
+        operand = self.expr(node.operand)
+        operation = self.typer.visit_unary_expr(node, operand.type)
+        return hir.Operation(
+            loc=node.loc,
+            type=operation.type,
+            template=operation.template,
+            operands=(operand,),
+        )
+
+    def deref_expr(self, node: ast.DerefExpr) -> hir.Expr:
+        receiver = self.expr(node.receiver)
+        type_ = self.typer.visit_deref_expr(node, receiver.type)
+        return hir.Deref(loc=node.loc, type=type_, operand=receiver)
+
+    def logical_expr(self, node: ast.BinaryExpr) -> hir.Expr:
+        left = self.expr(node.left, types.BOOL)
+        right = self.expr(node.right, types.BOOL)
+        type_ = self.typer.visit_logical_expr(node, left.type, right.type)
+        return hir.Logical(
+            loc=node.loc, type=type_, operator=node.operator, left=left, right=right
+        )
+
+    def binary_expr(self, node: ast.BinaryExpr) -> hir.Expr:
+        if literal_first(node):
+            right = self.expr(node.right)
+            left = self.expr(node.left, right.type)
+        else:
+            left = self.expr(node.left)
+            call = self.typer.operator_call(node, left.type)
+            if call is not None:
+                return self.method_call(left.type, left, call, types.BOOL)
+            right = self.expr(node.right, left.type)
+        operation = self.typer.visit_binary_expr(node, left.type, right.type)
+        assert isinstance(operation.type, types.PrimitiveType)
+        return hir.Operation(
+            loc=node.loc,
+            type=operation.type,
+            template=operation.template,
+            operands=(left, right),
+            overflow=builtins.overflow(node.operator, operation.type.name),
+        )
+
+    def conversion_expr(self, node: ast.ConversionExpr) -> hir.Expr:
+        value = self.expr(node.value)
+        conversion = self.typer.visit_conversion_expr(node, value.type)
+        return hir.Operation(
+            loc=node.loc,
+            type=conversion.type,
+            template=conversion.template,
+            operands=(value,),
+        )
+
+    def fmt_expr(self, node: ast.FmtExpr) -> hir.Expr:
+        arguments = tuple(self.expr(a) for a in node.arguments)
+        displays = self.typer.visit_fmt_expr(node, types_of(arguments))
+        return hir.Fmt(
+            loc=node.loc,
+            type=types.TEXT,
+            pieces=node.pieces,
+            displays=displays,
+            arguments=arguments,
+        )
+
+    #
+    # Control
+    #
+
+    def sequence_expr(
+        self,
+        node: ast.SequenceExpr,
+        expected: types.Type | None,
+    ) -> hir.Expr:
+        left, right = self.expr(node.left, types.UNIT), self.expr(node.right, expected)
+        type_ = self.typer.visit_sequence_expr(node, left.type, right.type)
+        return hir.Seq(loc=node.loc, type=type_, first=left, then=right)
+
+    def if_expr(self, node: ast.IfExpr, expected: types.Type | None) -> hir.Expr:
+        condition = self.expr(node.condition, types.BOOL)
+        consequence = self.expr(node.consequence, expected)
+        alternative = self.expr(node.alternative, expected)
+        type_ = self.typer.visit_if_expr(
+            node, condition.type, consequence.type, alternative.type, expected
+        )
+        return hir.If(
+            loc=node.loc,
+            type=type_,
+            condition=condition,
+            consequence=consequence,
+            alternative=alternative,
+        )
+
+    def let_expr(self, node: ast.LetExpr, expected: types.Type | None) -> hir.Expr:
+        annotation = None if node.type is None else self.resolve_type(node.type)
+        init = self.expr_of_type(node.init, annotation)
+        pattern = self.pattern(node.pattern, init.type)
+        self.typer.visit_let_pattern(node.pattern, init.type)
+        body = self.with_names_of(pattern).expr(node.body, expected)
+        return hir.Let(
+            loc=node.loc, type=body.type, pattern=pattern, init=init, body=body
+        )
+
+    def match_expr(self, node: ast.MatchExpr, expected: types.Type | None) -> hir.Expr:
+        value = self.expr(node.value)
+        patterns = tuple(self.pattern(arm.pattern, value.type) for arm in node.arms)
+        self.typer.visit_match_patterns(node, value.type)
+        arms: list[hir.Arm] = []
+        for arm, pattern in zip(node.arms, patterns, strict=True):
+            first = arms[0].body.type if arms else None
+            hint = first if expected is None else expected
+            body = self.with_names_of(pattern).expr(arm.body, hint)
+            arms.append(hir.Arm(loc=arm.loc, pattern=pattern, body=body))
+        found = tuple(arm.body.type for arm in arms)
+        type_ = self.typer.visit_match_expr(node, found, expected)
+        return hir.Match(loc=node.loc, type=type_, value=value, arms=tuple(arms))
+
+    #
+    # Patterns
+    #
+
+    def pattern(self, pattern: ast.Pattern, subject: types.Type) -> hir.Pattern:
+        """A pattern that tests something meets what a box holds, not the box."""
+        if not is_irrefutable(pattern):
+            subject = unboxed(subject)
+        typer, scope, loc = self.typer, self.scope, pattern.loc
+        match pattern:
+            case ast.WildcardPattern():
+                return hir.Wildcard(loc=loc, type=subject)
+            case ast.BindPattern(name=name):
+                return hir.Bind(loc=loc, type=subject, name=name)
+            case ast.LiteralPattern(value=ast.ParenExpr()):
+                typer.visit_unit_pattern(pattern, subject)
+                return hir.Wildcard(loc=loc, type=subject)
+            case ast.LiteralPattern():
+                return self.literal_pattern(pattern, subject)
+            case ast.CasePattern():
+                parts = typer.visit_case_pattern(pattern, subject, scope)
+                return self.fields_pattern(pattern, parts)
+            case ast.StructPattern():
+                parts = typer.visit_struct_pattern(pattern, subject, scope)
+                return self.fields_pattern(pattern, parts)
+            case _:
+                raise NotImplementedError()
+
+    def literal_pattern(
+        self, pattern: ast.LiteralPattern, subject: types.Type
+    ) -> hir.Pattern:
+        literal = self.expr(pattern.value, subject)
+        assert isinstance(literal, hir.Literal)
+        test = self.typer.visit_literal_pattern(pattern, subject, literal.type)
+        return hir.LiteralPattern(
+            loc=pattern.loc, type=subject, value=literal, test=test
+        )
+
+    def fields_pattern(
+        self, pattern: ast.CasePattern | ast.StructPattern, parts: Parts
+    ) -> hir.Pattern:
+        fields = tuple(
+            self.pattern(written_pattern(f), parts.fields[index].type)
+            for f, index in zip(pattern.fields, parts.chosen, strict=True)
+        )
+        return hir.FieldsPattern(
+            loc=pattern.loc,
+            type=parts.type,
+            tag=parts.tag,
+            chosen=parts.chosen,
+            fields=fields,
+        )
+
+    def with_names_of(self, pattern: hir.Pattern) -> Body:
+        """A body with the type of each name a pattern binds."""
+        bound = bindings(pattern)
+        require_unique_names(tuple((b.name, b.loc) for b in bound), "binding")
+        return replace(self, values={**self.values, **{b.name: b.type for b in bound}})
+
+    #
+    # Aggregates
+    #
+
+    def array_expr(self, node: ast.ArrayExpr, expected: types.Type | None) -> hir.Expr:
+        hint = element_hint(expected)
+        elements: list[hir.Expr] = []
+        for element in node.elements:
+            elements.append(self.expr(element, hint))
+            hint = hint or elements[0].type
+        found = tuple(elements)
+        type_ = self.typer.visit_array_expr(node, types_of(found), expected)
+        return hir.Array(loc=node.loc, type=type_, elements=found)
+
+    def record_expr(
+        self, node: ast.RecordExpr, expected: types.Type | None
+    ) -> hir.Expr:
+        hints = record_hints(node, expected)
+        values = tuple(self.expr(f.value, hints.get(f.name)) for f in node.fields)
+        type_ = self.typer.visit_record_expr(node, types_of(values), expected)
+        return self.record(node, type_, values)
+
+    def construction_expr(
+        self, node: ast.ConstructionExpr, expected: types.Type | None
+    ) -> hir.Expr:
+        signature = self.typer.construction_signature(node, expected, self.scope)
+        written = tuple(f.value for f in node.fields)
+        values, signature = self.arguments_in_turn(signature, written)
+        type_ = self.typer.visit_construction_expr(node, signature, types_of(values))
+        return self.record(node, type_, values)
+
+    def record(
+        self,
+        node: ast.RecordExpr | ast.ConstructionExpr,
+        type_: types.RecordType | types.StructType,
+        values: tuple[hir.Expr, ...],
+    ) -> hir.Expr:
+        names = [f.name for f in self.typer.context.fields(type_)]
+        chosen = tuple(names.index(f.name) for f in node.fields)
+        return hir.Record(loc=node.loc, type=type_, chosen=chosen, values=values)
+
+    def case_expr(self, node: ast.CaseExpr, expected: types.Type | None) -> hir.Expr:
+        signature = self.typer.case_signature(node, expected, self.scope)
+        written = tuple(f.value for f in node.fields)
+        values, signature = self.arguments_in_turn(signature, written)
+        case = self.typer.visit_case_expr(node, signature, types_of(values))
+        assert case.tag is not None
+        return hir.Case(
+            loc=node.loc,
+            type=case.type,
+            tag=case.tag,
+            chosen=case.chosen,
+            values=values,
+        )
+
+    def dot_expr(self, node: ast.DotExpr) -> hir.Expr:
+        receiver = self.expr(node.receiver)
+        owner = unboxed(receiver.type)
+        index = self.typer.visit_dot_expr(node, owner)
+        type_ = self.typer.context.fields(owner)[index].type
+        return hir.Dot(loc=node.loc, type=type_, receiver=receiver, index=index)
+
+    def index_expr(self, node: ast.IndexExpr) -> hir.Expr:
+        receiver = self.expr(node.receiver)
+        index = self.expr(node.index, types.USIZE)
+        element = self.typer.visit_index_expr(node, unboxed(receiver.type), index.type)
+        return hir.Index(loc=node.loc, type=element, receiver=receiver, index=index)
+
+    #
+    # Closures and calls
+    #
+
+    def lambda_expr(
+        self, node: ast.LambdaExpr, expected: types.Type | None
+    ) -> hir.Expr:
+        hint = lambda_hint(node, expected)
+        parameters = self.typer.lambda_parameters(node, hint, self.scope)
+        names = tuple(p.name for p in node.params)
+        inner = replace(
+            self, values={**self.values, **dict(zip(names, parameters, strict=True))}
+        )
+        body = inner.expr_of_type(node.body, hint.result if hint else None)
+        type_ = self.typer.visit_lambda_expr(node, parameters, body.type)
+        return hir.Lambda(loc=node.loc, type=type_, parameters=names, body=body)
+
+    def call_expr(self, node: ast.CallExpr) -> hir.Expr:
+        callee = self.expr(node.callee)
+        closure = self.typer.called_closure_type(node, callee.type)
+        arguments = tuple(
+            self.expr(a, parameter)
+            for a, parameter in zip(node.arguments, closure.params, strict=True)
+        )
+        result = self.typer.visit_call_expr(node, closure, types_of(arguments))
+        return hir.Call(loc=node.loc, type=result, callee=callee, arguments=arguments)
+
+    def method_call_expr(
+        self, node: ast.MethodCallExpr, expected: types.Type | None
+    ) -> hir.Expr:
+        receiver = self.expr(node.receiver)
+        owner = self.typer.method_receiver_type(node, receiver.type)
+        return self.method_call(owner, receiver, node, expected)
+
+    def static_method_call_expr(
+        self, node: ast.StaticMethodCallExpr, expected: types.Type | None
+    ) -> hir.Expr:
+        trait = self.typer.trait_named_as_receiver(node, self.scope)
+        if trait is None:
+            owner = resolve_type(node.receiver, self.scope)
+            return self.method_call(owner, None, node, expected)
+        receiver = self.expr(node.arguments[0])
+        call = ast.MethodCallExpr(
+            loc=node.loc,
+            receiver=node.arguments[0],
+            method=node.method,
+            arguments=node.arguments[1:],
+            type_arguments=node.type_arguments,
+        )
+        return self.method_call(receiver.type, receiver, call, expected, trait)
+
+    def method_call(
+        self,
+        owner: types.Type,
+        receiver: hir.Expr | None,
+        node: ast.MethodCallExpr | ast.StaticMethodCallExpr,
+        expected: types.Type | None,
+        trait: types.TraitDecl | None = None,
+    ) -> hir.Expr:
+        typer, loc = self.typer, node.loc
+        given = () if receiver is None else (receiver,)
+        callee = typer.resolve_callee(
+            owner, node, receiver is not None, self.scope, trait
+        )
+        if isinstance(callee, Builtin):
+            arguments = tuple(
+                self.expr(a, parameter)
+                for a, parameter in zip(node.arguments, callee.params, strict=True)
+            )
+            result = typer.visit_builtin_call(node, callee, types_of(arguments))
+            return hir.MethodCall(
+                loc=loc, type=result, method=callee, arguments=given + arguments
+            )
+        signature = typer.method_signature(callee, node, expected, self.scope)
+        arguments, signature = self.arguments_in_turn(signature, node.arguments)
+        call = typer.visit_method_call(node, callee, signature, types_of(arguments))
+        return hir.MethodCall(
+            loc=loc,
+            type=call.result,
+            method=call.method,
+            type_arguments=call.type_arguments,
+            arguments=given + arguments,
+        )
+
+    def arguments_in_turn(
+        self, signature: Signature, nodes: tuple[ast.Expr, ...]
+    ) -> tuple[tuple[hir.Expr, ...], Signature]:
+        values: list[hir.Expr] = []
+        for index, node in enumerate(nodes):
+            values.append(self.expr(node, signature.expected_argument_type(index)))
+            signature = signature.with_argument_type(index, values[-1].type)
+        return tuple(values), signature
+
+    def resolve_type(self, node: ast.Type) -> types.Type:
+        return self.typer.context.resolve_bounded_type(node, self.scope)
+
+
+def bindings(pattern: hir.Pattern) -> tuple[hir.Bind, ...]:
+    """The names a pattern binds, in the order written."""
+    match pattern:
+        case hir.Bind():
+            return (pattern,)
+        case hir.FieldsPattern(fields=fields):
+            return tuple(b for f in fields for b in bindings(f))
+        case _:
+            return ()
+
+
+def unboxed(type_: types.Type) -> types.Type:
+    while isinstance(type_, types.BoxType):
+        type_ = type_.element
+    return type_
+
+
+def types_of(values: tuple[hir.Expr, ...]) -> tuple[types.Type, ...]:
+    return tuple(value.type for value in values)

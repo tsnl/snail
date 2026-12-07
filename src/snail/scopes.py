@@ -91,11 +91,11 @@ class Context:
     ] = field(default_factory=dict)
 
     def type_parameter(
-        self, formal: ast.Formal, actual: types.Type | None, module: types.Module
+        self, formal: ast.Formal, module: types.Module
     ) -> types.ParamType:
         require_free_type_name(formal.name, formal.loc)
         if formal.type is not None:
-            return const_parameter(formal, actual)
+            return const_parameter(formal)
         if not formal.bounds:
             message = f"{formal.name} needs a bound; write {formal.name}: Any"
             raise TypeCheckError(formal.loc, "unbounded-type-parameter", message)
@@ -103,7 +103,7 @@ class Context:
         closure = dict.fromkeys(
             b for bound in bounds for b in self.with_supertraits(bound)
         )
-        return types.ParamType(formal.name, tuple(closure), actual)
+        return types.ParamType(formal.name, tuple(closure))
 
     def rigid_parameters(
         self, scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
@@ -116,7 +116,7 @@ class Context:
                     f"{formal.name} already names a type here; a type parameter"
                     " cannot take its name",
                 )
-        return {f.name: self.type_parameter(f, None, module) for f in formals}
+        return {f.name: self.type_parameter(f, module) for f in formals}
 
     def with_supertraits(self, trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
         return (trait, *self.supertraits(trait))
@@ -245,27 +245,71 @@ class Context:
         return trait
 
     def bound_methods(self, receiver: types.ParamType, name: str) -> tuple[Method, ...]:
-        """A bound's method: from the impl of that trait for the type the
-        parameter stands for, or from the trait itself while it stands for none."""
-        actual = receiver.actual
-        declaring = tuple(
-            (trait, d)
+        """A bound's method, as its trait declares it: the parameter stands
+        for no type yet."""
+        return tuple(
+            Method(receiver, d, self.bound_impl(trait), ())
             for trait in receiver.bounds
             for d in trait.node.body
             if d.name == name
         )
-        if actual is None:
-            return tuple(
-                Method(receiver, d, self.bound_impl(trait), ())
-                for trait, d in declaring
+
+    def instantiate_method(
+        self, method: Method, arguments: Mapping[str, types.Type], loc: Loc
+    ) -> Method:
+        """A method at what its caller's type parameters stand for. What a
+        bound promised comes from the impl of its trait for the receiver:
+        every impl is tried, since the orphan rule keeps them coherent."""
+        receiver = types.instantiate(method.receiver, arguments)
+        trait, name = method.impl.trait, method.node.name
+        if trait is None or method.impl is not self.requirements.get(trait):
+            bindings = tuple(
+                (formal, types.instantiate(type_, arguments))
+                for formal, type_ in method.bindings
             )
-        return tuple(
-            replace(m, receiver=receiver)
-            for trait, _ in declaring
+            return Method(receiver, method.node, method.impl, bindings)
+        found = tuple(
+            m
             for impl in self.impls
             if impl.trait is trait
-            for m in self.impl_method(impl, actual, name)
+            for m in self.impl_method(impl, receiver, name)
         )
+        if len(found) != 1:
+            raise ambiguous_method_error(method.receiver, name, found, loc)
+        return found[0]
+
+    def type_arguments(
+        self, method: Method, arguments: tuple[types.Type, ...]
+    ) -> Mapping[str, types.Type]:
+        """What each type parameter in a method's body stands for at its type
+        arguments: the impl's, the method's own, and in a trait's own method
+        `Self`, which is the receiver."""
+        own = zip((f.name for f in method.node.formals), arguments, strict=True)
+        bound = {**dict(method.bindings), **dict(own)}
+        if method.node in method.impl.node.def_list:
+            return bound
+        return {**bound, "Self": method.receiver}
+
+    def cast(self, source: types.Type, target: types.Type, loc: Loc) -> Builtin:
+        """`value.cast::<To>()`: both types are Pod, and of one size. A type
+        parameter has no size, so a cast between such types is held to this
+        again at each type it comes to stand for."""
+        for type_ in (source, target):
+            if not self.implements(type_, self.prelude_trait("Pod")):
+                message = f"{types.describe(type_)} does not implement Pod"
+                raise TypeCheckError(
+                    loc, "unsatisfied-bound", f"{message}, which a cast requires"
+                )
+        if not (types.is_rigid(source) or types.is_rigid(target)):
+            was, now = self.size(source), self.size(target)
+            if was != now:
+                raise TypeCheckError(
+                    loc,
+                    "size-mismatch",
+                    f"a {types.describe(source)} is {was} bytes and a"
+                    f" {types.describe(target)} is {now}: a cast keeps every byte",
+                )
+        return Builtin("cast", source, target)
 
     def bound_impl(self, trait: types.TraitDecl) -> types.ImplDecl:
         """What a bound promises before any type is known: an impl of the trait
@@ -445,14 +489,16 @@ class Context:
 
     def is_zero_size(self, type_: types.Type) -> bool:
         """Unit, an array of none or of zero-size values, or a struct of them.
+        A type parameter takes no room until a type stands in its place.
 
         A struct that holds itself is not, though it is never built: it is
         taken to be sized while its own fields are asked.
         """
-        type_ = types.erase(type_)
         match type_:
             case types.PrimitiveType(name=name):
                 return name == "Unit"
+            case types.ParamType():
+                return True
             case types.ArrayType(element=element):
                 return type_.count == 0 or self.is_zero_size(element)
             case types.StructType() | types.RecordType():
@@ -468,7 +514,6 @@ class Context:
     def layout(self, type_: types.Type) -> Layout:
         """The size and alignment of a value of the type in memory, as C would
         lay it out. A type that holds itself has no size."""
-        type_ = types.erase(type_)
         name = types.describe(type_, qualified=True)
         if name in self.layouts:
             return self.layouts[name]
@@ -508,8 +553,10 @@ class Context:
             case types.FnType():
                 # The table index of the code, then the environment.
                 return Layout(2 * word, word)
-            case types.ParamType() | types.LengthType():
-                raise AssertionError("erased by the caller, and no value's type")
+            case types.ParamType():
+                return Layout(0, 1)
+            case types.LengthType():
+                raise AssertionError("no value's type")
 
     def enum_layout(self, type_: types.EnumType) -> Layout:
         """A tag, then room for the largest case."""
@@ -525,17 +572,16 @@ class Context:
         """An enum of two cases, one with nothing and one with a box alone,
         is that box's pointer, or zero for the case with nothing, as Rust's
         `Option<Box<T>>` is. The box, and the tag of the case with nothing."""
-        erased = types.erase(type_)
-        if not isinstance(erased, types.EnumType):
+        if not isinstance(type_, types.EnumType):
             return None
-        cases = self.cases(erased)
+        cases = self.cases(type_)
         if len(cases) != 2:
             return None
         for empty, full in ((0, 1), (1, 0)):
             fields = cases[full][1]
             if cases[empty][1] or len(fields) != 1:
                 continue
-            held = types.erase(fields[0].type)
+            held = fields[0].type
             if isinstance(held, types.BoxType):
                 return held, empty
         return None
@@ -616,31 +662,14 @@ class Context:
     def impl_declared_by(self, node: ast.Impl) -> types.ImplDecl:
         return next(i for i in self.impls if i.node is node)
 
-    def method_scope(self, method: Method, arguments: tuple[types.Type, ...]) -> Scope:
-        """What type names mean in a method's body at its type arguments. Each
-        type parameter is a type of its own there."""
-        impl, home = method.impl, self.declaring_module(method, method.node)
-        of_impl = {
-            f.name: self.type_parameter(f, actual, impl.module)
-            for f, (_, actual) in zip(impl.node.formals, method.bindings, strict=True)
-        }
-        own = {
-            f.name: self.type_parameter(f, actual, home)
-            for f, actual in zip(method.node.formals, arguments, strict=True)
-        }
-        outer = {**home.visible, **of_impl}
-        return {**outer, "Self": self.self_type(method, outer), **own}
-
-    def self_type(self, method: Method, scope: Scope) -> types.Type:
-        """`Self` is the impl's type in an impl's method. In a trait's own
-        method it is a type of its own, which stands for the receiver."""
-        impl = method.impl
-        if method.node in impl.node.def_list:
-            return resolve_type(impl.node.type, scope)
-        assert impl.trait is not None
-        return types.ParamType(
-            "Self", self.with_supertraits(impl.trait), method.receiver
-        )
+    def self_fields(
+        self, node: ast.Def, self_type: types.Type
+    ) -> tuple[types.Field, ...]:
+        """The fields a method's body reads by their names: in a struct's
+        instance method a field's name reads the field of `self`."""
+        if node.has_self and isinstance(self_type, types.StructType):
+            return self.fields(self_type)
+        return ()
 
 
 @dataclass(frozen=True)
@@ -724,12 +753,12 @@ def ambiguous_method_error(
     )
 
 
-def const_parameter(formal: ast.Formal, actual: types.Type | None) -> types.ParamType:
+def const_parameter(formal: ast.Formal) -> types.ParamType:
     assert formal.type is not None
     if formal.type != ast.PrimitiveType(loc=formal.type.loc, name="USize"):
         message = f"a const parameter is a USize for now: {formal.name}: USize"
         raise TypeCheckError(formal.type.loc, "type-mismatch", message)
-    return types.ParamType(formal.name, (), actual, const=True)
+    return types.ParamType(formal.name, (), const=True)
 
 
 def lookup_type(scope: Scope, name: str, loc: Loc) -> types.Type | types.Declaration:

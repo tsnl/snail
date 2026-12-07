@@ -6,7 +6,7 @@ from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
 
-from . import ast, dist, feedback, lir, lower, vocab, wasm
+from . import ast, dist, feedback, hir, hir_lower, lir, lir_lower, vocab, wasm
 from .feedback import Loc
 from .parser import Parser
 from .scopes import Context, declare
@@ -61,9 +61,15 @@ class Session:
 
     @cached_property
     def executable(self) -> lir.Executable:
-        executable = lower.lower(self.context, self.config.entry)
+        executable = lir_lower.lower(self.context, self.hir, self.config.entry)
         self._write(".lir", lir.format_lir(executable))
         return executable
+
+    @cached_property
+    def hir(self) -> hir.Program:
+        program = hir_lower.lower(self.context)
+        self._write(".hir", hir.format_hir(program))
+        return program
 
     @cached_property
     def context(self) -> Context:

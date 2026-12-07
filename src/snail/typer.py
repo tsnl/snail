@@ -1,8 +1,8 @@
 """The type of each expression and pattern, from the types of its parts.
 
 A visit function is handed the types of a node's parts and answers the node's
-type, or what lowering needs to know of it. It visits nothing itself: the walk
-in lower.py does, so typing and lowering go through a body together.
+type, or what the typed tree keeps of it. It visits nothing itself: the walk
+in hir_lower.py does.
 
 Where the rules leave a choice, a node takes the type its place expects (an
 annotation, a parameter, a field) and makes one up when there is none. An
@@ -538,7 +538,7 @@ class Typer:
             as_in = f"value.{node.method}::<T>()"
             message = f"{node.method} takes one type argument, as in {as_in}"
             raise TypeCheckError(node.loc, "type-argument-count", message)
-        return self.resolve_cast(found, type_arguments[0], node.loc)
+        return self.context.cast(found.receiver, type_arguments[0], node.loc)
 
     def visit_builtin_call(
         self, node: MethodCall, method: Builtin, arguments: tuple[types.Type, ...]
@@ -622,25 +622,6 @@ class Typer:
         signature.expect_argument_types(node.arguments, arguments)
         return Call(method, type_arguments, signature.result_type(node.loc))
 
-    def resolve_cast(self, found: Cast, target: types.Type, loc: Loc) -> Builtin:
-        """`value.cast::<To>()`: both types are Pod, and of one size."""
-        context, source = self.context, found.receiver
-        if not context.implements(target, found.trait):
-            message = f"{types.describe(target)} does not implement Pod"
-            raise TypeCheckError(
-                loc, "unsatisfied-bound", f"{message}, which a cast requires"
-            )
-        if not (types.is_rigid(source) or types.is_rigid(target)):
-            was, now = context.size(source), context.size(target)
-            if was != now:
-                raise TypeCheckError(
-                    loc,
-                    "size-mismatch",
-                    f"a {types.describe(source)} is {was} bytes and a"
-                    f" {types.describe(target)} is {now}: a cast keeps every byte",
-                )
-        return Builtin("cast", source, target)
-
     #
     # Patterns
     #
@@ -654,9 +635,9 @@ class Typer:
 
     def visit_literal_pattern(
         self, pattern: ast.LiteralPattern, subject: types.Type, literal: types.Type
-    ) -> Method | Operation:
-        """What tests a value against a literal: an instruction, or for a
-        text the prelude's `eq`."""
+    ) -> Method | str:
+        """What tests a value against a literal: an instruction's template, or
+        for a text the prelude's `eq`."""
         expect_type(subject, literal, pattern.loc)
         if subject == types.TEXT:
             eq = self.find_method(types.TEXT, "eq", pattern.loc)
@@ -664,7 +645,7 @@ class Typer:
             return eq
         found = self.binary_instruction("==", subject)
         assert found is not None
-        return Operation(found[0], types.BOOL)
+        return found[0]
 
     def visit_case_pattern(
         self, pattern: ast.CasePattern, subject: types.Type, scope: Scope
@@ -759,9 +740,9 @@ class Typer:
     def parameter_by_position(
         self, formal: ast.Formal, index: int, module: types.Module
     ) -> types.ParamType:
-        bounds = self.context.type_parameter(formal, None, module).bounds
+        bounds = self.context.type_parameter(formal, module).bounds
         ordered = tuple(sorted(bounds, key=lambda b: b.qualified))
-        return types.ParamType(f"#{index}", ordered, None)
+        return types.ParamType(f"#{index}", ordered)
 
     def reject_overlap(self, later: types.ImplDecl) -> None:
         """Two impls that give one type the same method are an error when
