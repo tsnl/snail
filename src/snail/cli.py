@@ -9,7 +9,6 @@ from typing import cast
 from . import vocab
 from .config import Config, default_output_directory
 from .excepts import UserError
-from .parser import Parser
 from .session import Session
 
 __all__ = ["main"]
@@ -28,11 +27,12 @@ def main() -> None:
     for command in ("build", "run"):
         help_ = f"{command.capitalize()} a Snail program"
         configure_arguments(commands.add_parser(command, help=help_))
-    options, parser = Options.of(command_line.parse_args()), Parser()
-    if not parser.is_type_identifier(options.config.entry):
+    options = Options.of(command_line.parse_args())
+    session = Session(options.config)
+    if not session.parser.is_type_identifier(options.config.entry):
         command_line.error("entry struct must be a type identifier")
     try:
-        dispatch(options, parser)
+        dispatch(options.command, session)
     except UserError as error:
         message = f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
         command_line.exit(1, message)
@@ -59,11 +59,10 @@ class Options:
         return Options(cast(str, args.command), config)
 
 
-def dispatch(options: Options, parser: Parser) -> None:
+def dispatch(command: str, session: Session) -> None:
     """Go as far as `--emit` asks and print where that is written. `run`
     runs the bundle instead, and exits as it does."""
-    session = Session(options.config, parser)
-    if options.command == "run" and options.config.emit == "bundle":
+    if command == "run" and session.config.emit == "bundle":
         raise SystemExit(session.run())
     print(session.emit())
 
