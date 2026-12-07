@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [project.scripts]
-snail = "snail.cli:main"
+snail = "snail.__main__:main"
 
 [project.optional-dependencies]
 dev = ["pytest"]

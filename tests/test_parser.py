@@ -714,7 +714,7 @@ class ParserTests(unittest.TestCase):
 
     def test_cli_requires_entry_and_uses_explicit_emit(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
-        command = [sys.executable, "-m", "snail.cli", "build", str(path)]
+        command = [sys.executable, "-m", "snail", "build", str(path)]
         missing = subprocess.run(
             [*command, "--emit", "ast"], capture_output=True, text=True
         )
@@ -733,7 +733,7 @@ class ParserTests(unittest.TestCase):
         )
         self.assertEqual(removed_runtime.returncode, 2)
         no_command = subprocess.run(
-            [sys.executable, "-m", "snail.cli", str(path), "Fibonacci"],
+            [sys.executable, "-m", "snail", str(path), "Fibonacci"],
             capture_output=True,
             text=True,
         )
@@ -742,7 +742,7 @@ class ParserTests(unittest.TestCase):
             [
                 sys.executable,
                 "-m",
-                "snail.cli",
+                "snail",
                 "run",
                 str(path),
                 "Fibonacci",
@@ -779,7 +779,7 @@ class ParserTests(unittest.TestCase):
                         command = [
                             sys.executable,
                             "-m",
-                            "snail.cli",
+                            "snail",
                             "build",
                             str(path),
                             entry,
@@ -819,7 +819,7 @@ class ParserTests(unittest.TestCase):
             [
                 sys.executable,
                 "-m",
-                "snail.cli",
+                "snail",
                 "build",
                 str(path),
                 "Fibonacci",
@@ -842,7 +842,7 @@ class ParserTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-m",
-                    "snail.cli",
+                    "snail",
                     "build",
                     str(bad),
                     "A",

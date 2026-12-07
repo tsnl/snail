@@ -2747,7 +2747,7 @@ class BackendTests(unittest.TestCase):
                 (
                     sys.executable,
                     "-m",
-                    "snail.cli",
+                    "snail",
                     "build",
                     str(path),
                     "Main",
@@ -2769,7 +2769,7 @@ class BackendTests(unittest.TestCase):
             path.write_text(
                 'struct Main impl Main = def main() = Print.print_utf8("hello".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
             )
-            command = [sys.executable, "-m", "snail.cli", "run", str(path), "Main"]
+            command = [sys.executable, "-m", "snail", "run", str(path), "Main"]
             result = subprocess.run(
                 command, cwd=directory, capture_output=True, text=True
             )

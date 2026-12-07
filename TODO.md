@@ -2,7 +2,7 @@
 
 Code
 
-- `cli.py`
+- `__main__.py`
     - Improve subcommand description and registration
 - `lower.py`
     - Not sure I love this:

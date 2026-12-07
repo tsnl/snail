@@ -4,7 +4,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from snail import cli, source
+from snail import __main__, source
 from snail.excepts import TypeCheckError, UserError
 from snail.parser import ParseError, Parser
 
@@ -43,7 +43,7 @@ class DiagnosticTests(unittest.TestCase):
                 redirect_stderr(stderr),
                 self.assertRaises(SystemExit) as raised,
             ):
-                cli.main()
+                __main__.main()
             self.assertEqual(raised.exception.code, 1)
             self.assertEqual(
                 stderr.getvalue(),

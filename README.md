@@ -316,7 +316,7 @@ the library's source, and carries only the methods it reaches.
 
 ## Compiler passes
 
-- `cli.py` reads the command line into a `SessionConfig`. In `compiler.py`, a
+- `__main__.py` reads the command line into a `SessionConfig`. In `compiler.py`, a
   `Compiler` holds what is slow to set up, such as the parser, and a `Session`
   takes one program through the passes below, as far as `--emit` asks.
 - `parser.py` builds the immutable syntax tree of `ast.py` from Tree-sitter's,

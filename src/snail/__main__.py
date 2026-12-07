@@ -23,11 +23,15 @@ def main() -> None:
     command, config = parse_cli_args(compiler, sys.argv[1:])
     session = Session(compiler, config)
     try:
-        match command, config.emit:
-            case "run", "bundle":
-                raise SystemExit(session.run())
-            case _:
+        match command:
+            case "build":
                 print(session.emit())
+            case "run" if config.emit == "bundle":
+                raise SystemExit(session.run())
+            case "run":
+                print(session.emit())
+            case _:
+                raise NotImplementedError(command)
     except UserError as error:
         fail(f"{error.loc.as_link()}: error[{error.id}]: {error.message}")
     except (OSError, UnicodeError) as error:
