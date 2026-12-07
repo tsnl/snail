@@ -167,7 +167,11 @@ class Fields:
         )
 
     def named_children[T: ast.BaseNode](self, cls: type[T]) -> tuple[T, ...]:
-        return tuple(self.builder.build_as(n, cls) for n in self.node.named_children)
+        return tuple(
+            self.builder.build_as(n, cls)
+            for n in self.node.named_children
+            if not n.is_extra
+        )
 
     def raw(self, name: str) -> tree_sitter.Node | None:
         return self.node.child_by_field_name(name)

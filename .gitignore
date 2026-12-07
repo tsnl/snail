@@ -2,7 +2,6 @@
 build/
 
 # Tree-sitter generated
-tree-sitter-snail/src
 *.so
 
 # Python artifacts

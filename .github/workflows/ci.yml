@@ -37,6 +37,10 @@ jobs:
       - name: Generate the parser, lint, and check types
         shell: nix-shell --arg withGraphics false --run "bash -euo pipefail {0}"
         run: make check
+      # Zed builds the grammar from the committed parser, which make has just
+      # generated again.
+      - name: Check the committed parser matches the grammar
+        run: git diff --exit-code tree-sitter-snail/src
       # The tests assemble each program with Binaryen and run it on Node.
       - name: Run the tests
         shell: nix-shell --arg withGraphics false --run "bash -euo pipefail {0}"
