@@ -5,7 +5,7 @@ from functools import cached_property
 from pathlib import Path
 from pprint import pformat
 
-from . import ast, dist, lir, lower, source, vocab, wasm
+from . import ast, dist, lir, lower, source, wasm
 from .config import Config
 from .parser import Parser
 from .scopes import Declarations, declare
@@ -27,9 +27,9 @@ class Session:
     config: Config
     parser: Parser = field(default_factory=Parser)
 
-    def emit(self, stage: vocab.Emit) -> Path:
-        """Write what a stage makes, and answer where it is."""
-        match stage:
+    def emit(self) -> Path:
+        """Write what the stage the config names makes, and answer where it is."""
+        match self.config.emit:
             case "ast":
                 syntax = pformat(self.parsed, sort_dicts=False) + "\n"
                 return self._write(".ast", syntax)

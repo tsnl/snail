@@ -21,6 +21,7 @@ class Config:
     output_directory: Path
     arch: vocab.Arch = "wasm32"
     target: vocab.Target = "nodejs"
+    emit: vocab.Emit = "bundle"
 
 
 def default_output_directory(path: Path, entry: str) -> Path:

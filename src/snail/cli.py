@@ -44,7 +44,6 @@ def main() -> None:
 @dataclass(frozen=True)
 class Options:
     command: str
-    emit: vocab.Emit
     config: Config
 
     @staticmethod
@@ -56,17 +55,18 @@ class Options:
             default_output_directory(path, entry),
             cast(vocab.Arch, args.arch),
             cast(vocab.Target, args.target),
+            cast(vocab.Emit, args.emit),
         )
-        return Options(cast(str, args.command), cast(vocab.Emit, args.emit), config)
+        return Options(cast(str, args.command), config)
 
 
 def dispatch(options: Options) -> None:
     """Go as far as `--emit` asks and print where that is written. `run`
     runs the bundle instead, and exits as it does."""
     session = Session(options.config)
-    if options.command == "run" and options.emit == "bundle":
+    if options.command == "run" and options.config.emit == "bundle":
         raise SystemExit(session.run())
-    print(session.emit(options.emit))
+    print(session.emit())
 
 
 #
@@ -87,7 +87,7 @@ def configure_arguments(parser: argparse.ArgumentParser) -> None:
         help="how wide an address is; USize follows it",
     )
     parser.add_argument(
-        "--emit", choices=("ast", "lir", "wat", "bundle"), default="bundle"
+        "--emit", choices=("ast", "lir", "wat", "bundle"), default=Config.emit
     )
 
 

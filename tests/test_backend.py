@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import unittest
 from contextlib import nullcontext
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -2698,13 +2699,14 @@ class BackendTests(unittest.TestCase):
     def test_session_writes_where_its_config_says(self) -> None:
         hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
         with tempfile.TemporaryDirectory() as directory:
-            config = Config(hello, "HelloWorld", Path(directory), "wasm64")
+            config = Config(hello, "HelloWorld", Path(directory), "wasm64", emit="wat")
             session = Session(config, PARSER)
-            written = session.emit("wat")
+            written = session.emit()
             self.assertEqual(written, Path(directory) / "HelloWorld.wat")
             self.assertEqual(written.read_text(), wasm.emit(session.executable))
             self.assertEqual(session.executable.pointer, "i64")
-            self.assertEqual(session.emit("lir").name, "HelloWorld.lir")
+            lir_config = replace(config, emit="lir")
+            self.assertEqual(Session(lir_config, PARSER).emit().name, "HelloWorld.lir")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
