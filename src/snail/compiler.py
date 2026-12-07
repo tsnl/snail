@@ -13,9 +13,9 @@ from .scopes import Context, declare
 
 __all__ = [
     "Compiler",
+    "Machine",
     "Session",
     "SessionConfig",
-    "Settings",
     "default_output_directory",
     "pointer_type",
 ]
@@ -67,7 +67,7 @@ class Session:
 
     @cached_property
     def context(self) -> Context:
-        return declare(self.parsed, self.settings.pointer)
+        return declare(self.parsed, self.machine.pointer)
 
     @cached_property
     def parsed(self) -> tuple[ast.Module, ...]:
@@ -78,8 +78,8 @@ class Session:
         return parsed
 
     @cached_property
-    def settings(self) -> Settings:
-        return Settings.of(self.config)
+    def machine(self) -> Machine:
+        return Machine.of(self.config)
 
     #
     # Output files
@@ -112,14 +112,15 @@ class SessionConfig:
 
 
 @dataclass(frozen=True)
-class Settings:
-    """What the passes take from a session's config, worked out once."""
+class Machine:
+    """The machine a session compiles for, as the passes need it: worked out
+    once from the config's arch."""
 
     pointer: lir.Scalar
 
     @staticmethod
-    def of(config: SessionConfig) -> Settings:
-        return Settings(pointer_type(config.arch))
+    def of(config: SessionConfig) -> Machine:
+        return Machine(pointer_type(config.arch))
 
 
 def default_output_directory(path: Path, entry: str) -> Path:
