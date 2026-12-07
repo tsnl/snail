@@ -18,8 +18,7 @@ import struct
 from collections.abc import Mapping
 from typing import Literal
 
-from . import lir, vocab
-from . import types as t
+from . import lir, types, vocab
 
 __all__ = [
     "BITS",
@@ -76,7 +75,7 @@ BITS: Mapping[vocab.PrimitiveType, Literal[0, 8, 16, 32, 64]] = {
 }
 
 # Text wraps a span of its UTF-8 bytes, and is represented as one.
-BYTES = t.SpanType(t.PrimitiveType("UInt8"))
+BYTES = types.SpanType(types.PrimitiveType("UInt8"))
 
 
 def valtype(name: vocab.PrimitiveType, pointer: lir.ValType) -> lir.ValType:
