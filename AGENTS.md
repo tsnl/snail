@@ -10,6 +10,15 @@ archived at `tsnl/bitwise`). `main-v1` of `tsnl/esker` is a good example of the 
     needs it.
 -   Give a decision a name once. Write a helper for the pointer type of an architecture; do not repeat the
     conditional where the type is needed.
+-   Derive, do not carry. What follows from a value at hand is computed where it is needed, not stored or passed
+    beside it: a diagnostic's kind follows from its id, the machine from the config. A key that is not there is a
+    `KeyError`; do not check for it first.
+-   No switch for what can always be done. Every stage's output is always written: make it cheap, not optional.
+-   One owner for each piece of state, made in one place and passed explicitly: no global, no lazy singleton, no
+    record that only wraps another.
+-   One question to a pass. A pass builds a tree that states its answer, and the next pass reads it there:
+    `hir.py` has the types, `mir.py` the owners, `lir.py` the layout. Compute nothing to throw it away, and work
+    nothing out twice: a decision belongs in the earliest tree that has the facts for it.
 
 -   Parse, don't validate. Do not write passes that only check.
     Most checks in a compiler come from what a later step needs, so make the check where that fact is worked out
