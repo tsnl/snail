@@ -287,6 +287,23 @@ class ParserTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ParseError):
                 parse_text(text)
 
+    def test_type_identifier_is_read_by_the_grammar(self) -> None:
+        for text in ("Main", "_1Main", "Int32"):
+            with self.subTest(text=text):
+                self.assertTrue(parser.is_type_identifier(text))
+        for text in (
+            "main",
+            "",
+            " Main",
+            "Main ",
+            "Main<T>",
+            "Main{",
+            "Ma in",
+            "Main#",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(parser.is_type_identifier(text))
+
     def test_parser_uses_text_without_reading_path(self) -> None:
         module = source.Module(Path("/nonexistent/snail-input.snail"), "struct A")
         parsed = parser.parse(module)

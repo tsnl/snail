@@ -53,6 +53,15 @@ class Parser:
                 pending.extend((i.module, i) for i in loaded[path].imports)
         return tuple(loaded.values())
 
+    def is_type_identifier(self, text: str) -> bool:
+        """Whether `text` is one type identifier, as the grammar reads a
+        struct's name."""
+        root = self.tree_sitter_parser.parse(f"struct {text}".encode()).root_node
+        if root.has_error or root.named_child_count != 1:
+            return False
+        name = root.named_children[0].child_by_field_name("name")
+        return name is not None and name.text == text.encode()
+
     def parse(self, module: source.Module) -> ast.Module:
         """Parse the supplied text without performing file I/O."""
         root = self.tree_sitter_parser.parse(module.text.encode("utf-8")).root_node

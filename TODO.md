@@ -4,9 +4,6 @@ Code
 
 - `cli.py`
     - Improve subcommand description and registration
-    - When validating the entry point type name, can we not go through a parser generated from the
-      tree-sitter grammar rather than rolling an ad-hoc regex? This ensures there's a single source
-      of truth.
 - `lower.py`
     - Not sure I love this:
 
