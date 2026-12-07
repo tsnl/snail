@@ -1,0 +1,12 @@
+id = "snail"
+name = "Snail"
+version = "0.1.0"
+schema_version = 1
+description = "Syntax highlighting for Snail"
+
+# A commit on main whose generated parser has every node the queries name:
+# move it on when the grammar changes.
+[grammars.snail]
+repository = "https://github.com/tsnl/snail"
+rev = "b5016cf2f13609efa05e815057156244dfe26659"
+path = "tree-sitter-snail"
