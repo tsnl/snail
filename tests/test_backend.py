@@ -786,6 +786,37 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("@release", code)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_each_way_a_review_found_a_count_lost(self) -> None:
+        # One small program for each miscompile an independent review found.
+        field_by_name = (
+            # A field of `self` read by its name is a part of `self`: a
+            # number read first leaves the rest for the operands after it.
+            textwrap.dedent("""\
+                struct Acct { id: Int32, name: Text }
+
+                struct M
+
+                impl M =
+                    def mk(n: Int32) -> Acct = Acct { id = n, name = fmt("account-number-{}", n) }
+                    def numbered(n: Int32, t: Text) -> Text = fmt("{}:{}", n, t)
+
+                impl Acct =
+                    def shown(self) -> Text = M.numbered(id, name)
+                """),
+            "show(M.mk(2).shown())",
+            "2:account-number-2\n",
+        )
+        modes = {
+            "a field read by its name": field_by_name,
+        }
+        for mode, (declarations, body, printed) in modes.items():
+            for arch in ARCHES:
+                with self.subTest(mode=mode, arch=arch):
+                    self.assertEqual(
+                        run(main_program(body, declarations), arch), printed
+                    )
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_memory_values_are_passed_where_they_are(self) -> None:
         declarations = textwrap.dedent("""\
             struct Pt { x: Int32, y: Int32 }
