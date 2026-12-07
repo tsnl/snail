@@ -8,7 +8,7 @@ from snail import __main__, feedback
 from snail.excepts import TypeCheckError, UserError
 from snail.parser import ParseError, Parser
 
-__all__ = ["DiagnosticTests"]
+__all__ = ["DiagnosticTests", "FeedbackTests"]
 
 
 #
@@ -49,6 +49,37 @@ class DiagnosticTests(unittest.TestCase):
                 stderr.getvalue(),
                 "input.snail:1:1: error[type-mismatch]: example diagnostic\n",
             )
+
+
+class FeedbackTests(unittest.TestCase):
+    def test_kind_is_colored_on_a_terminal_only(self) -> None:
+        loc = feedback.Loc(
+            feedback.Module(Path("input.snail"), ""),
+            feedback.Span(feedback.Cursor(0, 0, 0), feedback.Cursor(0, 0, 0)),
+        )
+        for terminal, no_color, written in (
+            (True, "", "input.snail:1:1: \033[1;31merror[id]\033[0m: message\n"),
+            (True, "1", "input.snail:1:1: error[id]: message\n"),
+            (False, "", "input.snail:1:1: error[id]: message\n"),
+        ):
+            stderr = Terminal() if terminal else io.StringIO()
+            with (
+                self.subTest(terminal=terminal, no_color=no_color),
+                patch.dict("os.environ", {"NO_COLOR": no_color}),
+                redirect_stderr(stderr),
+            ):
+                feedback.print("message", kind="error", loc=loc, id="id")
+            self.assertEqual(stderr.getvalue(), written)
+
+
+#
+# Test helpers
+#
+
+
+class Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
 
 
 if __name__ == "__main__":
