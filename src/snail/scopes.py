@@ -5,10 +5,9 @@ and what is known of each type.
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import reduce
-from pathlib import Path
 
 from . import ast, builtins, lir, modules, types
-from .excepts import TypeCheckError, UserError
+from .excepts import TypeCheckError
 from .source import Loc
 
 __all__ = [
@@ -62,9 +61,9 @@ class Declarations:
 def declare(parsed: tuple[ast.Module, ...]) -> Declarations:
     """The entry's module is first, and its directory is the program's root."""
     root = parsed[0].loc.module.path.parent
-    program = tuple(outside_library(module_of(node, root)) for node in parsed)
-    library = tuple(module_of(node, modules.LIBRARY_ROOT) for node in modules.library())
-    declared = (*library, *program)
+    declared = tuple(
+        types.Module(modules.module_name(node, root), node) for node in parsed
+    )
     own = {m.name: declare_names(m) for m in declared}
     declare_visible_names(declared, own)
     written = {m.name: definitions_with_derived(m) for m in declared}
@@ -76,7 +75,7 @@ def declare(parsed: tuple[ast.Module, ...]) -> Declarations:
     )
     bring_impls_into_scope(declared, impls, own)
     definitions = tuple((m, n) for m in declared for n in written[m.name])
-    return Declarations({m.name: m for m in declared}, program[0], impls, definitions)
+    return Declarations({m.name: m for m in declared}, declared[0], impls, definitions)
 
 
 @dataclass
@@ -759,21 +758,6 @@ class Layout:
 #
 # Declarations
 #
-
-
-def module_of(node: ast.Module, root: Path) -> types.Module:
-    return types.Module(modules.module_name(node, root), node)
-
-
-def outside_library(module: types.Module) -> types.Module:
-    if modules.in_library(module.name):
-        raise UserError(
-            module.node.loc,
-            "duplicate-name",
-            f"a module cannot be named {module.name}: `common` and the names"
-            " under it are the common library's",
-        )
-    return module
 
 
 def declare_visible_names(

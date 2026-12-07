@@ -8,7 +8,7 @@ from pathlib import Path
 from pprint import pformat
 from typing import cast
 
-from . import dist, lir, lower, modules, source, vocab, wasm
+from . import dist, lir, lower, source, vocab, wasm
 from .excepts import UserError
 from .parser import Parser
 
@@ -70,16 +70,19 @@ class Options:
 
 def compile_program(options: Options) -> None:
     """Go as far as `--emit` asks, and write or run what is there."""
-    path, output, parser = options.path, options.output, Parser()
+    path = options.path
+    output = options.output
 
-    tree = parser.parse(
-        source.Module(path=path, text=path.read_bytes().decode("utf-8"))
-    )
+    text = path.read_bytes().decode("utf-8")
+    source_module = source.Module(path=path, text=text)
+
+    parser = Parser()
+    parsed = parser.load(source_module)
     if options.emit == "ast":
-        text = pformat(tree, sort_dicts=False) + "\n"
+        text = pformat(parsed, sort_dicts=False) + "\n"
         return write_output(output.with_suffix(".ast"), text)
 
-    executable = lower.lower(modules.load(path, parser), options.entry, options.arch)
+    executable = lower.lower(parsed, options.entry, options.arch)
     if options.emit == "lir":
         return write_output(output.with_suffix(".lir"), lir.format_lir(executable))
 
@@ -87,9 +90,10 @@ def compile_program(options: Options) -> None:
     if options.emit == "wat":
         return write_output(output.with_suffix(".wat"), wat)
 
-    bundle = dist.build(wat, output, options.target, tree.loc)
+    loc = parsed[0].loc
+    bundle = dist.build(wat, output, options.target, loc)
     if options.command == "run":
-        raise SystemExit(dist.execute(bundle, tree.loc))
+        raise SystemExit(dist.execute(bundle, loc))
 
     print(bundle.entry)
 
