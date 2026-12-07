@@ -167,9 +167,11 @@ mutated, so boxes cannot form a cycle, and a block is freed as soon as its last
 owner goes. A type that holds no box costs nothing.
 
 A value with one owner is changed where it is. A box that a `match` takes apart
-is rebuilt in the same block by the next `&` of its size in the arm: a function
-that takes a tree, and is its last user, updates it in place. Where the tree is
-used again afterwards, the old one is kept and the path to a new key is copied.
+is rebuilt in the same block by the next `&` of its size in the arm, and
+`s.set(i, x)` writes into a span's array when nothing else refers to it: a
+function that takes a tree or a span, and is its last user, updates it in
+place. Where the value is used again afterwards, the old one is kept and what
+changed is copied: the path to a new key in a tree, or a span's array.
 
 A type of size zero, such as `Unit`, a struct of nothing but such types, or an
 array of none of them, is erased: it is never stored, passed or returned, though
