@@ -1,11 +1,10 @@
 """Structured user-facing errors; presentation belongs to the CLI."""
 
 from dataclasses import dataclass
-from typing import Literal
 
-from .feedback import Loc
+from .feedback import ErrorId, Loc
 
-__all__ = ["DiagnosticId", "TypeCheckError", "UserError"]
+__all__ = ["TypeCheckError", "UserError"]
 
 
 #
@@ -18,69 +17,9 @@ class UserError(Exception):
     """A located error, identified by a stable ID that tests and tools match on."""
 
     loc: Loc
-    id: DiagnosticId
+    id: ErrorId
     message: str
 
 
 class TypeCheckError(UserError):
     pass
-
-
-#
-# Diagnostic IDs
-#
-
-
-type DiagnosticId = Literal[
-    "ambiguous-method",
-    "argument-count",
-    "array-too-long",
-    "bound-cycle",
-    "cannot-infer",
-    "duplicate-name",
-    "extern-signature",
-    "field-mismatch",
-    "infinite-size",
-    "invalid-conversion",
-    "invalid-entry",
-    "invalid-escape",
-    "invalid-format",
-    "invalid-syntax",
-    "literal-out-of-range",
-    "missing-annotation",
-    "missing-case",
-    "missing-field",
-    "missing-implementation",
-    "missing-method",
-    "missing-module",
-    "missing-symbol",
-    "non-exhaustive-match",
-    "not-a-closure",
-    "not-a-struct",
-    "not-a-trait",
-    "not-a-trait-method",
-    "not-an-array",
-    "not-an-enum",
-    "not-constant",
-    "not-derivable",
-    "not-pod",
-    "orphan-impl",
-    "overlapping-impls",
-    "override",
-    "pattern-mismatch",
-    "receiver-mismatch",
-    "refutable-pattern",
-    "signature-mismatch",
-    "size-mismatch",
-    "specialization-limit",
-    "tool-failed",
-    "trait-as-type",
-    "type-argument-count",
-    "type-mismatch",
-    "unbounded-type-parameter",
-    "unconstrained-type-parameter",
-    "undefined-operator",
-    "unreachable-arm",
-    "unsatisfied-bound",
-    "unused-value",
-]

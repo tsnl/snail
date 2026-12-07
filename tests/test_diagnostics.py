@@ -2,6 +2,7 @@ import io
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 from snail import __main__, feedback
@@ -57,10 +58,12 @@ class FeedbackTests(unittest.TestCase):
             feedback.Module(Path("input.snail"), ""),
             feedback.Span(feedback.Cursor(0, 0, 0), feedback.Cursor(0, 0, 0)),
         )
+        plain = "input.snail:1:1: error[type-mismatch]: message\n"
+        colored = "input.snail:1:1: \033[1;31merror[type-mismatch]\033[0m: message\n"
         for terminal, no_color, written in (
-            (True, "", "input.snail:1:1: \033[1;31merror[id]\033[0m: message\n"),
-            (True, "1", "input.snail:1:1: error[id]: message\n"),
-            (False, "", "input.snail:1:1: error[id]: message\n"),
+            (True, "", colored),
+            (True, "1", plain),
+            (False, "", plain),
         ):
             stderr = Terminal() if terminal else io.StringIO()
             with (
@@ -68,8 +71,18 @@ class FeedbackTests(unittest.TestCase):
                 patch.dict("os.environ", {"NO_COLOR": no_color}),
                 redirect_stderr(stderr),
             ):
-                feedback.print("message", kind="error", loc=loc, id="id")
+                feedback.print("message", id="type-mismatch", loc=loc)
             self.assertEqual(stderr.getvalue(), written)
+
+    def test_kind_is_the_ids(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            feedback.print("Serving", id="serving-page")
+            feedback.print("cannot read", id="io-failed")
+        written = "info[serving-page]: Serving\nerror[io-failed]: cannot read\n"
+        self.assertEqual(stderr.getvalue(), written)
+        with self.assertRaises(KeyError):
+            feedback.print("message", id=cast(feedback.DiagnosticId, "no-such-id"))
 
 
 #

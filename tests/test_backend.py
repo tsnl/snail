@@ -2724,7 +2724,7 @@ class BackendTests(unittest.TestCase):
             dist.serve_page(dist.Bundle(Path("Main.wasm"), Path("Main.html")))
         open_.assert_called_once_with("http://127.0.0.1:8000/Main.html")
         self.assertEqual(stdout.getvalue(), "")
-        notice = "info: Serving http://127.0.0.1:8000/Main.html (Ctrl-C to stop)\n"
+        notice = "info[serving-page]: Serving http://127.0.0.1:8000/Main.html (Ctrl-C to stop)\n"
         self.assertEqual(stderr.getvalue(), notice)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")

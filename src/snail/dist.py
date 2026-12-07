@@ -112,7 +112,7 @@ def serve_page(bundle: Bundle) -> None:
     handler = partial(SimpleHTTPRequestHandler, directory=directory)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
-        feedback.print(f"Serving {url} (Ctrl-C to stop)", kind="info")
+        feedback.print(f"Serving {url} (Ctrl-C to stop)", id="serving-page")
         webbrowser.open(url)
         with suppress(KeyboardInterrupt):
             server.serve_forever()

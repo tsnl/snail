@@ -31,10 +31,10 @@ def main() -> None:
             case _:
                 raise NotImplementedError(command)
     except UserError as error:
-        feedback.print(error.message, kind="error", loc=error.loc, id=error.id)
+        feedback.print(error.message, id=error.id, loc=error.loc)
         raise SystemExit(1) from None
     except (OSError, UnicodeError) as error:
-        feedback.print(str(error), kind="error")
+        feedback.print(str(error), id="io-failed")
         raise SystemExit(1) from None
 
 
