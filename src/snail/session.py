@@ -11,7 +11,7 @@ from .parser import Parser
 from .scopes import Declarations, declare
 from .source import Loc
 
-__all__ = ["Session"]
+__all__ = ["Session", "SessionConfig", "default_output_directory"]
 
 
 #
@@ -24,10 +24,7 @@ class Session:
     """A program and how far it has come. Each stage is made from the one
     before it, once, when something first asks for it."""
 
-    path: Path
-    entry: str
-    arch: vocab.Arch
-    target: vocab.Target
+    config: SessionConfig
     parser: Parser = field(default_factory=Parser)
 
     def emit(self, stage: vocab.Emit) -> Path:
@@ -53,7 +50,7 @@ class Session:
 
     @cached_property
     def bundle(self) -> dist.Bundle:
-        return dist.build(self.wat, self.output, self.target, self.loc)
+        return dist.build(self.wat, self.output, self.config.target, self.loc)
 
     @cached_property
     def wat(self) -> str:
@@ -61,7 +58,7 @@ class Session:
 
     @cached_property
     def executable(self) -> lir.Executable:
-        return lower.lower(self.declarations, self.entry, self.arch)
+        return lower.lower(self.declarations, self.config.entry, self.config.arch)
 
     @cached_property
     def declarations(self) -> Declarations:
@@ -69,8 +66,8 @@ class Session:
 
     @cached_property
     def parsed(self) -> tuple[ast.Module, ...]:
-        text = self.path.read_bytes().decode("utf-8")
-        return self.parser.load(source.Module(self.path, text))
+        path = self.config.path
+        return self.parser.load(source.Module(path, path.read_bytes().decode("utf-8")))
 
     #
     # Output files
@@ -78,10 +75,8 @@ class Session:
 
     @property
     def output(self) -> Path:
-        """Where a program's files go: a directory of its own under build/."""
-        digest = sha256(str(self.path.resolve()).encode("utf-8")).hexdigest()[:8]
-        directory = Path("build/snail") / f"{self.path.stem}-{digest}-{self.entry}"
-        return directory / self.entry
+        """The path of the program's files, less the suffix each adds."""
+        return self.config.output_directory / self.config.entry
 
     @property
     def loc(self) -> Loc:
@@ -93,3 +88,20 @@ class Session:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    """What a session compiles, what for, and where it writes."""
+
+    path: Path
+    entry: str
+    output_directory: Path
+    arch: vocab.Arch = "wasm32"
+    target: vocab.Target = "nodejs"
+
+
+def default_output_directory(path: Path, entry: str) -> Path:
+    """A directory of the program's own under build/."""
+    digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+    return Path("build/snail") / f"{path.stem}-{digest}-{entry}"

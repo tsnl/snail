@@ -9,7 +9,7 @@ from typing import cast
 
 from . import vocab
 from .excepts import UserError
-from .session import Session
+from .session import Session, SessionConfig, default_output_directory
 
 __all__ = ["main"]
 
@@ -28,7 +28,8 @@ def main() -> None:
         help_ = f"{command.capitalize()} a Snail program"
         configure_arguments(commands.add_parser(command, help=help_))
     options = Options.of(command_line.parse_args())
-    if re.fullmatch(r"(?:_[0-9_]*)?[A-Z][a-zA-Z0-9_]*", options.entry) is None:
+    entry = options.config.entry
+    if re.fullmatch(r"(?:_[0-9_]*)?[A-Z][a-zA-Z0-9_]*", entry) is None:
         command_line.error("entry struct must be a type identifier")
     try:
         dispatch(options)
@@ -42,28 +43,26 @@ def main() -> None:
 @dataclass(frozen=True)
 class Options:
     command: str
-    path: Path
-    entry: str
     emit: vocab.Emit
-    arch: vocab.Arch
-    target: vocab.Target
+    config: SessionConfig
 
     @staticmethod
     def of(args: argparse.Namespace) -> Options:
-        return Options(
-            cast(str, args.command),
-            cast(Path, args.path),
-            cast(str, args.entry),
-            cast(vocab.Emit, args.emit),
+        path, entry = cast(Path, args.path), cast(str, args.entry)
+        config = SessionConfig(
+            path,
+            entry,
+            default_output_directory(path, entry),
             cast(vocab.Arch, args.arch),
             cast(vocab.Target, args.target),
         )
+        return Options(cast(str, args.command), cast(vocab.Emit, args.emit), config)
 
 
 def dispatch(options: Options) -> None:
     """Go as far as `--emit` asks and print where that is written. `run`
     runs the bundle instead, and exits as it does."""
-    session = Session(options.path, options.entry, options.arch, options.target)
+    session = Session(options.config)
     if options.command == "run" and options.emit == "bundle":
         raise SystemExit(session.run())
     print(session.emit(options.emit))
@@ -77,11 +76,13 @@ def dispatch(options: Options) -> None:
 def configure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=Path, help="Snail source file")
     parser.add_argument("entry", help="class containing static main()")
-    parser.add_argument("--target", choices=("nodejs", "browser"), default="nodejs")
+    parser.add_argument(
+        "--target", choices=("nodejs", "browser"), default=SessionConfig.target
+    )
     parser.add_argument(
         "--arch",
         choices=("wasm32", "wasm64"),
-        default="wasm32",
+        default=SessionConfig.arch,
         help="how wide an address is; USize follows it",
     )
     parser.add_argument(

@@ -61,7 +61,7 @@ __all__ = ["lower"]
 def lower(
     declarations: Declarations,
     entry: str,
-    arch: vocab.Arch = "wasm32",
+    arch: vocab.Arch,
 ) -> lir.Executable:
     program = Program(Context(declarations, pointer_type(arch)))
     program.lower_declarations()

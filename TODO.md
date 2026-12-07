@@ -3,13 +3,11 @@
 Code
 
 - `cli.py`
-    - Move `Options` into `config.py`
     - Improve subcommand description and registration
     - When validating the entry point type name, can we not go through a parser generated from the
       tree-sitter grammar rather than rolling an ad-hoc regex? This ensures there's a single source
       of truth.
 - `lower.py`
-    - Why is `arch` defaulted in `lower.lower()` definition? Should just resolve this default in `config.py`.
     - Not sure I love this:
 
         > What is lowered is thrown away: the errors are what it is for.

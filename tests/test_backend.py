@@ -19,6 +19,7 @@ import fuzz
 from snail import ast, dist, lir, lower, parser, scopes, source, vocab, wasm
 from snail.excepts import UserError
 from snail.parser import ParseError
+from snail.session import Session, SessionConfig
 
 __all__ = ["BackendTests"]
 
@@ -61,7 +62,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(print_impl.def_list[0].link_name, "print")
         self.assertIsNone(print_impl.def_list[0].body)
         self.assertIsInstance(main_impl.def_list[0].body, ast.StaticMethodCallExpr)
-        lowered = lower.lower(scopes.declare(parsed), "Main")
+        lowered = lower.lower(scopes.declare(parsed), "Main", "wasm32")
         extern = next(f for f in lowered.functions if f.link_name is not None)
         self.assertEqual(extern.result, lir.Empty())
         # A struct holds fields alone, and a trait declares no imports.
@@ -2693,11 +2694,22 @@ class BackendTests(unittest.TestCase):
                     bundle = dist.build(wat, output, "nodejs", parsed[0].loc)
                     self.assertEqual(run_bundle(bundle), expected)
 
+    def test_session_writes_where_its_config_says(self) -> None:
+        hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
+        with tempfile.TemporaryDirectory() as directory:
+            config = SessionConfig(hello, "HelloWorld", Path(directory), "wasm64")
+            session = Session(config, PARSER)
+            written = session.emit("wat")
+            self.assertEqual(written, Path(directory) / "HelloWorld.wat")
+            self.assertEqual(written.read_text(), wasm.emit(session.executable))
+            self.assertEqual(session.executable.pointer, "i64")
+            self.assertEqual(session.emit("lir").name, "HelloWorld.lir")
+
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
         text = 'struct Main impl Main = def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
         parsed = load(text)
-        lowered = lower.lower(scopes.declare(parsed), "Main")
+        lowered = lower.lower(scopes.declare(parsed), "Main", "wasm32")
         assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
             targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
@@ -2911,7 +2923,7 @@ def main_program(body: str, declarations: str = "") -> str:
 
 
 def compile_text(text: str) -> lir.Executable:
-    return lower.lower(scopes.declare(load(text)), "Main")
+    return lower.lower(scopes.declare(load(text)), "Main", "wasm32")
 
 
 def load_program(files: dict[str, str]) -> lir.Executable:
@@ -2923,7 +2935,7 @@ def load_program(files: dict[str, str]) -> lir.Executable:
             (root / name).write_text(textwrap.dedent(text))
         entry = root / "main.snail"
         parsed = load(entry.read_text(encoding="utf-8"), entry)
-        return lower.lower(scopes.declare(parsed), "Main")
+        return lower.lower(scopes.declare(parsed), "Main", "wasm32")
 
 
 PARSER = parser.Parser()
