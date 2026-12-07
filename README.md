@@ -31,9 +31,9 @@ Outputs are written under `build/snail/`. `build` prints the generated entry
 point. `run` builds and executes NodeJS bundles, or serves browser bundles over
 localhost and opens the browser (Ctrl-C to stop). Targets are `nodejs` (the
 default) and `browser`. `--arch` says how wide an address is: `wasm32` (the
-default) or `wasm64`. `--emit ast`, `--emit lir` and `--emit wat` stop at that
-stage and write it beside the bundle, `--emit ast` for every module of the
-program; `--emit check` stops after lowering and writes nothing.
+default) or `wasm64`. Each stage's output is written beside the bundle as the
+stage is made, so a failure leaves those before it: `<Entry>.ast` for every
+module of the program, `<Entry>.lir` and `<Entry>.wat`.
 
 ## The language
 
@@ -318,7 +318,7 @@ the library's source, and carries only the methods it reaches.
 
 - `__main__.py` reads the command line into a `SessionConfig`. In `compiler.py`, a
   `Compiler` holds what is slow to set up, such as the parser, and a `Session`
-  takes one program through the passes below, as far as `--emit` asks.
+  takes one program through the passes below.
 - `parser.py` builds the immutable syntax tree of `ast.py` from Tree-sitter's,
   and reads the modules a program imports: the entry's, the prelude, and every
   module their imports reach.
@@ -335,7 +335,7 @@ the library's source, and carries only the methods it reaches.
   reaches is lowered once per set of type arguments, and kept. `builtins.py`
   holds the primitive types' representations, operators and conversions.
 - `lir.py` is the lowered program: functions whose bodies are expression trees
-  over scalars and addresses in one linear memory. `--emit lir` prints it.
+  over scalars and addresses in one linear memory. It is written to `<Entry>.lir`.
 - `wasm.py` prints that IR as Wasm text, with the allocator and the counting of
   owners, which are Wasm too: nothing in the runtime allocates.
 - `dist.py` assembles and optimizes the module with Binaryen and writes the

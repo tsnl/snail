@@ -8,7 +8,6 @@ import tempfile
 import textwrap
 import unittest
 from contextlib import nullcontext
-from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -2695,21 +2694,22 @@ class BackendTests(unittest.TestCase):
                     bundle = dist.build(wat, output, "nodejs", parsed[0].loc)
                     self.assertEqual(run_bundle(bundle), expected)
 
-    def test_session_writes_where_its_config_says(self) -> None:
+    def test_session_writes_each_stage_as_it_is_made(self) -> None:
         hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
         with tempfile.TemporaryDirectory() as directory:
-            config = SessionConfig(
-                hello, "HelloWorld", Path(directory), "wasm64", emit="wat"
-            )
+            output = Path(directory) / "HelloWorld"
+            config = SessionConfig(hello, "HelloWorld", Path(directory), "wasm64")
             session = Session(COMPILER, config)
-            written = session.emit()
-            self.assertEqual(written, Path(directory) / "HelloWorld.wat")
-            self.assertEqual(written.read_text(), wasm.emit(session.executable))
-            self.assertEqual(session.executable.pointer, "i64")
-            lir_config = replace(config, emit="lir")
+            parsed = session.parsed
             self.assertEqual(
-                Session(COMPILER, lir_config).emit().name, "HelloWorld.lir"
+                output.with_suffix(".ast").read_text(), ast.format_ast(parsed)
             )
+            self.assertFalse(output.with_suffix(".lir").exists())
+            wat = session.wat
+            self.assertEqual(session.executable.pointer, "i64")
+            lir_text = lir.format_lir(session.executable)
+            self.assertEqual(output.with_suffix(".lir").read_text(), lir_text)
+            self.assertEqual(output.with_suffix(".wat").read_text(), wat)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:

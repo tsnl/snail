@@ -9,6 +9,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
+from test_backend import HAS_TOOLS
+
 from snail import ast, source
 from snail.parser import ParseError, Parser
 
@@ -712,16 +714,18 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(module.loc.module.text.encode(), path.read_bytes())
             self.assertEqual(parser.parse(source.Module(path, "")).definitions, ())
 
-    def test_cli_requires_entry_and_uses_explicit_emit(self) -> None:
+    def test_cli_requires_entry_and_refuses_removed_options(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
         command = [sys.executable, "-m", "snail", "build", str(path)]
-        missing = subprocess.run(
-            [*command, "--emit", "ast"], capture_output=True, text=True
-        )
+        missing = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(missing.returncode, 2)
         self.assertIn("entry", missing.stderr)
+        emit = subprocess.run(
+            [*command, "Fibonacci", "--emit", "ast"], capture_output=True, text=True
+        )
+        self.assertEqual(emit.returncode, 2)
         old_target = subprocess.run(
-            [*command, "Fibonacci", "--target", "node", "--emit", "ast"],
+            [*command, "Fibonacci", "--target", "node"],
             capture_output=True,
             text=True,
         )
@@ -738,32 +742,8 @@ class ParserTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(no_command.returncode, 2)
-        intermediate = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "snail",
-                "run",
-                str(path),
-                "Fibonacci",
-                "--emit",
-                "ast",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(intermediate.returncode, 0, intermediate.stderr)
-        self.assertTrue(Path(intermediate.stdout.strip()).is_file())
-        for target in ("nodejs", "browser"):
-            with self.subTest(target=target):
-                result = subprocess.run(
-                    [*command, "Fibonacci", "--target", target, "--emit", "ast"],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("Module(", Path(result.stdout.strip()).read_text())
 
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_cli_output_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -775,28 +755,16 @@ class ParserTests(unittest.TestCase):
                 )
                 digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
                 for entry in ("Main", "Other"):
-                    for mode in ("ast", "lir", "wat"):
-                        command = [
-                            sys.executable,
-                            "-m",
-                            "snail",
-                            "build",
-                            str(path),
-                            entry,
-                            "--emit",
-                            mode,
-                        ]
-                        result = subprocess.run(
-                            command, cwd=root, capture_output=True, text=True
-                        )
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        expected = (
-                            Path("build/snail")
-                            / f"example.part-{digest}-{entry}"
-                            / f"{entry}.{mode}"
-                        )
-                        self.assertEqual(result.stdout.strip(), str(expected))
-                        self.assertTrue((root / expected).is_file())
+                    command = [sys.executable, "-m", "snail", "build", str(path), entry]
+                    result = subprocess.run(
+                        command, cwd=root, capture_output=True, text=True
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    output = Path("build/snail") / f"example.part-{digest}-{entry}"
+                    self.assertEqual(result.stdout.strip(), str(output / "main.mjs"))
+                    for suffix in (".ast", ".lir", ".wat", ".wasm"):
+                        written = root / output / f"{entry}{suffix}"
+                        self.assertTrue(written.is_file(), written)
                 removed = subprocess.run(
                     [*command, "-o", "elsewhere"],
                     cwd=root,
@@ -815,27 +783,20 @@ class ParserTests(unittest.TestCase):
             ),
             4,
         )
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "snail",
-                "build",
-                str(path),
-                "Fibonacci",
-                "--emit",
-                "ast",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        # Every module of the program is written: the entry's first, then
-        # the library's that it reaches.
-        written = Path(result.stdout.strip()).read_text()
-        self.assertTrue(written.startswith("(Module("))
-        self.assertIn("prelude.snail", written)
         with tempfile.TemporaryDirectory() as directory:
+            command = [sys.executable, "-m", "snail", "build", str(path), "Nope"]
+            result = subprocess.run(
+                command, cwd=directory, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            # The stages before the failure are written: every module of the
+            # program, the entry's first, then the library's that it reaches.
+            outputs = Path(directory) / "build/snail"
+            (written,) = outputs.glob("*/Nope.ast")
+            text = written.read_text()
+            self.assertTrue(text.startswith("Module ../"), text[:80])
+            self.assertIn("prelude.snail", text)
+            self.assertEqual(list(outputs.glob("*/Nope.lir")), [])
             bad = Path(directory) / "bad.snail"
             bad.write_text("struct A impl A = def f() = [")
             result = subprocess.run(
@@ -846,8 +807,6 @@ class ParserTests(unittest.TestCase):
                     "build",
                     str(bad),
                     "A",
-                    "--emit",
-                    "ast",
                 ],
                 capture_output=True,
                 text=True,

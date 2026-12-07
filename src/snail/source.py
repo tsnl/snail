@@ -1,5 +1,6 @@
 """Source locations shared by the AST and diagnostics."""
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +16,13 @@ __all__ = ["Cursor", "Loc", "Module", "Span"]
 class Loc:
     module: Module
     span: Span
+
+    def __repr__(self) -> str:
+        """Where the span is, from the working directory, in one-based
+        display coordinates: path:line:column-line:column."""
+        beg, end = self.span.beg, self.span.end
+        path = os.path.relpath(self.module.path)
+        return f"{path}:{beg.line + 1}:{beg.column + 1}-{end.line + 1}:{end.column + 1}"
 
     def as_link(self) -> str:
         """Return path:line:column, using one-based display coordinates."""

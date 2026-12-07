@@ -25,11 +25,9 @@ def main() -> None:
     try:
         match command:
             case "build":
-                print(session.emit())
-            case "run" if config.emit == "bundle":
-                raise SystemExit(session.run())
+                print(session.bundle.entry)
             case "run":
-                print(session.emit())
+                raise SystemExit(session.run())
             case _:
                 raise NotImplementedError(command)
     except UserError as error:
@@ -42,8 +40,7 @@ def parse_cli_args(
     compiler: Compiler,
     argv: list[str],
 ) -> tuple[str, SessionConfig]:
-    """The command, and the config of the session it asks for. `--emit` other
-    than `bundle` writes that stage, for `run` as for `build`."""
+    """The command, and the config of the session it asks for."""
     command_line = argparse.ArgumentParser(
         description="Compile a Snail entry struct to Wasm."
     )
@@ -61,7 +58,6 @@ def parse_cli_args(
         default_output_directory(path, entry),
         cast(vocab.Arch, args.arch),
         cast(vocab.Target, args.target),
-        cast(vocab.Emit, args.emit),
     )
     return cast(str, args.command), config
 
@@ -87,9 +83,6 @@ def configure_arguments(parser: argparse.ArgumentParser) -> None:
         choices=("wasm32", "wasm64"),
         default=SessionConfig.arch,
         help="how wide an address is; USize follows it",
-    )
-    parser.add_argument(
-        "--emit", choices=("ast", "lir", "wat", "bundle"), default=SessionConfig.emit
     )
 
 

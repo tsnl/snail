@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
-from pprint import pformat
 
 from . import ast, dist, lir, lower, source, vocab, wasm
 from .parser import Parser
@@ -35,19 +34,6 @@ class Session:
     compiler: Compiler
     config: SessionConfig
 
-    def emit(self) -> Path:
-        """Write what the stage the config names makes, and answer where it is."""
-        match self.config.emit:
-            case "ast":
-                syntax = pformat(self.parsed, sort_dicts=False) + "\n"
-                return self._write(".ast", syntax)
-            case "lir":
-                return self._write(".lir", lir.format_lir(self.executable))
-            case "wat":
-                return self._write(".wat", self.wat)
-            case "bundle":
-                return self.bundle.entry
-
     def run(self) -> int:
         """Run the bundle, and answer the status it exits with."""
         return dist.execute(self.bundle, self.loc)
@@ -62,11 +48,15 @@ class Session:
 
     @cached_property
     def wat(self) -> str:
-        return wasm.emit(self.executable)
+        wat = wasm.emit(self.executable)
+        self._write(".wat", wat)
+        return wat
 
     @cached_property
     def executable(self) -> lir.Executable:
-        return lower.lower(self.declarations, self.config.entry, self.config.arch)
+        executable = lower.lower(self.declarations, self.config.entry, self.config.arch)
+        self._write(".lir", lir.format_lir(executable))
+        return executable
 
     @cached_property
     def declarations(self) -> Declarations:
@@ -76,7 +66,9 @@ class Session:
     def parsed(self) -> tuple[ast.Module, ...]:
         path = self.config.path
         text = path.read_bytes().decode("utf-8")
-        return self.compiler.parser.load(source.Module(path, text))
+        parsed = self.compiler.parser.load(source.Module(path, text))
+        self._write(".ast", ast.format_ast(parsed))
+        return parsed
 
     #
     # Output files
@@ -84,7 +76,8 @@ class Session:
 
     @property
     def output(self) -> Path:
-        """The path of the program's files, less the suffix each adds."""
+        """The path of the program's files, less the suffix each adds. Each
+        stage is written as it is made, so a failure leaves those before it."""
         return self.config.output_directory / self.config.entry
 
     @property
@@ -92,11 +85,10 @@ class Session:
         """Where a failure to build or to run is reported: the entry's module."""
         return self.parsed[0].loc
 
-    def _write(self, suffix: str, text: str) -> Path:
+    def _write(self, suffix: str, text: str) -> None:
         path = self.output.with_suffix(suffix)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        return path
 
 
 @dataclass(frozen=True)
@@ -106,7 +98,6 @@ class SessionConfig:
     output_directory: Path
     arch: vocab.Arch = "wasm32"
     target: vocab.Target = "nodejs"
-    emit: vocab.Emit = "bundle"
 
 
 def default_output_directory(path: Path, entry: str) -> Path:
