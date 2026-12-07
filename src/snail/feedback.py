@@ -1,15 +1,38 @@
-"""Source locations shared by the AST and diagnostics."""
+"""What the compiler tells its user, and where in the source it is about:
+locations shared by the AST and diagnostics, and the stream they are written
+to."""
 
+import builtins
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
-__all__ = ["Cursor", "Loc", "Module", "Span"]
+__all__ = ["Cursor", "FeedbackKind", "Loc", "Module", "Span", "print"]
 
 
 #
 # Public API
 #
+
+
+type FeedbackKind = Literal["note", "info", "warning", "error"]
+
+
+def print(
+    message: str,
+    *,
+    kind: FeedbackKind,
+    loc: Loc | None = None,
+    id: str | None = None,
+) -> None:
+    """Write `path:line:column: kind[id]: message` to stderr, as everything
+    said to the user is: stdout carries only what is meant for a program to
+    read, such as the path of a bundle."""
+    where = "" if loc is None else f"{loc.as_link()}: "
+    what = kind if id is None else f"{kind}[{id}]"
+    builtins.print(f"{where}{what}: {message}", file=sys.stderr, flush=True)
 
 
 @dataclass(frozen=True)

@@ -6,10 +6,10 @@ from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
 
-from . import ast, dist, lir, lower, source, vocab, wasm
+from . import ast, dist, feedback, lir, lower, vocab, wasm
+from .feedback import Loc
 from .parser import Parser
 from .scopes import Declarations, declare
-from .source import Loc
 
 __all__ = ["Compiler", "Session", "SessionConfig", "default_output_directory"]
 
@@ -66,7 +66,7 @@ class Session:
     def parsed(self) -> tuple[ast.Module, ...]:
         path = self.config.path
         text = path.read_bytes().decode("utf-8")
-        parsed = self.compiler.parser.load(source.Module(path, text))
+        parsed = self.compiler.parser.load(feedback.Module(path, text))
         self._write(".ast", ast.format_ast(parsed))
         return parsed
 

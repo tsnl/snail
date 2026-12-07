@@ -12,7 +12,7 @@ from functools import cache
 from typing import Literal, cast
 
 from . import vocab
-from .source import Loc
+from .feedback import Loc
 
 __all__ = [
     "ArrayExpr",

@@ -14,9 +14,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
 
-from . import vocab
+from . import feedback, vocab
 from .excepts import UserError
-from .source import Loc
+from .feedback import Loc
 
 __all__ = ["FEATURES", "Bundle", "build", "execute"]
 
@@ -112,7 +112,7 @@ def serve_page(bundle: Bundle) -> None:
     handler = partial(SimpleHTTPRequestHandler, directory=directory)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
-        print(f"Serving {url} (Ctrl-C to stop)", flush=True)
+        feedback.print(f"Serving {url} (Ctrl-C to stop)", kind="info")
         webbrowser.open(url)
         with suppress(KeyboardInterrupt):
             server.serve_forever()

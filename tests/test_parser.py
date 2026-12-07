@@ -11,7 +11,7 @@ from typing import cast
 
 from test_backend import HAS_TOOLS
 
-from snail import ast, source
+from snail import ast, feedback
 from snail.parser import ParseError, Parser
 
 __all__ = ["ParserTests"]
@@ -26,12 +26,12 @@ class ParserTests(unittest.TestCase):
     def test_parser_reuses_instance_and_keeps_sources_separate(self) -> None:
         reusable = Parser()
         engine = reusable.tree_sitter_parser
-        first_source = source.Module(Path("first.snail"), "struct First")
-        second_source = source.Module(Path("second.snail"), "struct Second")
+        first_source = feedback.Module(Path("first.snail"), "struct First")
+        second_source = feedback.Module(Path("second.snail"), "struct Second")
         first = reusable.parse(first_source)
         with self.assertRaises(ParseError) as raised:
             reusable.parse(
-                source.Module(
+                feedback.Module(
                     Path("broken.snail"),
                     "struct A impl A = def f() = [",
                 )
@@ -307,7 +307,7 @@ class ParserTests(unittest.TestCase):
                 self.assertFalse(parser.is_type_identifier(text))
 
     def test_parser_uses_text_without_reading_path(self) -> None:
-        module = source.Module(Path("/nonexistent/snail-input.snail"), "struct A")
+        module = feedback.Module(Path("/nonexistent/snail-input.snail"), "struct A")
         parsed = parser.parse(module)
         self.assertIs(parsed.loc.module, module)
         # A node is printed with where it is written, not with all its
@@ -705,20 +705,21 @@ class ParserTests(unittest.TestCase):
             path = Path(directory) / "input.snail"
             path.write_bytes(b"impl A =\r\ndef f() = 1\r\n")
             module = parser.parse(
-                source.Module(path, path.read_bytes().decode("utf-8"))
+                feedback.Module(path, path.read_bytes().decode("utf-8"))
             )
             value = expect(module.definitions[0], ast.Impl).def_list[0].body
             assert value is not None
             self.assertEqual(value.loc.span.beg.line, 1)
             self.assertEqual(value.loc.span.beg.column, 10)
             self.assertEqual(module.loc.module.text.encode(), path.read_bytes())
-            self.assertEqual(parser.parse(source.Module(path, "")).definitions, ())
+            self.assertEqual(parser.parse(feedback.Module(path, "")).definitions, ())
 
     def test_cli_requires_entry_and_refuses_removed_options(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
         command = [sys.executable, "-m", "snail", "build", str(path)]
         missing = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(missing.returncode, 2)
+        self.assertEqual(missing.stdout, "")
         self.assertIn("entry", missing.stderr)
         emit = subprocess.run(
             [*command, "Fibonacci", "--emit", "ast"], capture_output=True, text=True
@@ -778,7 +779,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             len(
                 parser.parse(
-                    source.Module(path, path.read_bytes().decode("utf-8"))
+                    feedback.Module(path, path.read_bytes().decode("utf-8"))
                 ).definitions
             ),
             4,
@@ -789,6 +790,8 @@ class ParserTests(unittest.TestCase):
                 command, cwd=directory, capture_output=True, text=True
             )
             self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("error[", result.stderr)
             # The stages before the failure are written: every module of the
             # program, the entry's first, then the library's that it reaches.
             outputs = Path(directory) / "build/snail"
@@ -812,6 +815,7 @@ class ParserTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
             self.assertIn(str(bad), result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
@@ -842,7 +846,7 @@ def rule_kinds(node: object) -> set[str]:
 
 
 def parse_text(text: str) -> ast.Module:
-    return parser.parse(source.Module(Path("test.snail"), text))
+    return parser.parse(feedback.Module(Path("test.snail"), text))
 
 
 def expect[T](value: object, cls: type[T]) -> T:

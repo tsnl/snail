@@ -8,7 +8,7 @@ from functools import reduce
 
 from . import ast, builtins, lir, modules, types
 from .excepts import TypeCheckError
-from .source import Loc
+from .feedback import Loc
 
 __all__ = [
     "BUILTIN_TYPE_NAMES",

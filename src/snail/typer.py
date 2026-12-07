@@ -14,8 +14,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import ast, builtins, lir, modules, source, types, vocab
+from . import ast, builtins, feedback, lir, modules, types, vocab
 from .excepts import TypeCheckError
+from .feedback import Loc
 from .scopes import (
     Builtin,
     Cast,
@@ -29,7 +30,6 @@ from .scopes import (
     resolve_type,
     type_names_mentioned,
 )
-from .source import Loc
 
 __all__ = [
     "Call",
@@ -1157,8 +1157,8 @@ def written_pattern(f: ast.FieldPattern) -> ast.Pattern:
 
 # Where a pattern the checker makes up stands: it is never reported.
 ANYWHERE = Loc(
-    source.Module(Path("<checker>"), ""),
-    source.Span(source.Cursor(0, 0, 0), source.Cursor(0, 0, 0)),
+    feedback.Module(Path("<checker>"), ""),
+    feedback.Span(feedback.Cursor(0, 0, 0), feedback.Cursor(0, 0, 0)),
 )
 
 

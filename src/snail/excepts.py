@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from .source import Loc
+from .feedback import Loc
 
 __all__ = ["DiagnosticId", "TypeCheckError", "UserError"]
 

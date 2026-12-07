@@ -18,6 +18,7 @@ from typing import TypeIs, cast
 
 from . import ast, builtins, lir, types, vocab
 from .excepts import TypeCheckError, UserError
+from .feedback import Loc
 from .scopes import (
     Builtin,
     Context,
@@ -30,7 +31,6 @@ from .scopes import (
     resolve_type,
     round_up,
 )
-from .source import Loc
 from .typer import (
     Call,
     Operation,

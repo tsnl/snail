@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from . import vocab
+from . import feedback, vocab
 from .compiler import Compiler, Session, SessionConfig, default_output_directory
 from .excepts import UserError
 
@@ -31,9 +31,11 @@ def main() -> None:
             case _:
                 raise NotImplementedError(command)
     except UserError as error:
-        fail(f"{error.loc.as_link()}: error[{error.id}]: {error.message}")
+        feedback.print(error.message, kind="error", loc=error.loc, id=error.id)
+        raise SystemExit(1) from None
     except (OSError, UnicodeError) as error:
-        fail(str(error))
+        feedback.print(str(error), kind="error")
+        raise SystemExit(1) from None
 
 
 def parse_cli_args(
@@ -60,11 +62,6 @@ def parse_cli_args(
         cast(vocab.Target, args.target),
     )
     return cast(str, args.command), config
-
-
-def fail(message: str) -> None:
-    print(message, file=sys.stderr)
-    raise SystemExit(1)
 
 
 #

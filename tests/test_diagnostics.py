@@ -4,7 +4,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from snail import __main__, source
+from snail import __main__, feedback
 from snail.excepts import TypeCheckError, UserError
 from snail.parser import ParseError, Parser
 
@@ -18,17 +18,17 @@ __all__ = ["DiagnosticTests"]
 
 class DiagnosticTests(unittest.TestCase):
     def test_location_link(self) -> None:
-        loc = source.Loc(
-            source.Module(Path("dir/my file.snail"), ""),
-            source.Span(source.Cursor(12, 2, 4), source.Cursor(15, 2, 7)),
+        loc = feedback.Loc(
+            feedback.Module(Path("dir/my file.snail"), ""),
+            feedback.Span(feedback.Cursor(12, 2, 4), feedback.Cursor(15, 2, 7)),
         )
         self.assertEqual(loc.as_link(), "dir/my file.snail:3:5")
         self.assertEqual(loc.span.beg.line, 2)
 
     def test_cli_formats_user_error_subclasses(self) -> None:
-        loc = source.Loc(
-            source.Module(Path("input.snail"), ""),
-            source.Span(source.Cursor(0, 0, 0), source.Cursor(0, 0, 0)),
+        loc = feedback.Loc(
+            feedback.Module(Path("input.snail"), ""),
+            feedback.Span(feedback.Cursor(0, 0, 0), feedback.Cursor(0, 0, 0)),
         )
         for error_type in (UserError, ParseError, TypeCheckError):
             error = error_type(loc, "type-mismatch", "example diagnostic")

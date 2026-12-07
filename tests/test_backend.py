@@ -1,3 +1,4 @@
+import io
 import itertools
 import math
 import shutil
@@ -7,7 +8,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from unittest.mock import Mock, patch
 
 import fuzz
 
-from snail import ast, dist, lir, lower, scopes, source, vocab, wasm
+from snail import ast, dist, feedback, lir, lower, scopes, vocab, wasm
 from snail.compiler import Compiler, Session, SessionConfig
 from snail.excepts import UserError
 from snail.parser import ParseError
@@ -2711,6 +2712,21 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(output.with_suffix(".lir").read_text(), lir_text)
             self.assertEqual(output.with_suffix(".wat").read_text(), wat)
 
+    def test_serving_a_page_says_so_on_stderr(self) -> None:
+        server = nullcontext(Mock(server_port=8000))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.object(dist, "ThreadingHTTPServer", return_value=server),
+            patch.object(dist.webbrowser, "open") as open_,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            dist.serve_page(dist.Bundle(Path("Main.wasm"), Path("Main.html")))
+        open_.assert_called_once_with("http://127.0.0.1:8000/Main.html")
+        self.assertEqual(stdout.getvalue(), "")
+        notice = "info: Serving http://127.0.0.1:8000/Main.html (Ctrl-C to stop)\n"
+        self.assertEqual(stderr.getvalue(), notice)
+
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
         text = 'struct Main impl Main = def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
@@ -2951,11 +2967,11 @@ MAIN = Path("main.snail")
 
 def load(text: str, path: Path = MAIN) -> tuple[ast.Module, ...]:
     """A program from its entry's text: that module, then all it imports."""
-    return PARSER.load(source.Module(path=path, text=text))
+    return PARSER.load(feedback.Module(path=path, text=text))
 
 
 def parse(text: str) -> ast.Module:
-    return PARSER.parse(source.Module(path=MAIN, text=text))
+    return PARSER.parse(feedback.Module(path=MAIN, text=text))
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from typing import cast
 import tree_sitter
 import tree_sitter_snail
 
-from . import ast, modules, source, vocab
+from . import ast, feedback, modules, vocab
 from .excepts import UserError
 
 __all__ = ["ParseError", "Parser"]
@@ -38,7 +38,7 @@ class Parser:
         default_factory=dict[Path, ast.Module]
     )
 
-    def load(self, entry: source.Module) -> tuple[ast.Module, ...]:
+    def load(self, entry: feedback.Module) -> tuple[ast.Module, ...]:
         """A program: its entry's module first, then the prelude and every
         module their imports reach."""
         root = entry.path.parent
@@ -62,7 +62,7 @@ class Parser:
         name = root.named_children[0].child_by_field_name("name")
         return name is not None and name.text == text.encode()
 
-    def parse(self, module: source.Module) -> ast.Module:
+    def parse(self, module: feedback.Module) -> ast.Module:
         """Parse the supplied text without performing file I/O."""
         root = self.tree_sitter_parser.parse(module.text.encode("utf-8")).root_node
         builder = Builder(module, module.text.encode("utf-8"), doc_comments(root))
@@ -83,7 +83,7 @@ class Parser:
 #
 
 
-def read_source(path: Path, cause: ast.Import | None) -> source.Module:
+def read_source(path: Path, cause: ast.Import | None) -> feedback.Module:
     try:
         text = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
@@ -91,7 +91,7 @@ def read_source(path: Path, cause: ast.Import | None) -> source.Module:
             raise
         message = f"no module {cause.module} at {path}"
         raise UserError(cause.loc, "missing-module", message) from None
-    return source.Module(path, text)
+    return feedback.Module(path, text)
 
 
 #
@@ -139,7 +139,7 @@ class Fields:
     node: tree_sitter.Node
 
     @property
-    def loc(self) -> source.Loc:
+    def loc(self) -> feedback.Loc:
         return self.builder.loc(self.node)
 
     @property
@@ -211,7 +211,7 @@ class Fields:
 class Builder:
     """Build syntax nodes; `notes` holds every doc comment, in source order."""
 
-    module: source.Module
+    module: feedback.Module
     data: bytes
     notes: tuple[tree_sitter.Node, ...]
 
@@ -627,7 +627,7 @@ class Builder:
         )
 
     def array_type(
-        self, name: str, arguments: tuple[ast.Type, ...], loc: source.Loc
+        self, name: str, arguments: tuple[ast.Type, ...], loc: feedback.Loc
     ) -> ast.ArrayType:
         """`Arr<T, n>`, an array of `n` values, or `Span<T>`, a view of any
         count. They are spelled as generic types and are builtin."""
@@ -644,7 +644,7 @@ class Builder:
                 takes = "an element type, as in Span<Int32>"
         raise ParseError(loc, "type-argument-count", f"{name} takes {takes}")
 
-    def literal(self, node: tree_sitter.Node, loc: source.Loc) -> ast.Expr:
+    def literal(self, node: tree_sitter.Node, loc: feedback.Loc) -> ast.Expr:
         """The expression a literal pattern compares with."""
         value = node.child_by_field_name("value")
         if value is None:
@@ -661,12 +661,12 @@ class Builder:
             case _:
                 return ast.BoolExpr(loc=loc, value=text == "true")
 
-    def string(self, text: str, loc: source.Loc) -> str:
+    def string(self, text: str, loc: feedback.Loc) -> str:
         """A string literal's value. Its escapes are `\\n`, `\\r`, `\\t`, `\\0`,
         `\\\\`, `\\"`, and `\\u{1F40C}` for the Unicode scalar value in the braces."""
         return ESCAPE.sub(lambda found: self.escaped(found.group(1), loc), text[1:-1])
 
-    def escaped(self, escape: str, loc: source.Loc) -> str:
+    def escaped(self, escape: str, loc: feedback.Loc) -> str:
         if escape in ESCAPES:
             return ESCAPES[escape]
         code = int(escape[2:-1], 16) if len(escape) > 1 else -1
@@ -674,7 +674,7 @@ class Builder:
             raise ParseError(loc, "invalid-escape", f"invalid string escape \\{escape}")
         return chr(code)
 
-    def format(self, text: str, loc: source.Loc) -> tuple[str, ...]:
+    def format(self, text: str, loc: feedback.Loc) -> tuple[str, ...]:
         """The text around a format's holes: `{}` is a hole, and `{{` and `}}`
         are braces."""
         pieces = [""]
@@ -721,14 +721,16 @@ class Builder:
             raise NotImplementedError()
         return value
 
-    def loc(self, node: tree_sitter.Node) -> source.Loc:
-        return source.Loc(
+    def loc(self, node: tree_sitter.Node) -> feedback.Loc:
+        return feedback.Loc(
             self.module,
-            source.Span(
-                source.Cursor(
+            feedback.Span(
+                feedback.Cursor(
                     node.start_byte, node.start_point.row, node.start_point.column
                 ),
-                source.Cursor(node.end_byte, node.end_point.row, node.end_point.column),
+                feedback.Cursor(
+                    node.end_byte, node.end_point.row, node.end_point.column
+                ),
             ),
         )
 
