@@ -52,17 +52,17 @@ class BackendTests(unittest.TestCase):
             serve.assert_called_once()
 
     def test_static_calls_and_extern_signatures(self) -> None:
-        file = parse(
+        module = parse(
             'struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "print" struct Main impl Main = def main() = Print.print_utf8("hello".utf8())'
         )
-        _, print_impl, _, main_impl = file.definitions
+        _, print_impl, _, main_impl = module.definitions
         assert isinstance(print_impl, ast.Impl)
         assert isinstance(main_impl, ast.Impl)
         self.assertEqual(print_impl.def_list[0].link_name, "print")
         self.assertIsNone(print_impl.def_list[0].body)
         self.assertIsInstance(main_impl.def_list[0].body, ast.StaticMethodCallExpr)
-        module = lower.lower((modules.Source("main", file),), "Main")
-        extern = next(f for f in module.functions if f.link_name is not None)
+        lowered = lower.lower((module,), "Main")
+        extern = next(f for f in lowered.functions if f.link_name is not None)
         self.assertEqual(extern.result, lir.Empty())
         # A struct holds fields alone, and a trait declares no imports.
         for text in (
@@ -123,7 +123,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
 
     def test_only_reachable_specializations_are_lowered(self) -> None:
-        module = compile_text(
+        lowered = compile_text(
             textwrap.dedent("""\
             struct Main
             impl Main =
@@ -135,12 +135,12 @@ class BackendTests(unittest.TestCase):
             """)
         )
         self.assertEqual(
-            [f.name for f in module.functions],
+            [f.name for f in lowered.functions],
             ["main.Main.main", "main.Identity.id<Int32>"],
         )
-        text = lir.format_lir(module)
+        text = lir.format_lir(lowered)
         self.assertIn("(call main.Identity.id<Int32> 1)", text)
-        self.assertIn('(func $"main.Identity.id<Int32>"', wasm.emit(module))
+        self.assertIn('(func $"main.Identity.id<Int32>"', wasm.emit(lowered))
 
     def test_rule_diagnostics(self) -> None:
         cases = (
@@ -504,10 +504,10 @@ class BackendTests(unittest.TestCase):
                     let none: Arr<Int32, 0> = [] in
                     m.sum() * 1000 + Main.count(units.span()) * 100 + Main.payload(Maybe.Some { value = () }) * 10 + Int32(none.len())
             """)
-        module = compile_text(program)
-        self.assertEqual(execute(module), "7370")
+        lowered = compile_text(program)
+        self.assertEqual(execute(lowered), "7370")
         # In a Mixed, `d` sits right after `b`: `a` and `c` take no room.
-        wat = wasm.emit(module)
+        wat = wasm.emit(lowered)
         total = next(
             f for f in wat.split("(func ") if f.startswith('$"main.Mixed.sum"')
         )
@@ -1860,10 +1860,9 @@ class BackendTests(unittest.TestCase):
                 {"main.snail": main % "common.mine", "common/mine.snail": thing}
             )
         self.assertEqual(raised.exception.id, "missing-module")
-        for name in ("common", "common.mine", "common.prelude"):
-            with self.subTest(name=name), self.assertRaises(UserError) as raised:
-                lower.lower((modules.Source(name, parse("struct Main")),), "Main")
-            self.assertEqual(raised.exception.id, "duplicate-name")
+        with self.assertRaises(UserError) as raised:
+            lower.lower((parse("struct Main", "common.snail"),), "Main")
+        self.assertEqual(raised.exception.id, "duplicate-name")
         # Nor does a declaration or a type parameter take a name a type has.
         for text in (
             "struct Int32 { flag: Bool }",
@@ -2151,8 +2150,10 @@ class BackendTests(unittest.TestCase):
         self.assertLess(len(without), len(wat) // 4)
         # The powers are what their module says they are: each power of ten
         # from `2^127` up to `2^128`, rounded up.
-        powers = next(s for s in modules.library() if s.name == "common.powers")
-        (table,) = (c.value for c in powers.file.constants)
+        powers = next(
+            m for m in modules.library() if m.loc.module.path.stem == "powers"
+        )
+        (table,) = (c.value for c in powers.constants)
         assert isinstance(table, ast.ArrayExpr)
         found: list[int] = []
         for pair in table.elements:
@@ -2685,23 +2686,23 @@ class BackendTests(unittest.TestCase):
             ):
                 with self.subTest(path=path.name, arch=arch):
                     entry, expected = entries[path.stem]
-                    sources = modules.load(path, parser.Parser())
-                    wat = wasm.emit(lower.lower(sources, entry, arch))
+                    parsed = modules.load(path, parser.Parser())
+                    wat = wasm.emit(lower.lower(parsed, entry, arch))
                     output = Path(directory) / arch / path.stem
-                    bundle = dist.build(wat, output, "nodejs", sources[0].file.loc)
+                    bundle = dist.build(wat, output, "nodejs", parsed[0].loc)
                     self.assertEqual(run_bundle(bundle), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
         text = 'struct Main impl Main = def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
-        file = parse(text)
-        module = lower.lower((modules.Source("main", file),), "Main")
+        module = parse(text)
+        lowered = lower.lower((module,), "Main")
         assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
             targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
             for target in targets:
                 bundle = dist.build(
-                    wasm.emit(module), Path(directory) / target, target, file.loc
+                    wasm.emit(lowered), Path(directory) / target, target, module.loc
                 )
                 command = (NODE, str(bundle.entry))
                 if target == "browser":
@@ -2768,14 +2769,14 @@ class BackendTests(unittest.TestCase):
 #
 
 
-def execute(module: lir.Module, host: str = "") -> str:
-    """Run a module's `main` and answer what it answers. `host` is more
+def execute(executable: lir.Executable, host: str = "") -> str:
+    """Run an executable's `main` and answer what it answers. `host` is more
     imports, as the methods of a JavaScript object; they may read `instance`."""
     assert WASM_AS is not None and NODE is not None
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
         wat, binary = path / "input.wat", path / "input.wasm"
-        wat.write_text(wasm.emit(module))
+        wat.write_text(wasm.emit(executable))
         subprocess.run(
             (
                 WASM_AS,
@@ -2851,10 +2852,10 @@ def spell_float(value: float, bits: int) -> str:
 def run(text: str, arch: vocab.Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
     assert NODE is not None
-    file = parse(text)
-    wat = wasm.emit(lower.lower((modules.Source("main", file),), "Main", arch))
+    module = parse(text)
+    wat = wasm.emit(lower.lower((module,), "Main", arch))
     with tempfile.TemporaryDirectory() as directory:
-        bundle = dist.build(wat, Path(directory) / "main", "nodejs", file.loc)
+        bundle = dist.build(wat, Path(directory) / "main", "nodejs", module.loc)
         return run_bundle(bundle)
 
 
@@ -2908,23 +2909,23 @@ def main_program(body: str, declarations: str = "") -> str:
     )
 
 
-def compile_text(text: str) -> lir.Module:
-    return lower.lower((modules.Source("main", parse(text)),), "Main")
+def compile_text(text: str) -> lir.Executable:
+    return lower.lower((parse(text),), "Main")
 
 
-def load_program(files: dict[str, str]) -> lir.Module:
+def load_program(files: dict[str, str]) -> lir.Executable:
     """Write the files to a directory, then lower from its main.snail."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(textwrap.dedent(text))
-        sources = modules.load(root / "main.snail", parser.Parser())
-        return lower.lower(sources, "Main")
+        return lower.lower(modules.load(root / "main.snail", parser.Parser()), "Main")
 
 
-def parse(text: str) -> ast.File:
-    return parser.Parser().parse(source.File(Path("backend.snail"), text))
+def parse(text: str, path: str = "main.snail") -> ast.Module:
+    """A module's syntax. Alone in a program, it is named by its path."""
+    return parser.Parser().parse(source.Module(path=Path(path), text=text))
 
 
 if __name__ == "__main__":

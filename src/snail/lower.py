@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 from typing import TypeIs, cast
 
-from . import ast, builtins, lir, modules, vocab
+from . import ast, builtins, lir, vocab
 from . import types as t
 from .excepts import TypeCheckError, UserError
 from .scopes import (
@@ -60,14 +60,14 @@ __all__ = ["lower"]
 
 
 def lower(
-    sources: tuple[modules.Source, ...],
+    parsed: tuple[ast.Module, ...],
     entry: str,
     arch: vocab.Arch = "wasm32",
-) -> lir.Module:
-    program = Program(Context(declare(sources), pointer_type(arch)))
+) -> lir.Executable:
+    program = Program(Context(declare(parsed), pointer_type(arch)))
     program.lower_declarations()
-    program.lower_entry(entry_main(program.context, sources[0], entry))
-    return lir.Module(
+    program.lower_entry(entry_main(program.context, entry))
+    return lir.Executable(
         tuple(program.functions.values()),
         tuple(program.statics),
         tuple(program.table),
@@ -84,9 +84,9 @@ def pointer_type(arch: vocab.Arch) -> lir.Scalar:
             return lir.Scalar("i64")
 
 
-def entry_main(context: Context, source: modules.Source, entry: str) -> Method:
-    module = context.declarations.modules[source.name]
-    declaration = entry_struct(module, source, entry)
+def entry_main(context: Context, entry: str) -> Method:
+    module = context.declarations.entry
+    declaration = entry_struct(module, entry)
     loc = declaration.node.loc
     main = context.lookup_method(t.StructType(declaration), "main", loc, module)
     plain = isinstance(main, Method) and not (
@@ -98,12 +98,12 @@ def entry_main(context: Context, source: modules.Source, entry: str) -> Method:
     return main
 
 
-def entry_struct(module: t.Module, source: modules.Source, entry: str) -> t.StructDecl:
+def entry_struct(module: t.Module, entry: str) -> t.StructDecl:
     declaration = module.visible.get(entry)
     own = isinstance(declaration, t.StructDecl) and declaration.module is module
     if not isinstance(declaration, t.StructDecl) or not own or declaration.node.formals:
         raise UserError(
-            source.file.loc, "invalid-entry", "entry point must be a non-generic struct"
+            module.node.loc, "invalid-entry", "entry point must be a non-generic struct"
         )
     return declaration
 

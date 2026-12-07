@@ -1096,7 +1096,7 @@ def written_pattern(f: ast.FieldPattern) -> ast.Pattern:
 
 # Where a pattern the checker makes up stands: it is never reported.
 ANYWHERE = Loc(
-    source.File(Path("<checker>"), ""),
+    source.Module(Path("<checker>"), ""),
     source.Span(source.Cursor(0, 0, 0), source.Cursor(0, 0, 0)),
 )
 

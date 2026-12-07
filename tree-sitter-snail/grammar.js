@@ -38,10 +38,10 @@ export default grammar({
     ],
 
     rules: {
-        // A file is one module: what it exports, what it imports, then its
-        // definitions. A file that exports or imports nothing leaves that
-        // clause out; when both are written, the export comes first.
-        file: $ => seq(
+        // A module: what it exports, what it imports, then its definitions.
+        // A module that exports or imports nothing leaves that clause out;
+        // when both are written, the export comes first.
+        module: $ => seq(
             optional(field("export", $.export)),
             optional(field("import", $.import)),
             repeat(field("definition", choice(

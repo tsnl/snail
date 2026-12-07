@@ -5,6 +5,7 @@ and what is known of each type.
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import reduce
+from pathlib import Path
 
 from . import ast, builtins, lir, modules
 from . import types as t
@@ -52,27 +53,31 @@ class Declarations:
     """
 
     modules: Mapping[str, t.Module]
+    entry: t.Module
     impls: tuple[t.ImplDecl, ...]
     definitions: tuple[
         tuple[t.Module, ast.Struct | ast.Enum | ast.Trait | ast.Impl], ...
     ]
 
 
-def declare(sources: tuple[modules.Source, ...]) -> Declarations:
-    sources = (*modules.library(), *outside_library(sources))
-    declared = {s.name: t.Module(s.name) for s in sources}
-    own = {s.name: declare_names(s.file, declared[s.name]) for s in sources}
-    declare_visible_names(sources, declared, own)
-    written = {s.name: definitions_with_derived(s.file) for s in sources}
+def declare(parsed: tuple[ast.Module, ...]) -> Declarations:
+    """The entry's module is first, and its directory is the program's root."""
+    root = parsed[0].loc.module.path.parent
+    program = tuple(outside_library(module_of(node, root)) for node in parsed)
+    library = tuple(module_of(node, modules.LIBRARY_ROOT) for node in modules.library())
+    declared = (*library, *program)
+    own = {m.name: declare_names(m) for m in declared}
+    declare_visible_names(declared, own)
+    written = {m.name: definitions_with_derived(m) for m in declared}
     impls = tuple(
-        declare_impl(node, declared[s.name])
-        for s in sources
-        for node in written[s.name]
+        declare_impl(node, m)
+        for m in declared
+        for node in written[m.name]
         if isinstance(node, ast.Impl)
     )
-    bring_impls_into_scope(tuple(declared.values()), impls, own)
-    definitions = tuple((declared[s.name], n) for s in sources for n in written[s.name])
-    return Declarations(declared, impls, definitions)
+    bring_impls_into_scope(declared, impls, own)
+    definitions = tuple((m, n) for m in declared for n in written[m.name])
+    return Declarations({m.name: m for m in declared}, program[0], impls, definitions)
 
 
 @dataclass
@@ -237,7 +242,7 @@ class Context:
             raise not_pod(loc, f"{padded}; order them so that none is needed")
 
     def prelude_trait(self, name: str) -> t.TraitDecl:
-        trait = self.declarations.modules[modules.prelude().name].visible[name]
+        trait = self.declarations.modules[modules.PRELUDE].visible[name]
         assert isinstance(trait, t.TraitDecl)
         return trait
 
@@ -741,34 +746,35 @@ class Layout:
 #
 
 
-def outside_library(sources: tuple[modules.Source, ...]) -> tuple[modules.Source, ...]:
-    for s in sources:
-        if modules.in_library(s.name):
-            raise UserError(
-                s.file.loc,
-                "duplicate-name",
-                f"a module cannot be named {s.name}: `common` and the names"
-                " under it are the common library's",
-            )
-    return sources
+def module_of(node: ast.Module, root: Path) -> t.Module:
+    return t.Module(modules.module_name(node, root), node)
+
+
+def outside_library(module: t.Module) -> t.Module:
+    if modules.in_library(module.name):
+        raise UserError(
+            module.node.loc,
+            "duplicate-name",
+            f"a module cannot be named {module.name}: `common` and the names"
+            " under it are the common library's",
+        )
+    return module
 
 
 def declare_visible_names(
-    sources: tuple[modules.Source, ...],
-    declared: Mapping[str, t.Module],
+    declared: tuple[t.Module, ...],
     own: Mapping[str, Mapping[str, t.Declaration]],
 ) -> None:
     named: dict[str, Mapping[str, Named]] = {
-        s.name: {**own[s.name], **declare_constants(s.file, declared[s.name])}
-        for s in sources
+        m.name: {**own[m.name], **declare_constants(m)} for m in declared
     }
-    exported = {s.name: exported_names(s.file, named[s.name]) for s in sources}
-    for s in sources:
-        for name, seen in visible_names(s, named, exported).items():
+    exported = {m.name: exported_names(m, named[m.name]) for m in declared}
+    for m in declared:
+        for name, seen in visible_names(m, named, exported).items():
             if isinstance(seen, t.ConstDecl):
-                declared[s.name].constants[name] = seen
+                m.constants[name] = seen
             else:
-                declared[s.name].visible[name] = seen
+                m.visible[name] = seen
 
 
 def bring_impls_into_scope(
@@ -785,8 +791,8 @@ def bring_impls_into_scope(
         module.impls.extend(i for i in impls if is_builtin_impl(i.node))
 
 
-def declare_names(file: ast.File, module: t.Module) -> dict[str, t.Declaration]:
-    named = tuple(n for n in file.definitions if not isinstance(n, ast.Impl))
+def declare_names(module: t.Module) -> dict[str, t.Declaration]:
+    named = tuple(n for n in module.node.definitions if not isinstance(n, ast.Impl))
     require_unique_names(tuple((n.name, n.loc) for n in named), "definition")
     return {node.name: declare_name(node, module) for node in named}
 
@@ -812,15 +818,19 @@ def require_unique_fields(fields: tuple[ast.Field, ...]) -> None:
     require_unique_names(tuple((f.declaration.name, f.loc) for f in fields), "field")
 
 
-def declare_constants(file: ast.File, module: t.Module) -> dict[str, t.ConstDecl]:
+def declare_constants(module: t.Module) -> dict[str, t.ConstDecl]:
     """The consts a module declares. Their names are lower case, so none is a
     type's."""
-    require_unique_names(tuple((c.name, c.loc) for c in file.constants), "const")
-    return {c.name: t.ConstDecl(c, module) for c in file.constants}
+    constants = module.node.constants
+    require_unique_names(tuple((c.name, c.loc) for c in constants), "const")
+    return {c.name: t.ConstDecl(c, module) for c in constants}
 
 
-def exported_names(file: ast.File, own: Mapping[str, Named]) -> Mapping[str, Named]:
-    names = tuple((n, e.loc) for e in file.exports for n in e.names)
+def exported_names(
+    module: t.Module,
+    own: Mapping[str, Named],
+) -> Mapping[str, Named]:
+    names = tuple((n, e.loc) for e in module.node.exports for n in e.names)
     for name, loc in names:
         if name not in own:
             raise TypeCheckError(
@@ -829,37 +839,36 @@ def exported_names(file: ast.File, own: Mapping[str, Named]) -> Mapping[str, Nam
     return {name: own[name] for name, _ in names}
 
 
-def imported_names(source: modules.Source) -> tuple[tuple[str, tuple[str, ...]], ...]:
+def imported_names(
+    module: t.Module,
+    exported: Mapping[str, Mapping[str, Named]],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Each module a module imports from, and the names it imports; the prelude
     is imported whole by every other module."""
-    prelude = modules.prelude()
-    implicit = (
-        ()
-        if source.name == prelude.name
-        else ((prelude.name, tuple(n for e in prelude.file.exports for n in e.names)),)
-    )
-    return implicit + tuple((i.module, i.names) for i in source.file.imports)
+    prelude = modules.PRELUDE
+    implicit = () if module.name == prelude else ((prelude, tuple(exported[prelude])),)
+    return implicit + tuple((i.module, i.names) for i in module.node.imports)
 
 
 def visible_names(
-    source: modules.Source,
+    module: t.Module,
     own: Mapping[str, Mapping[str, Named]],
     exported: Mapping[str, Mapping[str, Named]],
 ) -> Mapping[str, Named]:
     """What a module declares, then what it imports; a name may be seen once."""
-    seen: dict[str, Named] = dict(own[source.name])
-    locs = {i.module: i.loc for i in source.file.imports}
-    for module, names in imported_names(source):
-        loc = locs.get(module, source.file.loc)
-        if module not in exported:
-            raise TypeCheckError(loc, "missing-module", f"no module {module}")
+    seen: dict[str, Named] = dict(own[module.name])
+    locs = {i.module: i.loc for i in module.node.imports}
+    for imported, names in imported_names(module, exported):
+        loc = locs.get(imported, module.node.loc)
+        if imported not in exported:
+            raise TypeCheckError(loc, "missing-module", f"no module {imported}")
         for name in names:
-            if name not in exported[module]:
-                message = f"{module} does not export {name}"
+            if name not in exported[imported]:
+                message = f"{imported} does not export {name}"
                 raise TypeCheckError(loc, "missing-symbol", message)
             if name in seen:
-                raise already_named(name, seen[name], locs.get(module))
-            seen[name] = exported[module][name]
+                raise already_named(name, seen[name], locs.get(imported))
+            seen[name] = exported[imported][name]
     return seen
 
 
@@ -911,7 +920,7 @@ def require_impl_at_home(
     head = module.visible.get(written.name) if isinstance(written, ast.IdType) else None
     of_type = isinstance(head, t.StructDecl | t.EnumDecl) and head.module is module
     of_trait = trait is not None and trait.module is module
-    of_builtin = is_builtin_impl(node) and module.name == modules.prelude().name
+    of_builtin = is_builtin_impl(node) and module.name == modules.PRELUDE
     if not (of_type or of_trait or of_builtin):
         message = "an impl belongs in the module of its type or of its trait"
         raise TypeCheckError(node.loc, "orphan-impl", message)
@@ -1021,13 +1030,13 @@ def type_names_mentioned(node: ast.Type) -> frozenset[str]:
 
 
 def definitions_with_derived(
-    file: ast.File,
+    module: t.Module,
 ) -> tuple[ast.Struct | ast.Enum | ast.Trait | ast.Impl, ...]:
-    """A file's definitions, each struct or enum followed by the impls its
+    """A module's definitions, each struct or enum followed by the impls its
     `derive(...)` asks for, written out as source would write them."""
     return tuple(
         definition
-        for node in file.definitions
+        for node in module.node.definitions
         for definition in (node, *derived_impls(node))
     )
 

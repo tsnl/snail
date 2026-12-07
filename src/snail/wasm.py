@@ -2,7 +2,7 @@
 
 Every decision is already made in the IR, so printing cannot fail. Four things
 are settled here because they are properties of where an expression sits or of
-the module as a whole:
+the executable as a whole:
 
 - A call in tail position becomes `return_call`, so recursion runs in constant
   stack. Recursion is the language's only loop, which makes this required. A
@@ -13,7 +13,7 @@ the module as a whole:
 - A `let` gets a Wasm local of its own. A Wasm local belongs to its whole
   function, so a name that the function binds more than once is numbered.
 - Memory is laid out from address 0: a few bytes nothing is stored in, so no
-  address is 0, the module's data, the allocator's lists, the stack, then the
+  address is 0, the executable's data, the allocator's lists, the stack, then the
   heap. The allocator and the counting of owners are emitted here, as Wasm; no
   host code allocates.
 """
@@ -37,14 +37,14 @@ __all__ = ["STACK_BYTES", "emit"]
 STACK_BYTES = 1 << 20
 
 
-def emit(module: lir.Module) -> str:
-    memory = Memory.of(module)
-    functions = module.functions
+def emit(executable: lir.Executable) -> str:
+    memory = Memory.of(executable)
+    functions = executable.functions
     sections = (
         *(emit_import(f) for f in functions if f.link_name is not None),
         *memory.fields(),
-        *table_fields(module.table),
-        *data_fields(module),
+        *table_fields(executable.table),
+        *data_fields(executable),
         memory.runtime(),
         *(emit_function(f, memory) for f in functions if f.link_name is None),
     )
@@ -53,7 +53,7 @@ def emit(module: lir.Module) -> str:
 
 @dataclass(frozen=True)
 class Memory:
-    """Where memory keeps things, from address 0: the module's data, the
+    """Where memory keeps things, from address 0: the executable's data, the
     allocator's lists of free blocks, the stack, then the heap."""
 
     pointer: lir.ValType
@@ -62,10 +62,10 @@ class Memory:
     heap: int
 
     @staticmethod
-    def of(module: lir.Module) -> Memory:
-        lists = round_up(module.data_end, 16)
-        stack = lists + LISTS * word_bytes(module.pointer)
-        return Memory(module.pointer, lists, stack, stack + STACK_BYTES)
+    def of(executable: lir.Executable) -> Memory:
+        lists = round_up(executable.data_end, 16)
+        stack = lists + LISTS * word_bytes(executable.pointer)
+        return Memory(executable.pointer, lists, stack, stack + STACK_BYTES)
 
     def fields(self) -> tuple[str, ...]:
         p = self.pointer
@@ -98,10 +98,10 @@ def table_fields(table: tuple[str, ...]) -> tuple[str, ...]:
     return declared, f"(elem (i32.const 0) func {' '.join(map(identifier, table))})"
 
 
-def data_fields(module: lir.Module) -> tuple[str, ...]:
-    p = module.pointer
+def data_fields(executable: lir.Executable) -> tuple[str, ...]:
+    p = executable.pointer
     return tuple(
-        f"(data ({p}.const {d.address}) {quoted(d.content)})" for d in module.data
+        f"(data ({p}.const {d.address}) {quoted(d.content)})" for d in executable.data
     )
 
 
@@ -129,7 +129,7 @@ LISTS = 64
 # Whoever frees a block says its size, so a block carries none.
 #
 # A counted block starts with its count of owners. A count of -1 marks data
-# the module came with, which is never freed. `@last` gives up one owner and
+# the executable came with, which is never freed. `@last` gives up one owner and
 # says whether none is left; what the block held is then for the caller to
 # drop. `snail_alloc_bytes` makes a boxed array of bytes for the host to fill:
 # a count of 1, the length, then the bytes. `snail_live_blocks` is how many

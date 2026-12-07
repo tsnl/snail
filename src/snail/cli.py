@@ -72,16 +72,18 @@ def compile_program(options: Options) -> None:
     """Go as far as `--emit` asks, and write or run what is there."""
     path, output, parser = options.path, options.output, Parser()
 
-    tree = parser.parse(source.File(path=path, text=path.read_bytes().decode("utf-8")))
+    tree = parser.parse(
+        source.Module(path=path, text=path.read_bytes().decode("utf-8"))
+    )
     if options.emit == "ast":
         text = pformat(tree, sort_dicts=False) + "\n"
         return write_output(output.with_suffix(".ast"), text)
 
-    module = lower.lower(modules.load(path, parser), options.entry, options.arch)
+    executable = lower.lower(modules.load(path, parser), options.entry, options.arch)
     if options.emit == "lir":
-        return write_output(output.with_suffix(".lir"), lir.format_lir(module))
+        return write_output(output.with_suffix(".lir"), lir.format_lir(executable))
 
-    wat = wasm.emit(module)
+    wat = wasm.emit(executable)
     if options.emit == "wat":
         return write_output(output.with_suffix(".wat"), wat)
 

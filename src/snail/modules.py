@@ -7,7 +7,6 @@ reads one of them, whatever is beside the entry. `common.prelude` is the one
 every module imports whole without saying so.
 """
 
-from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from . import ast, source
 from .excepts import UserError
 from .parser import Parser
 
-__all__ = ["Source", "in_library", "library", "load", "prelude"]
+__all__ = ["LIBRARY_ROOT", "PRELUDE", "in_library", "library", "load", "module_name"]
 
 
 #
@@ -23,51 +22,36 @@ __all__ = ["Source", "in_library", "library", "load", "prelude"]
 #
 
 
-@dataclass(frozen=True)
-class Source:
-    """A parsed module and its name."""
-
-    name: str
-    file: ast.File
-
-
-def load(entry: Path, parser: Parser) -> tuple[Source, ...]:
+def load(entry: Path, parser: Parser) -> tuple[ast.Module, ...]:
     """The entry's module first, then every module its imports reach."""
     root = entry.parent
-    sources: dict[str, Source] = {}
-    pending: list[tuple[str, Path, ast.Import | None]] = [(entry.stem, entry, None)]
+    loaded: dict[Path, ast.Module] = {}
+    pending: list[tuple[Path, ast.Import | None]] = [(entry, None)]
     while pending:
-        name, path, cause = pending.pop(0)
-        if name in sources:
+        path, cause = pending.pop(0)
+        if path in loaded:
             continue
-        sources[name] = Source(name, parse(path, parser, cause))
+        loaded[path] = parse(path, parser, cause)
         pending.extend(
-            (i.module, root.joinpath(*i.module.split(".")).with_suffix(".snail"), i)
-            for i in sources[name].file.imports
+            (module_path(i.module, root), i)
+            for i in loaded[path].imports
             # The library's modules are part of every program already.
             if not in_library(i.module)
         )
-    return tuple(sources.values())
+    return tuple(loaded.values())
 
 
 @cache
-def library() -> tuple[Source, ...]:
-    """The common library: every module in `src/common`, each named `common.`
-    and its path from there."""
+def library() -> tuple[ast.Module, ...]:
+    """The common library: every module in `src/common`."""
     parser = Parser()
-    return tuple(
-        Source(
-            ".".join((LIBRARY.name, *path.relative_to(LIBRARY).with_suffix("").parts)),
-            parse(path, parser, None),
-        )
-        for path in sorted(LIBRARY.rglob("*.snail"))
-    )
+    return tuple(parse(path, parser, None) for path in sorted(LIBRARY.rglob("*.snail")))
 
 
-@cache
-def prelude() -> Source:
-    """The library module that every module imports whole."""
-    return next(s for s in library() if s.name == f"{LIBRARY.name}.prelude")
+def module_name(module: ast.Module, root: Path) -> str:
+    """A module is named by its path from a root: the entry's directory, or
+    `LIBRARY_ROOT` for a module of the library."""
+    return ".".join(module.loc.module.path.relative_to(root).with_suffix("").parts)
 
 
 def in_library(name: str) -> bool:
@@ -82,9 +66,17 @@ def in_library(name: str) -> bool:
 
 
 LIBRARY = Path(__file__).parent.with_name("common")
+LIBRARY_ROOT = LIBRARY.parent
+
+# The library module that every module imports whole.
+PRELUDE = f"{LIBRARY.name}.prelude"
 
 
-def parse(path: Path, parser: Parser, cause: ast.Import | None) -> ast.File:
+def module_path(name: str, root: Path) -> Path:
+    return root.joinpath(*name.split(".")).with_suffix(".snail")
+
+
+def parse(path: Path, parser: Parser, cause: ast.Import | None) -> ast.Module:
     try:
         text = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
@@ -93,4 +85,4 @@ def parse(path: Path, parser: Parser, cause: ast.Import | None) -> ast.File:
         raise UserError(
             cause.loc, "missing-module", f"no module {cause.module} at {path}"
         ) from None
-    return parser.parse(source.File(path, text))
+    return parser.parse(source.Module(path, text))

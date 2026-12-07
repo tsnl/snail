@@ -25,6 +25,7 @@ __all__ = [
     "Copy",
     "Data",
     "Empty",
+    "Executable",
     "Expr",
     "Frame",
     "Function",
@@ -34,7 +35,6 @@ __all__ = [
     "Let",
     "Load",
     "Local",
-    "Module",
     "Nothing",
     "Scalar",
     "Seq",
@@ -53,9 +53,9 @@ __all__ = [
 #
 
 
-def format_lir(module: Module) -> str:
-    data = (f"data {d.address} = {d.content!r}" for d in module.data)
-    functions = map(format_function, module.functions)
+def format_lir(executable: Executable) -> str:
+    data = (f"data {d.address} = {d.content!r}" for d in executable.data)
+    functions = map(format_function, executable.functions)
     return "\n\n".join((*data, *functions)) + "\n"
 
 
@@ -75,9 +75,9 @@ def map_children(expr: Expr, change: Callable[[Expr], Expr]) -> Expr:
 
 
 @dataclass(frozen=True)
-class Module:
-    """A program: its functions, the bytes its memory starts with, and the
-    functions a closure can name by index, in index order.
+class Executable:
+    """What a program is lowered to: its functions, the bytes its memory starts
+    with, and the functions a closure can name by index, in index order.
 
     `pointer` is the type of an address: i32 on wasm32, i64 on wasm64. The
     stack and then the heap follow `data_end`.
@@ -92,7 +92,7 @@ class Module:
 
 @dataclass(frozen=True)
 class Data:
-    """Bytes at an address the module's memory starts with."""
+    """Bytes at an address the executable's memory starts with."""
 
     address: int
     content: bytes

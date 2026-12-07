@@ -10,7 +10,6 @@ Code
       tree-sitter grammar rather than rolling an ad-hoc regex? This ensures there's a single source
       of truth.
 - `modules.py`
-    - Do we need this? Is this the right name? Relation to `t.Module`?
     - Library discovery is eager rather than on-demand.
 - `lower.py`
     - Why is `arch` defaulted in `lower.lower()` definition? Should just resolve this default in `config.py`.
