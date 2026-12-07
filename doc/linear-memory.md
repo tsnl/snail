@@ -121,6 +121,9 @@ free reference counting with reuse", 2021): a value moves by default, is
 counted only where it has to be, and a block with one owner is reused where
 it is.
 
+- A call keeps an argument for its caller where the caller uses it again
+  later, and counts nothing: a method is lowered once for each way it is
+  passed its arguments.
 - A box that a `match` takes apart is let go of there. If its count was one,
   its parts move out uncounted and its block is kept for the next box of the
   same size in the arm; otherwise the parts are counted and the count drops.
