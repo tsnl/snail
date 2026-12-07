@@ -291,6 +291,9 @@ class ParserTests(unittest.TestCase):
         module = source.Module(Path("/nonexistent/snail-input.snail"), "struct A")
         parsed = parser.parse(module)
         self.assertIs(parsed.loc.module, module)
+        # A node is printed with where it is written, not with all its
+        # module's text.
+        self.assertNotIn("struct A", repr(parsed.loc))
         self.assertEqual(expect(parsed.definitions[0], ast.Struct).name, "A")
 
     def test_conversions_and_let_annotations(self) -> None:
@@ -810,7 +813,11 @@ class ParserTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Module(", Path(result.stdout.strip()).read_text())
+        # Every module of the program is written: the entry's first, then
+        # the library's that it reaches.
+        written = Path(result.stdout.strip()).read_text()
+        self.assertTrue(written.startswith("(Module("))
+        self.assertIn("prelude.snail", written)
         with tempfile.TemporaryDirectory() as directory:
             bad = Path(directory) / "bad.snail"
             bad.write_text("struct A impl A = def f() = [")

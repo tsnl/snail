@@ -1,13 +1,15 @@
-"""Parse Snail source into immutable syntax nodes."""
+"""Parse Snail source into immutable syntax nodes, and read the modules a
+program imports."""
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import cast
 
 import tree_sitter
 import tree_sitter_snail
 
-from . import ast, source, vocab
+from . import ast, modules, source, vocab
 from .excepts import UserError
 
 __all__ = ["ParseError", "Parser"]
@@ -24,13 +26,32 @@ class ParseError(UserError):
 
 @dataclass(frozen=True)
 class Parser:
-    """Reuse one Tree-sitter parser across independent modules."""
+    """One Tree-sitter parser for every module, and each module read from a
+    path: a path is read once."""
 
     tree_sitter_parser: tree_sitter.Parser = field(
         default_factory=lambda: tree_sitter.Parser(
             tree_sitter.Language(tree_sitter_snail.language())
         )
     )
+    modules_by_path: dict[Path, ast.Module] = field(
+        default_factory=dict[Path, ast.Module]
+    )
+
+    def load(self, entry: source.Module) -> tuple[ast.Module, ...]:
+        """A program: its entry's module first, then the prelude and every
+        module their imports reach."""
+        root = entry.path.parent
+        loaded = {entry.path: self.parse(entry)}
+        pending: list[tuple[str, ast.Import | None]] = [(modules.PRELUDE, None)]
+        pending.extend((i.module, i) for i in loaded[entry.path].imports)
+        while pending:
+            name, cause = pending.pop(0)
+            path = modules.module_path(name, root)
+            if path not in loaded:
+                loaded[path] = self._read(path, cause)
+                pending.extend((i.module, i) for i in loaded[path].imports)
+        return tuple(loaded.values())
 
     def parse(self, module: source.Module) -> ast.Module:
         """Parse the supplied text without performing file I/O."""
@@ -41,6 +62,27 @@ class Parser:
         if not isinstance(result, ast.Module):
             raise NotImplementedError()
         return result
+
+    def _read(self, path: Path, cause: ast.Import | None) -> ast.Module:
+        if path not in self.modules_by_path:
+            self.modules_by_path[path] = self.parse(read_source(path, cause))
+        return self.modules_by_path[path]
+
+
+#
+# Reading a module
+#
+
+
+def read_source(path: Path, cause: ast.Import | None) -> source.Module:
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        if cause is None:
+            raise
+        message = f"no module {cause.module} at {path}"
+        raise UserError(cause.loc, "missing-module", message) from None
+    return source.Module(path, text)
 
 
 #

@@ -1,6 +1,6 @@
 """Source locations shared by the AST and diagnostics."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = ["Cursor", "Loc", "Module", "Span"]
@@ -48,4 +48,4 @@ class Module:
     """A module as it is written: where, and its text."""
 
     path: Path
-    text: str
+    text: str = field(repr=False)

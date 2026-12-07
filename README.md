@@ -32,8 +32,8 @@ point. `run` builds and executes NodeJS bundles, or serves browser bundles over
 localhost and opens the browser (Ctrl-C to stop). Targets are `nodejs` (the
 default) and `browser`. `--arch` says how wide an address is: `wasm32` (the
 default) or `wasm64`. `--emit ast`, `--emit lir` and `--emit wat` stop at that
-stage and write it beside the bundle; `--emit check` stops after lowering and
-writes nothing.
+stage and write it beside the bundle, `--emit ast` for every module of the
+program; `--emit check` stops after lowering and writes nothing.
 
 ## The language
 
@@ -316,7 +316,9 @@ the library's source, and carries only the methods it reaches.
 
 ## Compiler passes
 
-- `parser.py` builds the immutable syntax tree of `ast.py` from Tree-sitter's.
+- `parser.py` builds the immutable syntax tree of `ast.py` from Tree-sitter's,
+  and reads the modules a program imports: the entry's, the prelude, and every
+  module their imports reach.
 - `scopes.py` declares what each module names, and holds what is known of each
   type: its fields, its size, the impls that apply to it, the methods it has
   (`types.py`).
