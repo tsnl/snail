@@ -16,13 +16,12 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 from typing import TypeIs, cast
 
-from . import ast, builtins, lir, types, vocab
+from . import ast, builtins, lir, types
 from .excepts import TypeCheckError, UserError
 from .feedback import Loc
 from .scopes import (
     Builtin,
     Context,
-    Declarations,
     Layout,
     Method,
     Scope,
@@ -58,12 +57,8 @@ __all__ = ["lower"]
 #
 
 
-def lower(
-    declarations: Declarations,
-    entry: str,
-    arch: vocab.Arch,
-) -> lir.Executable:
-    program = Program(Context(declarations, pointer_type(arch)))
+def lower(context: Context, entry: str) -> lir.Executable:
+    program = Program(context)
     program.lower_declarations()
     program.lower_entry(entry_main(program.context, entry))
     return lir.Executable(
@@ -75,16 +70,8 @@ def lower(
     )
 
 
-def pointer_type(arch: vocab.Arch) -> lir.Scalar:
-    match arch:
-        case "wasm32":
-            return lir.Scalar("i32")
-        case "wasm64":
-            return lir.Scalar("i64")
-
-
 def entry_main(context: Context, entry: str) -> Method:
-    module = context.declarations.entry
+    module = context.entry
     declaration = entry_struct(module, entry)
     loc = declaration.node.loc
     main = context.lookup_method(types.StructType(declaration), "main", loc, module)
@@ -918,10 +905,10 @@ class Program:
         its type parameters standing for nothing. What is lowered is thrown
         away: the errors are what it is for."""
         scratch = Program(self.context)
-        for module in self.context.declarations.modules.values():
+        for module in self.context.modules.values():
             for constant in module.constants.values():
                 scratch.constant_value(constant)
-        for module, node in self.context.declarations.definitions:
+        for module, node in self.context.definitions:
             scratch.lower_declaration(module, node)
 
     def lower_declaration(

@@ -767,7 +767,7 @@ class Typer:
         """Two impls that give one type the same method are an error when
         every type of one is a type of the other. Impls that share only some
         of their types are found when a call sees both."""
-        impls = self.context.declarations.impls
+        impls = self.context.impls
         for earlier in impls[: impls.index(later)]:
             if earlier.trait is later.trait and self.impls_overlap(earlier, later):
                 self.report_overlap(earlier, later)

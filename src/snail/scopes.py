@@ -16,7 +16,6 @@ __all__ = [
     "Builtin",
     "Cast",
     "Context",
-    "Declarations",
     "Layout",
     "Method",
     "Scope",
@@ -42,23 +41,7 @@ type Scope = Mapping[str, types.Type | types.Declaration]
 type Named = types.Declaration | types.ConstDecl
 
 
-@dataclass(frozen=True)
-class Declarations:
-    """Every module, and every impl in the program.
-
-    A call looks for methods among the impls in scope where it is written, but a
-    bound is proved against every impl: the orphan rule keeps them coherent.
-    """
-
-    modules: Mapping[str, types.Module]
-    entry: types.Module
-    impls: tuple[types.ImplDecl, ...]
-    definitions: tuple[
-        tuple[types.Module, ast.Struct | ast.Enum | ast.Trait | ast.Impl], ...
-    ]
-
-
-def declare(parsed: tuple[ast.Module, ...]) -> Declarations:
+def declare(parsed: tuple[ast.Module, ...], pointer: lir.Scalar) -> Context:
     """The entry's module is first, and its directory is the program's root."""
     root = parsed[0].loc.module.path.parent
     declared = tuple(
@@ -75,14 +58,25 @@ def declare(parsed: tuple[ast.Module, ...]) -> Declarations:
     )
     bring_impls_into_scope(declared, impls, own)
     definitions = tuple((m, n) for m in declared for n in written[m.name])
-    return Declarations({m.name: m for m in declared}, declared[0], impls, definitions)
+    modules_by_name = {m.name: m for m in declared}
+    return Context(modules_by_name, declared[0], impls, definitions, pointer)
 
 
 @dataclass
 class Context:
-    """What is known of the program's types. Its caches are keyed by name."""
+    """Every module and every impl in the program, and what is known of its
+    types. Its caches are keyed by name.
 
-    declarations: Declarations
+    A call looks for methods among the impls in scope where it is written, but a
+    bound is proved against every impl: the orphan rule keeps them coherent.
+    """
+
+    modules: Mapping[str, types.Module]
+    entry: types.Module
+    impls: tuple[types.ImplDecl, ...]
+    definitions: tuple[
+        tuple[types.Module, ast.Struct | ast.Enum | ast.Trait | ast.Impl], ...
+    ]
     pointer: lir.Scalar
     layouts: dict[str, Layout] = field(default_factory=dict)
     laying_out: set[str] = field(default_factory=set)
@@ -246,7 +240,7 @@ class Context:
             raise not_pod(loc, f"{padded}; order them so that none is needed")
 
     def prelude_trait(self, name: str) -> types.TraitDecl:
-        trait = self.declarations.modules[modules.PRELUDE].visible[name]
+        trait = self.modules[modules.PRELUDE].visible[name]
         assert isinstance(trait, types.TraitDecl)
         return trait
 
@@ -268,7 +262,7 @@ class Context:
         return tuple(
             replace(m, receiver=receiver)
             for trait, _ in declaring
-            for impl in self.declarations.impls
+            for impl in self.impls
             if impl.trait is trait
             for m in self.impl_method(impl, actual, name)
         )
@@ -420,7 +414,7 @@ class Context:
         try:
             return any(
                 self.match_impl(impl, type_) is not None
-                for impl in self.declarations.impls
+                for impl in self.impls
                 if impl.trait is trait
             )
         finally:
@@ -620,7 +614,7 @@ class Context:
         return types.EnumType(declaration, arguments)
 
     def impl_declared_by(self, node: ast.Impl) -> types.ImplDecl:
-        return next(i for i in self.declarations.impls if i.node is node)
+        return next(i for i in self.impls if i.node is node)
 
     def method_scope(self, method: Method, arguments: tuple[types.Type, ...]) -> Scope:
         """What type names mean in a method's body at its type arguments. Each

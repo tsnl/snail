@@ -9,9 +9,16 @@ from pathlib import Path
 from . import ast, dist, feedback, lir, lower, vocab, wasm
 from .feedback import Loc
 from .parser import Parser
-from .scopes import Declarations, declare
+from .scopes import Context, declare
 
-__all__ = ["Compiler", "Session", "SessionConfig", "default_output_directory"]
+__all__ = [
+    "Compiler",
+    "Session",
+    "SessionConfig",
+    "Settings",
+    "default_output_directory",
+    "pointer_type",
+]
 
 
 #
@@ -54,13 +61,13 @@ class Session:
 
     @cached_property
     def executable(self) -> lir.Executable:
-        executable = lower.lower(self.declarations, self.config.entry, self.config.arch)
+        executable = lower.lower(self.context, self.config.entry)
         self._write(".lir", lir.format_lir(executable))
         return executable
 
     @cached_property
-    def declarations(self) -> Declarations:
-        return declare(self.parsed)
+    def context(self) -> Context:
+        return declare(self.parsed, self.settings.pointer)
 
     @cached_property
     def parsed(self) -> tuple[ast.Module, ...]:
@@ -69,6 +76,10 @@ class Session:
         parsed = self.compiler.parser.load(feedback.Module(path, text))
         self._write(".ast", ast.format_ast(parsed))
         return parsed
+
+    @cached_property
+    def settings(self) -> Settings:
+        return Settings.of(self.config)
 
     #
     # Output files
@@ -100,7 +111,26 @@ class SessionConfig:
     target: vocab.Target = "nodejs"
 
 
+@dataclass(frozen=True)
+class Settings:
+    """What the passes take from a session's config, worked out once."""
+
+    pointer: lir.Scalar
+
+    @staticmethod
+    def of(config: SessionConfig) -> Settings:
+        return Settings(pointer_type(config.arch))
+
+
 def default_output_directory(path: Path, entry: str) -> Path:
     """A directory of the program's own under build/."""
     digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
     return Path("build/snail") / f"{path.stem}-{digest}-{entry}"
+
+
+def pointer_type(arch: vocab.Arch) -> lir.Scalar:
+    match arch:
+        case "wasm32":
+            return lir.Scalar("i32")
+        case "wasm64":
+            return lir.Scalar("i64")
