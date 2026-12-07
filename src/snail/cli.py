@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import cast
 
 from . import vocab
+from .config import Config, default_output_directory
 from .excepts import UserError
-from .session import Session, SessionConfig, default_output_directory
+from .session import Session
 
 __all__ = ["main"]
 
@@ -44,12 +45,12 @@ def main() -> None:
 class Options:
     command: str
     emit: vocab.Emit
-    config: SessionConfig
+    config: Config
 
     @staticmethod
     def of(args: argparse.Namespace) -> Options:
         path, entry = cast(Path, args.path), cast(str, args.entry)
-        config = SessionConfig(
+        config = Config(
             path,
             entry,
             default_output_directory(path, entry),
@@ -77,12 +78,12 @@ def configure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=Path, help="Snail source file")
     parser.add_argument("entry", help="class containing static main()")
     parser.add_argument(
-        "--target", choices=("nodejs", "browser"), default=SessionConfig.target
+        "--target", choices=("nodejs", "browser"), default=Config.target
     )
     parser.add_argument(
         "--arch",
         choices=("wasm32", "wasm64"),
-        default=SessionConfig.arch,
+        default=Config.arch,
         help="how wide an address is; USize follows it",
     )
     parser.add_argument(

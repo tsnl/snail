@@ -17,9 +17,10 @@ from unittest.mock import Mock, patch
 import fuzz
 
 from snail import ast, dist, lir, lower, parser, scopes, source, vocab, wasm
+from snail.config import Config
 from snail.excepts import UserError
 from snail.parser import ParseError
-from snail.session import Session, SessionConfig
+from snail.session import Session
 
 __all__ = ["BackendTests"]
 
@@ -2697,7 +2698,7 @@ class BackendTests(unittest.TestCase):
     def test_session_writes_where_its_config_says(self) -> None:
         hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
         with tempfile.TemporaryDirectory() as directory:
-            config = SessionConfig(hello, "HelloWorld", Path(directory), "wasm64")
+            config = Config(hello, "HelloWorld", Path(directory), "wasm64")
             session = Session(config, PARSER)
             written = session.emit("wat")
             self.assertEqual(written, Path(directory) / "HelloWorld.wat")

@@ -2,16 +2,16 @@
 
 from dataclasses import dataclass, field
 from functools import cached_property
-from hashlib import sha256
 from pathlib import Path
 from pprint import pformat
 
 from . import ast, dist, lir, lower, source, vocab, wasm
+from .config import Config
 from .parser import Parser
 from .scopes import Declarations, declare
 from .source import Loc
 
-__all__ = ["Session", "SessionConfig", "default_output_directory"]
+__all__ = ["Session"]
 
 
 #
@@ -24,7 +24,7 @@ class Session:
     """A program and how far it has come. Each stage is made from the one
     before it, once, when something first asks for it."""
 
-    config: SessionConfig
+    config: Config
     parser: Parser = field(default_factory=Parser)
 
     def emit(self, stage: vocab.Emit) -> Path:
@@ -88,20 +88,3 @@ class Session:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
-
-
-@dataclass(frozen=True)
-class SessionConfig:
-    """What a session compiles, what for, and where it writes."""
-
-    path: Path
-    entry: str
-    output_directory: Path
-    arch: vocab.Arch = "wasm32"
-    target: vocab.Target = "nodejs"
-
-
-def default_output_directory(path: Path, entry: str) -> Path:
-    """A directory of the program's own under build/."""
-    digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
-    return Path("build/snail") / f"{path.stem}-{digest}-{entry}"
