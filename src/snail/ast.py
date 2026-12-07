@@ -84,7 +84,7 @@ __all__ = [
 
 def format_ast(modules: tuple[Module, ...]) -> str:
     """Each node on a line of its own, with where it is, and its fields
-    indented below it. A field left at its default is left out."""
+    indented below it by a tab. A field left at its default is left out."""
     lines: list[str] = []
     for module in modules:
         lines.append(node_header(module))
@@ -566,7 +566,7 @@ class FieldPattern(BaseNode):
 
 
 def format_fields(node: BaseNode, depth: int, lines: list[str]) -> None:
-    indent = "  " * depth
+    indent = "\t" * depth
     for name, default in written_fields(type(node)):
         value = cast(object, getattr(node, name))
         match value:
@@ -578,7 +578,7 @@ def format_fields(node: BaseNode, depth: int, lines: list[str]) -> None:
             case tuple() if value and isinstance(value[0], BaseNode):
                 lines.append(f"{indent}{name}:")
                 for item in cast(tuple[BaseNode, ...], value):
-                    lines.append(f"{indent}  {node_header(item)}")
+                    lines.append(f"{indent}\t{node_header(item)}")
                     format_fields(item, depth + 2, lines)
             case _:
                 lines.append(f"{indent}{name}: {value!r}")
