@@ -1,16 +1,15 @@
-"""Parse, check, lower, and compile Snail programs."""
+"""The command line: read what is asked, hand it to a session, and exit as it
+went."""
 
 import argparse
 import re
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
-from pprint import pformat
 from typing import cast
 
-from . import dist, lir, lower, source, vocab, wasm
+from . import vocab
 from .excepts import UserError
-from .parser import Parser
+from .session import Session
 
 __all__ = ["main"]
 
@@ -32,7 +31,7 @@ def main() -> None:
     if re.fullmatch(r"(?:_[0-9_]*)?[A-Z][a-zA-Z0-9_]*", options.entry) is None:
         command_line.error("entry struct must be a type identifier")
     try:
-        compile_program(options)
+        dispatch(options)
     except UserError as error:
         message = f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
         command_line.exit(1, message)
@@ -45,7 +44,7 @@ class Options:
     command: str
     path: Path
     entry: str
-    emit: str
+    emit: vocab.Emit
     arch: vocab.Arch
     target: vocab.Target
 
@@ -55,49 +54,19 @@ class Options:
             cast(str, args.command),
             cast(Path, args.path),
             cast(str, args.entry),
-            cast(str, args.emit),
+            cast(vocab.Emit, args.emit),
             cast(vocab.Arch, args.arch),
             cast(vocab.Target, args.target),
         )
 
-    @property
-    def output(self) -> Path:
-        """Where a program's files go: a directory of its own under build/."""
-        digest = sha256(str(self.path.resolve()).encode("utf-8")).hexdigest()[:8]
-        directory = Path("build/snail") / f"{self.path.stem}-{digest}-{self.entry}"
-        return directory / self.entry
 
-
-def compile_program(options: Options) -> None:
-    """Go as far as `--emit` asks, and write or run what is there."""
-    path = options.path
-    output = options.output
-
-    text = path.read_bytes().decode("utf-8")
-    source_module = source.Module(path=path, text=text)
-
-    parser = Parser()
-    parsed = parser.load(source_module)
-    if options.emit == "ast":
-        text = pformat(parsed, sort_dicts=False) + "\n"
-        return write_output(output.with_suffix(".ast"), text)
-
-    executable = lower.lower(parsed, options.entry, options.arch)
-    if options.emit == "lir":
-        return write_output(output.with_suffix(".lir"), lir.format_lir(executable))
-
-    wat = wasm.emit(executable)
-    if options.emit == "wat":
-        return write_output(output.with_suffix(".wat"), wat)
-
-    loc = parsed[0].loc
-    bundle = dist.build(wat, output, options.target, loc)
-    if options.command == "run":
-        raise SystemExit(dist.execute(bundle, loc))
-
-    print(bundle.entry)
-
-    return None
+def dispatch(options: Options) -> None:
+    """Go as far as `--emit` asks and print where that is written. `run`
+    runs the bundle instead, and exits as it does."""
+    session = Session(options.path, options.entry, options.arch, options.target)
+    if options.command == "run" and options.emit == "bundle":
+        raise SystemExit(session.run())
+    print(session.emit(options.emit))
 
 
 #
@@ -118,17 +87,6 @@ def configure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--emit", choices=("ast", "lir", "wat", "bundle"), default="bundle"
     )
-
-
-#
-# Output files
-#
-
-
-def write_output(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    print(path)
 
 
 if __name__ == "__main__":

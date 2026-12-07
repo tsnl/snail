@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 import fuzz
 
-from snail import ast, dist, lir, lower, parser, source, vocab, wasm
+from snail import ast, dist, lir, lower, parser, scopes, source, vocab, wasm
 from snail.excepts import UserError
 from snail.parser import ParseError
 
@@ -61,7 +61,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(print_impl.def_list[0].link_name, "print")
         self.assertIsNone(print_impl.def_list[0].body)
         self.assertIsInstance(main_impl.def_list[0].body, ast.StaticMethodCallExpr)
-        lowered = lower.lower(parsed, "Main")
+        lowered = lower.lower(scopes.declare(parsed), "Main")
         extern = next(f for f in lowered.functions if f.link_name is not None)
         self.assertEqual(extern.result, lir.Empty())
         # A struct holds fields alone, and a trait declares no imports.
@@ -1861,7 +1861,7 @@ class BackendTests(unittest.TestCase):
             )
         self.assertEqual(raised.exception.id, "missing-module")
         with self.assertRaises(UserError) as raised:
-            lower.lower(load("struct Main", Path("common.snail")), "Main")
+            scopes.declare(load("struct Main", Path("common.snail")))
         self.assertEqual(raised.exception.id, "duplicate-name")
         # Nor does a declaration or a type parameter take a name a type has.
         for text in (
@@ -2687,7 +2687,8 @@ class BackendTests(unittest.TestCase):
                 with self.subTest(path=path.name, arch=arch):
                     entry, expected = entries[path.stem]
                     parsed = load(path.read_text(encoding="utf-8"), path)
-                    wat = wasm.emit(lower.lower(parsed, entry, arch))
+                    declarations = scopes.declare(parsed)
+                    wat = wasm.emit(lower.lower(declarations, entry, arch))
                     output = Path(directory) / arch / path.stem
                     bundle = dist.build(wat, output, "nodejs", parsed[0].loc)
                     self.assertEqual(run_bundle(bundle), expected)
@@ -2696,7 +2697,7 @@ class BackendTests(unittest.TestCase):
     def test_utf8_runtime_bundles_and_cli(self) -> None:
         text = 'struct Main impl Main = def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
         parsed = load(text)
-        lowered = lower.lower(parsed, "Main")
+        lowered = lower.lower(scopes.declare(parsed), "Main")
         assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
             targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
@@ -2853,7 +2854,7 @@ def run(text: str, arch: vocab.Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
     assert NODE is not None
     parsed = load(text)
-    wat = wasm.emit(lower.lower(parsed, "Main", arch))
+    wat = wasm.emit(lower.lower(scopes.declare(parsed), "Main", arch))
     with tempfile.TemporaryDirectory() as directory:
         bundle = dist.build(wat, Path(directory) / "main", "nodejs", parsed[0].loc)
         return run_bundle(bundle)
@@ -2910,7 +2911,7 @@ def main_program(body: str, declarations: str = "") -> str:
 
 
 def compile_text(text: str) -> lir.Executable:
-    return lower.lower(load(text), "Main")
+    return lower.lower(scopes.declare(load(text)), "Main")
 
 
 def load_program(files: dict[str, str]) -> lir.Executable:
@@ -2921,7 +2922,8 @@ def load_program(files: dict[str, str]) -> lir.Executable:
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(textwrap.dedent(text))
         entry = root / "main.snail"
-        return lower.lower(load(entry.read_text(encoding="utf-8"), entry), "Main")
+        parsed = load(entry.read_text(encoding="utf-8"), entry)
+        return lower.lower(scopes.declare(parsed), "Main")
 
 
 PARSER = parser.Parser()

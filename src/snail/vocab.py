@@ -2,7 +2,14 @@
 
 from typing import Literal
 
-__all__ = ["Arch", "BinaryOperator", "PrimitiveType", "Target", "UnaryOperator"]
+__all__ = [
+    "Arch",
+    "BinaryOperator",
+    "Emit",
+    "PrimitiveType",
+    "Target",
+    "UnaryOperator",
+]
 
 #
 # Public API
@@ -54,3 +61,6 @@ type Target = Literal["browser", "nodejs"]
 
 # How wide an address is: wasm32 has 32-bit addresses, wasm64 64-bit ones.
 type Arch = Literal["wasm32", "wasm64"]
+
+# The stage a compilation stops at, and writes.
+type Emit = Literal["ast", "lir", "wat", "bundle"]

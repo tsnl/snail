@@ -21,10 +21,10 @@ from .excepts import TypeCheckError, UserError
 from .scopes import (
     Builtin,
     Context,
+    Declarations,
     Layout,
     Method,
     Scope,
-    declare,
     require_unique_names,
     resolve_result_type,
     resolve_type,
@@ -59,11 +59,11 @@ __all__ = ["lower"]
 
 
 def lower(
-    parsed: tuple[ast.Module, ...],
+    declarations: Declarations,
     entry: str,
     arch: vocab.Arch = "wasm32",
 ) -> lir.Executable:
-    program = Program(Context(declare(parsed), pointer_type(arch)))
+    program = Program(Context(declarations, pointer_type(arch)))
     program.lower_declarations()
     program.lower_entry(entry_main(program.context, entry))
     return lir.Executable(
