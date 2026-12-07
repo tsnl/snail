@@ -2,7 +2,6 @@
 went."""
 
 import argparse
-from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -27,12 +26,12 @@ def main() -> None:
     for command in ("build", "run"):
         help_ = f"{command.capitalize()} a Snail program"
         configure_arguments(commands.add_parser(command, help=help_))
-    options = Options.of(command_line.parse_args())
-    session = Session(options.config)
-    if not session.parser.is_type_identifier(options.config.entry):
+    args = command_line.parse_args()
+    session = Session(config_of(args))
+    if not session.parser.is_type_identifier(session.config.entry):
         command_line.error("entry struct must be a type identifier")
     try:
-        dispatch(options.command, session)
+        dispatch(cast(str, args.command), session)
     except UserError as error:
         message = f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
         command_line.exit(1, message)
@@ -40,23 +39,16 @@ def main() -> None:
         command_line.exit(1, f"{error}\n")
 
 
-@dataclass(frozen=True)
-class Options:
-    command: str
-    config: Config
-
-    @staticmethod
-    def of(args: argparse.Namespace) -> Options:
-        path, entry = cast(Path, args.path), cast(str, args.entry)
-        config = Config(
-            path,
-            entry,
-            default_output_directory(path, entry),
-            cast(vocab.Arch, args.arch),
-            cast(vocab.Target, args.target),
-            cast(vocab.Emit, args.emit),
-        )
-        return Options(cast(str, args.command), config)
+def config_of(args: argparse.Namespace) -> Config:
+    path, entry = cast(Path, args.path), cast(str, args.entry)
+    return Config(
+        path,
+        entry,
+        default_output_directory(path, entry),
+        cast(vocab.Arch, args.arch),
+        cast(vocab.Target, args.target),
+        cast(vocab.Emit, args.emit),
+    )
 
 
 def dispatch(command: str, session: Session) -> None:
