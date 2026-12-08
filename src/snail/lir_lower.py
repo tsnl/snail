@@ -120,18 +120,17 @@ class Program:
         name, into = specialization.name, specialization.into
         arguments = method.type_arguments(specialization.arguments)
         slots = Slots(self.pointer)
-        walk = Body(Lowerer(self, name, slots, {}), arguments)
         parameters = tuple(
-            (p.name, walk.instantiate(p.type)) for p in function.parameters
+            (p.name, types.instantiate(p.type, arguments)) for p in function.parameters
         )
-        result = walk.instantiate(function.result)
+        result = types.instantiate(function.result, arguments)
         given, values = self.function_parameters(parameters, slots)
-        walk.lowerer.places.update(values)
         taken, returned = self.with_result_parameter(given, result)
         if into:
             taken, returned = (*taken, lir.Local(INTO, self.pointer)), lir.Empty()
         if function.body is None:
             return lir.Function(name, taken, returned, None, method.node.link_name)
+        walk = Body(Lowerer(self, name, slots, dict(values)), arguments)
         made = walk.expr(function.body)
         body = FunctionEnd(self, result, slots, into).end(made.ir)
         return lir.Function(name, taken, returned, body, frame=slots.frame)
