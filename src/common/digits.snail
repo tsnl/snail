@@ -7,9 +7,9 @@ import {
 
 # An integer in decimal, with `-` before a negative one.
 def signed(value: i64): string = if (value < 0) {
-    # The least i64 has no positive: `0 - value` wraps back to it,
+    # The least i64 has no positive: `-value` wraps back to it,
     # and as a u64 those same bits are its size.
-    fmt("-{}", unsigned(u64(0 - value)))
+    fmt("-{}", unsigned(u64(-value)))
 } else { unsigned(u64(value)) };
 
 # An integer in decimal: its digits, the most significant first, with no
@@ -86,7 +86,7 @@ def spell(sign: string, decimal: Decimal): string = {
     if (count <= point and point <= 21) { fmt("{}{}{}", sign, digits, zeros(point - count)) } else if (0 < point and point <= 21) {
         let whole = part(digits, 0, point);
         fmt("{}{}.{}", sign, whole, part(digits, point, count - point))
-    } else if (-6 < point and point <= 0) { fmt("{}0.{}{}", sign, zeros(0 - point), digits) } else {
+    } else if (-6 < point and point <= 0) { fmt("{}0.{}{}", sign, zeros(-point), digits) } else {
         let power = signed(i64(point - 1));
         let plus = if (point < 1) { "" } else { "+" };
         let rest = part(digits, 1, count - 1);
