@@ -864,6 +864,14 @@ class BackendTests(unittest.TestCase):
             ),
             f"{{ let Pair {{ left, right = _ }} = {pair}; left }}": "text1",
             f"{{ let _ = {pair}; 0 }}": "0",
+            # A name bound to the whole of a value read out of another owns a
+            # counted copy, which the match's other arms may take apart.
+            f"{{ let p = {pair}; match (p.left) {{ s => K.both(s, p.right) }} }}": (
+                "text1+text2"
+            ),
+            "{ let b = &K.make(1); match (b.*) { s => s } }": "text1",
+            f"{{ {tree} let b = &tree; match (b.*) {{ Tree.Node {{ right, name }} =>"
+            ' right.names(name), other => other.names("") } }': "text1text2",
             # A field of `self`, read by a method or by a closure it answers.
             f"{pair}.first()": "text1",
             f"{{ let f = {pair}.later(); let g = {pair}.other();"
