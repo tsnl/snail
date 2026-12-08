@@ -1,8 +1,9 @@
 """Built-in type names and operators in Snail."""
 
-from typing import Literal
+from typing import Literal, cast, get_args
 
 __all__ = [
+    "PRIMITIVE_TYPES",
     "STRING_ESCAPES",
     "Arch",
     "BinaryOperator",
@@ -16,22 +17,26 @@ __all__ = [
 #
 
 
-type PrimitiveType = Literal[
-    "Int8",
-    "Int16",
-    "Int32",
-    "Int64",
-    "UInt8",
-    "UInt16",
-    "UInt32",
-    "UInt64",
-    "USize",
-    "Float32",
-    "Float64",
-    "Text",
-    "Bool",
-    "Unit",
+# A plain assignment, not a `type` statement, so that PRIMITIVE_TYPES can read
+# its names.
+PrimitiveType = Literal[
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "usize",
+    "f32",
+    "f64",
+    "string",
+    "bool",
+    "unit",
 ]
+
+PRIMITIVE_TYPES = cast(tuple[PrimitiveType, ...], get_args(PrimitiveType))
 
 type UnaryOperator = Literal["+", "-", "!", "~", "&"]
 

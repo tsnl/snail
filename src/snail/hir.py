@@ -84,6 +84,8 @@ def spell(value: object) -> str:
             return f"{types.describe(value.receiver)}.{value.name}"
         case types.ConstDecl():
             return f"{value.module.name}.{value.name}"
+        case types.Field(name=name, type=type_):
+            return f"{name}: {types.describe(type_)}"
         case tuple():
             return f"({', '.join(map(spell, cast(tuple[object, ...], value)))})"
         case None | bool() | int() | float() | str():
@@ -130,7 +132,7 @@ class Expr(Node):
 
 @dataclass(frozen=True, kw_only=True)
 class Literal(Expr):
-    """A Bool, a number or a text; `()` has no value."""
+    """A bool, a number or a string; `()` has no value."""
 
     value: bool | int | float | str | None
 

@@ -22,7 +22,7 @@ __all__ = ["main"]
 
 def main() -> None:
     compiler = Compiler()
-    args = parse_cli_args(compiler, sys.argv[1:])
+    args = parse_cli_args(sys.argv[1:])
     try:
         match cast(str, args.command):
             case "fmt":
@@ -41,26 +41,26 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-def parse_cli_args(compiler: Compiler, argv: list[str]) -> argparse.Namespace:
+def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     """The command, and what it is given."""
     command_line = argparse.ArgumentParser(
-        description="Compile a Snail entry struct to Wasm, or format Snail sources."
+        description="Compile a Snail program, which starts at its main, to Wasm,"
+        " or format Snail sources."
     )
     commands = command_line.add_subparsers(dest="command", required=True)
     for command in ("build", "run"):
         help_ = f"{command.capitalize()} a Snail program"
-        configure_arguments(commands.add_parser(command, help=help_), compiler.parser)
+        configure_arguments(commands.add_parser(command, help=help_))
     formatting = commands.add_parser("fmt", help="Format Snail sources in place")
     formatting.add_argument("paths", nargs="+", type=Path, help="Snail source file")
     return command_line.parse_args(argv)
 
 
 def session_config(args: argparse.Namespace) -> SessionConfig:
-    path, entry = cast(Path, args.path), cast(str, args.entry)
+    path = cast(Path, args.path)
     return SessionConfig(
         path,
-        entry,
-        default_output_directory(path, entry),
+        default_output_directory(path),
         cast(vocab.Arch, args.arch),
         cast(vocab.Target, args.target),
     )
@@ -78,16 +78,8 @@ def format_files(parser: Parser, paths: list[Path]) -> None:
 #
 
 
-def configure_arguments(command: argparse.ArgumentParser, parser: Parser) -> None:
-    def entry_struct(text: str) -> str:
-        if not parser.is_type_identifier(text):
-            raise argparse.ArgumentTypeError(f"{text!r} is not a type identifier")
-        return text
-
-    command.add_argument("path", type=Path, help="Snail source file")
-    command.add_argument(
-        "entry", type=entry_struct, help="class containing static main()"
-    )
+def configure_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("path", type=Path, help="Snail source file with a main")
     command.add_argument(
         "--target", choices=("nodejs", "browser"), default=SessionConfig.target
     )
@@ -95,7 +87,7 @@ def configure_arguments(command: argparse.ArgumentParser, parser: Parser) -> Non
         "--arch",
         choices=("wasm32", "wasm64"),
         default=SessionConfig.arch,
-        help="how wide an address is; USize follows it",
+        help="how wide an address is; usize follows it",
     )
 
 

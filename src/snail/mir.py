@@ -107,7 +107,7 @@ class Expr(Node):
 
 @dataclass(frozen=True, kw_only=True)
 class Literal(Expr):
-    """A Bool, a number or a text; `()` has no value. It is nobody's: whoever
+    """A bool, a number or a string; `()` has no value. It is nobody's: whoever
     takes it has it."""
 
     value: bool | int | float | str | None

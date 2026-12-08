@@ -73,7 +73,7 @@ class Session:
 
     @cached_property
     def executable(self) -> lir.Executable:
-        executable = lir_lower.lower(self.context, self.mir, self.config.entry)
+        executable = lir_lower.lower(self.context, self.mir)
         self._write(".lir", lir.format_lir(executable))
         return executable
 
@@ -113,7 +113,7 @@ class Session:
     def output(self) -> Path:
         """The path of the program's files, less the suffix each adds. Each
         stage is written as it is made, so a failure leaves those before it."""
-        return self.config.output_directory / self.config.entry
+        return self.config.output_directory / self.config.path.stem
 
     @property
     def loc(self) -> Loc:
@@ -121,7 +121,7 @@ class Session:
         return self.parsed[0].loc
 
     def _write(self, suffix: str, text: str) -> None:
-        path = self.output.with_suffix(suffix)
+        path = dist.output_file(self.output, suffix)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
@@ -129,7 +129,6 @@ class Session:
 @dataclass(frozen=True)
 class SessionConfig:
     path: Path
-    entry: str
     output_directory: Path
     arch: vocab.Arch = "wasm32"
     target: vocab.Target = "nodejs"
@@ -147,10 +146,10 @@ class Machine:
         return Machine(pointer_type(config.arch))
 
 
-def default_output_directory(path: Path, entry: str) -> Path:
+def default_output_directory(path: Path) -> Path:
     """A directory of the program's own under build/."""
     digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
-    return Path("build/snail") / f"{path.stem}-{digest}-{entry}"
+    return Path("build/snail") / f"{path.stem}-{digest}"
 
 
 def pointer_type(arch: vocab.Arch) -> lir.Scalar:

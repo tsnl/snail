@@ -24,6 +24,7 @@ from .scopes import (
     Method,
     Scope,
     bind_type_parameters,
+    head_name,
     lookup_type,
     require_unique_names,
     resolve_result_type,
@@ -37,6 +38,7 @@ __all__ = [
     "Parts",
     "Signature",
     "Typer",
+    "WrittenCase",
     "boxed_hint",
     "element_hint",
     "expect_type",
@@ -144,10 +146,18 @@ class Typer:
             return builtins.binary(operator, type_.name, self.valtype)
         return None
 
-    def visit_conversion_expr(
-        self, node: ast.ConversionExpr, value: types.Type
+    def converted(self, node: ast.CallExpr, target: types.PrimitiveType) -> ast.Expr:
+        """`i64(x)`: a primitive type applied to one value converts it."""
+        match node.arguments:
+            case (value,):
+                return value
+            case _:
+                message = f"{target.name} converts one value, as in {target.name}(x)"
+                raise TypeCheckError(node.loc, "argument-count", message)
+
+    def visit_conversion(
+        self, node: ast.CallExpr, target: types.PrimitiveType, value: types.Type
     ) -> Operation:
-        target = types.PrimitiveType(node.type.name)
         # A text and the span of its bytes are laid out alike. Nothing checks
         # that the bytes are UTF-8, so only the library may write this.
         library = modules.in_library(self.module.name)
@@ -195,15 +205,16 @@ class Typer:
     # Control
     #
 
-    def visit_sequence_expr(
-        self, node: ast.SequenceExpr, left: types.Type, right: types.Type
+    def visit_expr_statement(
+        self, node: ast.ExprStatement, left: types.Type, right: types.Type
     ) -> types.Type:
+        """`e; rest`: `e` is run for its effect, so it is unit."""
         if left != types.UNIT:
             raise TypeCheckError(
-                node.left.loc,
+                node.expr.loc,
                 "unused-value",
                 f"this {types.describe(left)} is dropped by the `;` after it;"
-                " write `let _ = ... in` to drop a value",
+                " write `let _ = ...;` to drop a value",
             )
         return right
 
@@ -212,10 +223,15 @@ class Typer:
         node: ast.IfExpr,
         condition: types.Type,
         consequence: types.Type,
-        alternative: types.Type,
+        alternative: types.Type | None,
         expected: types.Type | None,
     ) -> types.Type:
+        """An `if` with no `else` does nothing when its condition is false,
+        so its block is unit, and so is the `if`."""
         expect_type(types.BOOL, condition, node.condition.loc)
+        if node.alternative is None or alternative is None:
+            expect_type(types.UNIT, consequence, node.consequence.loc)
+            return types.UNIT
         if expected is not None:
             expect_type(expected, consequence, node.consequence.loc)
             expect_type(expected, alternative, node.alternative.loc)
@@ -321,47 +337,65 @@ class Typer:
         return type_
 
     def case_signature(
-        self, node: ast.CaseExpr, expected: types.Type | None, scope: Scope
+        self, case: WrittenCase, expected: types.Type | None, scope: Scope
     ) -> Signature:
-        declaration, bound = self.constructed_declaration(node.type, expected, scope)
-        if not isinstance(declaration, types.EnumDecl):
-            raise TypeCheckError(
-                node.loc, "not-an-enum", f"{node.type.name} is not an enum"
-            )
-        case = next((c for c in declaration.node.cases if c.name == node.case), None)
-        if case is None:
-            raise TypeCheckError(
-                node.loc, "missing-case", f"{node.type.name} has no case {node.case}"
-            )
-        declared = tuple(f.declaration for f in case.fields)
-        if fields_differ(node.fields, declared):
+        declaration, bound = self.case_enum(case, expected, scope)
+        found = next((c for c in declaration.node.cases if c.name == case.name), None)
+        if found is None:
+            message = f"{declaration.name} has no case {case.name}"
+            raise TypeCheckError(case.loc, "missing-case", message)
+        declared = tuple(f.declaration for f in found.fields)
+        if fields_differ(case.fields, declared):
             names = ", ".join(p.name for p in declared) or "none"
-            message = f"{node.case} is built from exactly its fields: {names}"
-            raise TypeCheckError(node.loc, "field-mismatch", message)
-        return constructor_signature(declaration, declared, node.fields, bound)
+            message = f"{case.name} is built from exactly its fields: {names}"
+            raise TypeCheckError(case.loc, "field-mismatch", message)
+        return constructor_signature(declaration, declared, case.fields, bound)
+
+    def case_enum(
+        self, case: WrittenCase, expected: types.Type | None, scope: Scope
+    ) -> tuple[types.EnumDecl, Mapping[str, types.Type]]:
+        """The enum a case is of: the one written, or for `.Some` the one its
+        place expects."""
+        if case.enum is not None:
+            declaration, bound = self.constructed_declaration(
+                case.enum, expected, scope
+            )
+            if not isinstance(declaration, types.EnumDecl):
+                named = head_name(case.enum) or "this"
+                message = f"{named} is not an enum"
+                raise TypeCheckError(case.loc, "not-an-enum", message)
+            return declaration, bound
+        if not isinstance(expected, types.EnumType):
+            message = (
+                f"nothing here says which enum .{case.name} is a case of;"
+                " write it, as in Option.Some"
+            )
+            raise TypeCheckError(case.loc, "missing-annotation", message)
+        formals = (f.name for f in expected.declaration.node.formals)
+        return expected.declaration, dict(zip(formals, expected.arguments, strict=True))
 
     def visit_case_expr(
-        self, node: ast.CaseExpr, signature: Signature, values: tuple[types.Type, ...]
+        self, case: WrittenCase, signature: Signature, values: tuple[types.Type, ...]
     ) -> Parts:
         """The enum built, and the fields of the case in the order written."""
-        type_ = signature.result_type(node.loc)
+        type_ = signature.result_type(case.loc)
         assert isinstance(type_, types.EnumType)
-        self.context.require_type_bounds(type_, node.loc)
-        signature.expect_argument_types(tuple(f.value for f in node.fields), values)
+        self.context.require_type_bounds(type_, case.loc)
+        signature.expect_argument_types(tuple(f.value for f in case.fields), values)
         cases = self.context.cases(type_)
-        tag = next(i for i, (name, _) in enumerate(cases) if name == node.case)
+        tag = next(i for i, (name, _) in enumerate(cases) if name == case.name)
         fields = cases[tag][1]
         names = [f.name for f in fields]
-        chosen = tuple(names.index(f.name) for f in node.fields)
+        chosen = tuple(names.index(f.name) for f in case.fields)
         return Parts(type_, fields, chosen, tag)
 
     def constructed_declaration(
-        self, written: ast.IdType, expected: types.Type | None, scope: Scope
+        self, written: ast.Expr, expected: types.Type | None, scope: Scope
     ) -> tuple[types.StructDecl | types.EnumDecl | None, Mapping[str, types.Type]]:
         """The struct or enum a construction names, and its type arguments
         where they are written or expected. A type parameter says nothing."""
-        found = lookup_type(scope, written.name, written.loc)
-        type_ = None if written.arguments else named_without_arguments(found, expected)
+        found = scope.get(written.name) if isinstance(written, ast.NameExpr) else None
+        type_ = None if found is None else named_without_arguments(found, expected)
         if type_ is None:
             type_ = self.context.resolve_bounded_type(written, scope)
         if isinstance(type_, types.StructDecl | types.EnumDecl):
@@ -462,27 +496,24 @@ class Typer:
             receiver = receiver.element
         return receiver
 
-    def trait_named_as_receiver(
-        self, node: ast.StaticMethodCallExpr, scope: Scope
-    ) -> types.TraitDecl | None:
-        """The trait of `Trait.method(value, ...)`, which names the method
-        `value.method(...)` cannot when two of the value's traits have one."""
-        written = node.receiver
-        trait = scope.get(written.name) if isinstance(written, ast.IdType) else None
-        if not isinstance(trait, types.TraitDecl):
-            return None
-        if (
-            not isinstance(written, ast.IdType)
-            or written.arguments
-            or not node.arguments
-        ):
+    def trait_call(
+        self, node: ast.MethodCallExpr, trait: types.TraitDecl
+    ) -> ast.MethodCallExpr:
+        """`Trait.method(value, ...)` names the method `value.method(...)`
+        cannot when two of the value's traits have one."""
+        if not node.arguments:
             raise TypeCheckError(
                 node.loc,
                 "receiver-mismatch",
                 f"write {trait.name}.{node.method}(value, ...) to call the"
                 " trait's method on a value",
             )
-        return trait
+        return ast.MethodCallExpr(
+            loc=node.loc,
+            receiver=node.arguments[0],
+            method=node.method,
+            arguments=node.arguments[1:],
+        )
 
     def find_method(
         self,
@@ -519,34 +550,35 @@ class Typer:
     def resolve_builtin_call(
         self, found: Builtin | Cast, node: MethodCall, has_receiver: bool, scope: Scope
     ) -> Builtin:
-        type_arguments = tuple(
-            self.context.resolve_bounded_type(a, scope) for a in node.type_arguments
-        )
         if isinstance(found, Cast):
-            found, type_arguments = self.cast_to(found, type_arguments, node), ()
-        counts_differ = len(node.arguments) != len(found.params)
-        if has_receiver == found.static or type_arguments or counts_differ:
+            return self.cast_to(found, node, has_receiver, scope)
+        if has_receiver == found.static or len(node.arguments) != len(found.params):
             on = "its type" if found.static else "a receiver"
             message = f"{node.method} takes {on} and {len(found.params)} arguments"
             raise TypeCheckError(node.loc, "argument-count", message)
         return found
 
     def cast_to(
-        self, found: Cast, type_arguments: tuple[types.Type, ...], node: MethodCall
+        self, found: Cast, node: MethodCall, has_receiver: bool, scope: Scope
     ) -> Builtin:
-        if len(type_arguments) != 1:
-            as_in = f"value.{node.method}::<T>()"
-            message = f"{node.method} takes one type argument, as in {as_in}"
-            raise TypeCheckError(node.loc, "type-argument-count", message)
-        return self.context.cast(found.receiver, type_arguments[0], node.loc)
+        """`value.cast(u64)`: its one argument is the type it is cast to."""
+        if not has_receiver or len(node.arguments) != 1:
+            as_in = f"value.{node.method}(u64)"
+            message = f"{node.method} takes the type to cast to, as in {as_in}"
+            raise TypeCheckError(node.loc, "argument-count", message)
+        target = self.context.resolve_bounded_type(node.arguments[0], scope)
+        return self.context.cast(found.receiver, target, node.loc)
 
     def visit_builtin_call(
-        self, node: MethodCall, method: Builtin, arguments: tuple[types.Type, ...]
+        self,
+        written: tuple[ast.Expr, ...],
+        method: Builtin,
+        arguments: tuple[types.Type, ...],
     ) -> types.Type:
-        for written, parameter, found in zip(
-            node.arguments, method.params, arguments, strict=True
+        for node, parameter, found in zip(
+            written, method.params, arguments, strict=True
         ):
-            expect_type(parameter, found, written.loc)
+            expect_type(parameter, found, node.loc)
         return method.result
 
     def method_signature(
@@ -580,28 +612,13 @@ class Typer:
         expected: types.Type | None,
         scope: Scope,
     ) -> Mapping[str, types.Type]:
-        """A call's type arguments before its arguments are seen: the ones
-        written, or what the expected type says of the result."""
+        """A call's type arguments before its arguments are seen: what the
+        expected type says of the result."""
         view = self.context.caller_declaration(method)
-        if node.type_arguments or not view.formals:
-            return self.written_type_arguments(node, method, scope)
-        if view.return_type is None or expected is None:
+        if not view.formals or view.return_type is None or expected is None:
             return {}
         formals = frozenset(f.name for f in view.formals)
         return bind_type_parameters(view.return_type, expected, formals, {})
-
-    def written_type_arguments(
-        self, node: MethodCall, method: Method, scope: Scope
-    ) -> dict[str, types.Type]:
-        formals = self.context.caller_declaration(method).formals
-        if len(node.type_arguments) != len(formals):
-            message = f"{node.method} expects {len(formals)} type arguments"
-            raise TypeCheckError(node.loc, "type-argument-count", message)
-        written = tuple(
-            self.context.resolve_bounded_type(a, scope) for a in node.type_arguments
-        )
-        self.require_method_bounds(method, written, node.loc)
-        return dict(zip((f.name for f in formals), written, strict=True))
 
     def require_method_bounds(
         self, method: Method, type_arguments: tuple[types.Type, ...], loc: Loc
@@ -650,9 +667,14 @@ class Typer:
     def visit_case_pattern(
         self, pattern: ast.CasePattern, subject: types.Type, scope: Scope
     ) -> Parts:
-        named = lookup_type(scope, pattern.type, pattern.loc)
-        if not isinstance(subject, types.EnumType) or subject.declaration is not named:
-            message = f"a {types.describe(subject)} is never a {pattern.type}"
+        """`List.Cons { .. }`, or `.Cons { .. }` of whatever enum the value is."""
+        written = pattern.type
+        named = None if written is None else lookup_type(scope, written, pattern.loc)
+        if not isinstance(subject, types.EnumType) or (
+            written is not None and subject.declaration is not named
+        ):
+            spelled = f"{written or ''}.{pattern.case}"
+            message = f"a {types.describe(subject)} is never a {spelled}"
             raise TypeCheckError(pattern.loc, "pattern-mismatch", message)
         require_unique_names(tuple((f.name, f.loc) for f in pattern.fields), "field")
         cases = self.context.cases(subject)
@@ -660,7 +682,7 @@ class Typer:
         if tag is None:
             message = f"{types.describe(subject)} has no case {pattern.case}"
             raise TypeCheckError(pattern.loc, "missing-case", message)
-        of = f"{pattern.type}.{pattern.case}"
+        of = f"{types.describe(subject)}.{pattern.case}"
         return Parts(
             subject, cases[tag][1], chosen_fields(pattern, cases[tag][1], of), tag
         )
@@ -801,8 +823,8 @@ class Typer:
         before it.
 
         The first column splits by what its type can be: each case of an enum,
-        each Bool, the fields of a struct or record. A pattern that matches
-        anything stays in every split; a type with no such split, like Int32,
+        each bool, the fields of a struct or record. A pattern that matches
+        anything stays in every split; a type with no such split, like i32,
         is told apart only by the literals written. A column where neither
         `row` nor any of `rows` tests anything is not split, which is also what
         ends the descent into a recursive enum.
@@ -841,7 +863,7 @@ class Typer:
             case types.EnumType():
                 cases = self.context.cases(type_)
                 return tuple(Split(fields, name) for name, fields in cases)
-            case types.PrimitiveType(name="Bool"):
+            case types.PrimitiveType(name="bool"):
                 return Split(literal=TRUE), Split(literal=FALSE)
             case types.StructType() | types.RecordType():
                 return (Split(self.context.fields(type_)),)
@@ -849,7 +871,18 @@ class Typer:
                 return ()
 
 
-type MethodCall = ast.MethodCallExpr | ast.StaticMethodCallExpr
+type MethodCall = ast.MethodCallExpr
+
+
+@dataclass(frozen=True)
+class WrittenCase:
+    """A case as a program writes it: `List.Cons { .. }`, `List.Nil`, or
+    `.Some { .. }` with no enum, which its place says."""
+
+    loc: Loc
+    enum: ast.Expr | None
+    name: str
+    fields: tuple[ast.RecordField, ...]
 
 
 @dataclass(frozen=True)
@@ -888,13 +921,13 @@ class Signature:
 
     The types are written where the callee is declared, and `written` is what
     names mean there. `answer` is what comes back: a written type, none for
-    Unit, or the struct or enum being built.
+    unit, or the struct or enum being built.
     """
 
     formals: tuple[str, ...]
     written: Scope
-    parameters: tuple[ast.Type, ...]
-    answer: ast.Type | types.StructDecl | types.EnumDecl | None
+    parameters: tuple[ast.Expr, ...]
+    answer: ast.Expr | types.StructDecl | types.EnumDecl | None
     bound: Mapping[str, types.Type]
 
     def expected_argument_type(self, index: int) -> types.Type | None:
@@ -916,7 +949,7 @@ class Signature:
             raise TypeCheckError(loc, "cannot-infer", message)
         return tuple(self.bound[f] for f in self.formals)
 
-    def resolve_type(self, node: ast.Type) -> types.Type:
+    def resolve_type(self, node: ast.Expr) -> types.Type:
         return resolve_type(node, {**self.written, **self.bound})
 
     def expect_argument_types(
@@ -1171,7 +1204,7 @@ def is_constant(node: ast.Expr) -> bool:
 
 def literal_value(node: ast.Expr) -> int | float | None:
     """The value of a number literal. A sign written on a literal is part of
-    it, so `-128` is an Int8 and `-1` takes the type its place expects."""
+    it, so `-128` is an i8 and `-1` takes the type its place expects."""
     match node:
         case ast.IntExpr(value=value) | ast.FloatExpr(value=value):
             return value

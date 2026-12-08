@@ -18,7 +18,7 @@ from . import feedback, vocab
 from .excepts import UserError
 from .feedback import Loc
 
-__all__ = ["FEATURES", "Bundle", "build", "execute"]
+__all__ = ["FEATURES", "Bundle", "build", "execute", "output_file"]
 
 
 #
@@ -37,11 +37,17 @@ def build(
     The entry is main.mjs for NodeJS and <output>.html for the browser.
     """
     output.parent.mkdir(parents=True, exist_ok=True)
-    wasm_path = output.with_suffix(".wasm")
+    wasm_path = output_file(output, ".wasm")
     assemble(wat, wasm_path, loc)
     copy_runtime(output, target)
     start = START.format(target=target, wasm=json.dumps("./" + wasm_path.name))
     return Bundle(wasm_path, write_entry(output, target, start))
+
+
+def output_file(output: Path, suffix: str) -> Path:
+    """One of a program's files: its name and the suffix, so that a name
+    with a dot in it, `example.part`, keeps all of it."""
+    return output.with_name(output.name + suffix)
 
 
 def execute(bundle: Bundle, loc: Loc) -> int:
@@ -91,7 +97,7 @@ def write_entry(output: Path, target: vocab.Target, start: str) -> Path:
         entry = output.with_name("main.mjs")
         entry.write_text(start, encoding="utf-8")
         return entry
-    entry = output.with_suffix(".html")
+    entry = output_file(output, ".html")
     page = PAGE.format(title=html.escape(output.name), start=start)
     entry.write_text(page, encoding="utf-8")
     return entry

@@ -41,53 +41,53 @@ __all__ = [
 #
 
 
-# Every primitive but Text is a Wasm scalar.
+# Every primitive but string is a Wasm scalar.
 VALTYPES: Mapping[vocab.PrimitiveType, lir.ValType] = {
-    "Int8": "i32",
-    "Int16": "i32",
-    "Int32": "i32",
-    "Int64": "i64",
-    "UInt8": "i32",
-    "UInt16": "i32",
-    "UInt32": "i32",
-    "UInt64": "i64",
-    "Float32": "f32",
-    "Float64": "f64",
-    "Bool": "i32",
-    "Unit": "i32",
+    "i8": "i32",
+    "i16": "i32",
+    "i32": "i32",
+    "i64": "i64",
+    "u8": "i32",
+    "u16": "i32",
+    "u32": "i32",
+    "u64": "i64",
+    "f32": "f32",
+    "f64": "f64",
+    "bool": "i32",
+    "unit": "i32",
 }
 
-# How many bits a value takes in memory. A narrow integer and a Bool take
-# fewer than the i32 that holds them in a local; USize takes a pointer's.
+# How many bits a value takes in memory. A narrow integer and a bool take
+# fewer than the Wasm i32 that holds them in a local; usize takes a pointer's.
 BITS: Mapping[vocab.PrimitiveType, Literal[0, 8, 16, 32, 64]] = {
-    "Unit": 0,
-    "Int8": 8,
-    "UInt8": 8,
-    "Bool": 8,
-    "Int16": 16,
-    "UInt16": 16,
-    "Int32": 32,
-    "UInt32": 32,
-    "Float32": 32,
-    "Int64": 64,
-    "UInt64": 64,
-    "Float64": 64,
+    "unit": 0,
+    "i8": 8,
+    "u8": 8,
+    "bool": 8,
+    "i16": 16,
+    "u16": 16,
+    "i32": 32,
+    "u32": 32,
+    "f32": 32,
+    "i64": 64,
+    "u64": 64,
+    "f64": 64,
 }
 
-# Text wraps a span of its UTF-8 bytes, and is represented as one.
-BYTES = types.SpanType(types.PrimitiveType("UInt8"))
+# A string wraps a span of its UTF-8 bytes, and is represented as one.
+BYTES = types.SpanType(types.PrimitiveType("u8"))
 
 
 def valtype(name: vocab.PrimitiveType, pointer: lir.ValType) -> lir.ValType:
-    """The Wasm type that holds a number or a Bool. A USize is as wide as an
+    """The Wasm type that holds a number or a bool. A usize is as wide as an
     address, so it takes the pointer's type."""
-    return pointer if name == "USize" else VALTYPES[name]
+    return pointer if name == "usize" else VALTYPES[name]
 
 
 def unary(
     operator: vocab.UnaryOperator, name: vocab.PrimitiveType, pointer: lir.ValType
 ) -> str | None:
-    v = None if name == "Text" else valtype(name, pointer)
+    v = None if name == "string" else valtype(name, pointer)
     match operator:
         case "+" if name in NUMBERS:
             return "{0}"
@@ -97,7 +97,7 @@ def unary(
             return wrap(name, f"({v}.sub ({v}.const 0) {{0}})")
         case "~" if name in INTEGERS:
             return wrap(name, f"({v}.xor {{0}} ({v}.const -1))")
-        case "!" if name == "Bool":
+        case "!" if name == "bool":
             return "(i32.eqz {0})"
         case _:
             return None
@@ -112,13 +112,13 @@ def binary(
 
     `and` and `or` are control flow, not instructions; lowering handles them.
     """
-    if name == "Text":
+    if name == "string":
         return None
     v = valtype(name, pointer)
-    if operator in ("==", "!=") and name != "Unit":
-        return f"({v}.{OPCODES[operator]} {{0}} {{1}})", "Bool"
+    if operator in ("==", "!=") and name != "unit":
+        return f"({v}.{OPCODES[operator]} {{0}} {{1}})", "bool"
     if operator in ("<", "<=", ">", ">=") and name in NUMBERS:
-        return f"({v}.{OPCODES[operator]}{sign_of(name)} {{0}} {{1}})", "Bool"
+        return f"({v}.{OPCODES[operator]}{sign_of(name)} {{0}} {{1}})", "bool"
     made = arithmetic(operator, name, v) if name in NUMBERS else None
     if made is None and name in INTEGERS:
         made = integer_operation(operator, name, v)
@@ -165,8 +165,8 @@ def overflow(operator: vocab.BinaryOperator, name: vocab.PrimitiveType) -> str |
     """A test of a result `{0}`, before it is wrapped, that the instruction
     should have trapped on.
 
-    Wasm traps when the least Int32 or Int64 is divided by -1. The least Int8
-    or Int16 is divided in an i32, where the quotient fits, so it is tested.
+    Wasm traps when the least i32 or i64 is divided by -1. The least i8 or
+    i16 is divided in a Wasm i32, where the quotient fits, so it is tested.
     """
     if operator == "/" and name in SIGNED and name in WIDTHS:
         return f"(i32.eq {{0}} (i32.const {1 << (WIDTHS[name] - 1)}))"
@@ -230,16 +230,16 @@ def reinterpret(
 #
 
 
-SIGNED: tuple[vocab.PrimitiveType, ...] = ("Int8", "Int16", "Int32", "Int64")
+SIGNED: tuple[vocab.PrimitiveType, ...] = ("i8", "i16", "i32", "i64")
 UNSIGNED: tuple[vocab.PrimitiveType, ...] = (
-    "UInt8",
-    "UInt16",
-    "UInt32",
-    "UInt64",
-    "USize",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "usize",
 )
 INTEGERS = SIGNED + UNSIGNED
-FLOATS: tuple[vocab.PrimitiveType, ...] = ("Float32", "Float64")
+FLOATS: tuple[vocab.PrimitiveType, ...] = ("f32", "f64")
 NUMBERS = INTEGERS + FLOATS
 
 OPCODES: Mapping[vocab.BinaryOperator, str] = {
@@ -263,10 +263,10 @@ OPCODES: Mapping[vocab.BinaryOperator, str] = {
 
 # The integers narrower than the i32 that holds them.
 WIDTHS: Mapping[vocab.PrimitiveType, int] = {
-    "Int8": 8,
-    "UInt8": 8,
-    "Int16": 16,
-    "UInt16": 16,
+    "i8": 8,
+    "u8": 8,
+    "i16": 16,
+    "u16": 16,
 }
 
 
@@ -286,7 +286,7 @@ def literal_fits(value: int, name: vocab.PrimitiveType, pointer: lir.ValType) ->
 
 def float_fits(value: float, name: vocab.PrimitiveType) -> bool:
     """Whether a float literal is finite once rounded to the type."""
-    if name == "Float64":
+    if name == "f64":
         return math.isfinite(value)
     try:
         struct.pack("f", value)
@@ -298,13 +298,13 @@ def float_fits(value: float, name: vocab.PrimitiveType) -> bool:
 def wrap(name: vocab.PrimitiveType, instruction: str) -> str:
     """Bring a result back into range: narrow integers live in an i32."""
     match name:
-        case "Int8":
+        case "i8":
             return f"(i32.extend8_s {instruction})"
-        case "Int16":
+        case "i16":
             return f"(i32.extend16_s {instruction})"
-        case "UInt8":
+        case "u8":
             return f"(i32.and {instruction} (i32.const 255))"
-        case "UInt16":
+        case "u16":
             return f"(i32.and {instruction} (i32.const 65535))"
         case _:
             return instruction

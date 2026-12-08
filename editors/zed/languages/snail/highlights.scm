@@ -1,12 +1,5 @@
 ; Of the patterns that capture a node, the last one colors it.
 
-(tid) @type
-
-[
-  (primitive_type)
-  "Fn"
-] @type.builtin
-
 (comment) @comment
 
 (string_literal) @string
@@ -21,29 +14,24 @@
   "false"
 ] @boolean
 
-; The grammar's reserved words but the booleans.
+; The grammar's reserved words but the booleans and `Fn`.
 [
   "struct"
   "enum"
-  "self"
   "trait"
   "impl"
   "for"
   "def"
   "let"
+  "self"
   "export"
   "import"
-  "derive"
   "fmt"
-  "const"
   "match"
-  "with"
   "and"
   "or"
   "if"
-  "then"
   "else"
-  "in"
   "extern"
   "from"
 ] @keyword
@@ -69,6 +57,8 @@
   "!"
   "~"
   "="
+  ":="
+  "=>"
   "->"
 ] @operator
 
@@ -85,60 +75,61 @@
   ","
   "."
   ":"
-  "::"
   ";"
 ] @punctuation.delimiter
 
-(formal_list
-  [
-    "<"
-    ">"
-  ] @punctuation.bracket)
-
-(type_argument_list
-  [
-    "<"
-    ">"
-  ] @punctuation.bracket)
-
 (param
-  name: (lid) @variable.parameter)
+  name: (identifier) @variable.parameter)
 
 (lambda_param
-  name: (lid) @variable.parameter)
+  name: (identifier) @variable.parameter)
 
-(field_decl
-  declaration: (param
-    name: (lid) @property))
+(binder
+  name: (identifier) @variable.parameter)
+
+(struct_expr
+  field: (param
+    name: (identifier) @property))
+
+(enum_case
+  field: (param
+    name: (identifier) @property))
 
 (record_type
-  (param
-    name: (lid) @property))
+  field: (param
+    name: (identifier) @property))
 
 (record_field
-  name: (lid) @property)
+  name: (identifier) @property)
 
 (field_pattern
-  name: (lid) @property)
+  name: (identifier) @property)
 
 (dot_expr
-  member: (lid) @property)
+  member: (identifier) @property)
 
 (def
-  name: (lid) @function)
-
-(abstract_def
-  name: (lid) @function)
+  name: (identifier) @function
+  params: (_))
 
 (extern_def
-  name: (lid) @function)
+  name: (identifier) @function)
 
 (call_expr
-  callee: (lid_expr
-    name: (lid) @function))
+  callee: (name_expr
+    name: (identifier) @function))
 
 (method_call_expr
-  method: (lid) @function.method)
+  method: (identifier) @function.method)
 
-(static_method_call_expr
-  method: (lid) @function.method)
+; Every name is an identifier, and the grammar does not say which name is a
+; type. By convention a type, a trait or a case is capitalized.
+((identifier) @type
+  (#match? @type "^[_0-9]*[A-Z]"))
+
+((identifier) @type.builtin
+  (#any-of? @type.builtin
+    "i8" "i16" "i32" "i64" "u8" "u16" "u32" "u64" "usize" "f32" "f64" "string"
+    "bool" "unit"))
+
+"Fn" @type.builtin

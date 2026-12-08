@@ -31,6 +31,7 @@ __all__ = [
     "EnumType",
     "Field",
     "FnType",
+    "FunctionDecl",
     "ImplDecl",
     "LengthType",
     "Module",
@@ -61,11 +62,11 @@ def describe(type_: Type, qualified: bool = False) -> str:
         case PrimitiveType(name=name):
             return name
         case ArrayType(element=element, length=length):
-            return f"Arr<{describe(element, qualified)}, {describe(length)}>"
+            return f"Arr({describe(element, qualified)}, {describe(length)})"
         case LengthType(value=value):
             return str(value)
         case SpanType(element=element):
-            return f"Span<{describe(element, qualified)}>"
+            return f"Span({describe(element, qualified)})"
         case BoxType(element=element):
             return f"&{describe(element, qualified)}"
         case RecordType(fields=fields):
@@ -80,7 +81,7 @@ def describe(type_: Type, qualified: bool = False) -> str:
         ):
             spelled = ", ".join(map(partial(describe, qualified=qualified), arguments))
             name = declaration.qualified if qualified else declaration.name
-            return name + (f"<{spelled}>" if arguments else "")
+            return name + (f"({spelled})" if arguments else "")
         case FnType(params=params, result=result):
             return f"Fn({', '.join(map(partial(describe, qualified=qualified), params))}) -> {describe(result, qualified)}"
         case ParamType(name=name):
@@ -177,10 +178,13 @@ class Module:
         default_factory=lambda: dict[str, Declaration]()
     )
     impls: list[ImplDecl] = field(default_factory=lambda: list[ImplDecl]())
-    # The consts visible here, by their names, which are lower case as no
-    # type's is.
+    # The consts and the functions visible here, by their names: no type has
+    # one of them.
     constants: dict[str, ConstDecl] = field(
         default_factory=lambda: dict[str, ConstDecl]()
+    )
+    functions: dict[str, FunctionDecl] = field(
+        default_factory=lambda: dict[str, FunctionDecl]()
     )
 
 
@@ -240,12 +244,27 @@ class ConstDecl:
 
 
 @dataclass(frozen=True, eq=False)
+class FunctionDecl:
+    """A def at the top of a module, a method of the module's own impl."""
+
+    node: ast.Def
+    impl: ImplDecl
+
+    @property
+    def name(self) -> str:
+        return self.node.name
+
+
+@dataclass(frozen=True, eq=False)
 class ImplDecl:
-    """An impl block; without a trait it is the anonymous trait of its type."""
+    """An impl block; without a trait it is the anonymous trait of its type.
+    The functions of a module are an impl of their own, named by the
+    module, with no type."""
 
     node: ast.Impl
     trait: TraitDecl | None
     module: Module
+    functions: bool = False
 
 
 @dataclass(frozen=True)
@@ -275,7 +294,7 @@ class PrimitiveType:
 
 @dataclass(frozen=True)
 class ArrayType:
-    """`Arr<T, n>`: exactly `length` values. The length is a number, or a
+    """`Arr(T, n)`: exactly `length` values. The length is a number, or a
     const parameter inside the body it parameterizes."""
 
     element: Type
@@ -289,7 +308,7 @@ class ArrayType:
 
 @dataclass(frozen=True)
 class SpanType:
-    """`Span<T>`: a view of some count of values in a boxed array."""
+    """`Span(T)`: a view of some count of values in a boxed array."""
 
     element: Type
 
@@ -341,14 +360,14 @@ class ParamType:
 
     name: str
     bounds: tuple[TraitDecl, ...]
-    # A const parameter, `n: USize`: it stands for a number, a `LengthType`,
+    # A const parameter, `n: usize`: it stands for a number, a `LengthType`,
     # where a type argument is written, and has no bounds.
     const: bool = False
 
 
 @dataclass(frozen=True)
 class LengthType:
-    """A number where a type argument stands: `3` in `Arr<Int32, 3>`, and
+    """A number where a type argument stands: `3` in `Arr(i32, 3)`, and
     what a const parameter stands for. It is no value's type."""
 
     value: int
@@ -360,11 +379,11 @@ class Field:
     type: Type
 
 
-BOOL = PrimitiveType("Bool")
-INT32 = PrimitiveType("Int32")
-USIZE = PrimitiveType("USize")
-FLOAT32 = PrimitiveType("Float32")
-FLOAT64 = PrimitiveType("Float64")
-TEXT = PrimitiveType("Text")
-UNIT = PrimitiveType("Unit")
-UINT8 = PrimitiveType("UInt8")
+BOOL = PrimitiveType("bool")
+INT32 = PrimitiveType("i32")
+USIZE = PrimitiveType("usize")
+FLOAT32 = PrimitiveType("f32")
+FLOAT64 = PrimitiveType("f64")
+TEXT = PrimitiveType("string")
+UNIT = PrimitiveType("unit")
+UINT8 = PrimitiveType("u8")

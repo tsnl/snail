@@ -1236,7 +1236,7 @@ MAKERS = frozenset({"concat", "span", "make", "subspan"})
 
 def has_owner(type_: types.Type) -> bool:
     """Whether a value of the type is owned: it may hold a block, or be
-    bytes in memory that are its owner's alone. A number, a Bool and `()`
+    bytes in memory that are its owner's alone. A number, a bool and `()`
     are copied wherever they go."""
     return not isinstance(type_, types.PrimitiveType) or type_ == types.TEXT
 

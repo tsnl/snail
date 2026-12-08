@@ -26,9 +26,9 @@ __all__ = ["lower"]
 #
 
 
-def lower(context: Context, elaborated: mir.Program, entry: str) -> lir.Executable:
+def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
     program = Program(context, elaborated)
-    program.lower_entry(entry_main(context, entry))
+    program.lower_entry(entry_main(context))
     return lir.Executable(
         tuple(program.functions.values()),
         tuple(program.statics),
@@ -38,32 +38,18 @@ def lower(context: Context, elaborated: mir.Program, entry: str) -> lir.Executab
     )
 
 
-def entry_main(context: Context, entry: str) -> Method:
+def entry_main(context: Context) -> Method:
+    """The entry's own function `main`, which takes nothing."""
     module = context.entry
-    declaration = entry_struct(module, entry)
-    loc = declaration.node.loc
-    main = context.lookup_method(types.StructType(declaration), "main", loc, module)
-    plain = isinstance(main, Method) and not (
-        main.node.has_self or main.node.formals or main.node.params
-    )
-    if not isinstance(main, Method) or not plain:
-        message = "entry main must be static, non-generic, and take no arguments"
-        raise UserError(loc, "invalid-entry", message)
-    return main
-
-
-def entry_struct(module: types.Module, entry: str) -> types.StructDecl:
-    declaration = module.visible.get(entry)
-    own = isinstance(declaration, types.StructDecl) and declaration.module is module
-    if (
-        not isinstance(declaration, types.StructDecl)
-        or not own
-        or declaration.node.formals
-    ):
-        raise UserError(
-            module.node.loc, "invalid-entry", "entry point must be a non-generic struct"
-        )
-    return declaration
+    main = module.functions.get("main")
+    if main is None or main.impl.module is not module:
+        message = "a program starts at its own main: def main(): unit = ..;"
+        raise UserError(module.node.loc, "invalid-entry", message)
+    node = main.node
+    if node.formals or node.params or node.link_name is not None:
+        message = "main takes no arguments and no type parameters"
+        raise UserError(node.loc, "invalid-entry", message)
+    return context.function(main)
 
 
 @dataclass(frozen=True)
@@ -346,7 +332,7 @@ class Program:
                 return release, self.read_word(address, 0)
             case types.SpanType(element=element):
                 return self.release_array_function(element), self.read_word(address, 0)
-            case types.PrimitiveType(name="Text"):
+            case types.PrimitiveType(name="string"):
                 return self.release_array_function(types.UINT8), self.read_word(
                     address, 0
                 )
@@ -535,7 +521,7 @@ class Program:
 
     def release_array_function(self, element: types.Type) -> str:
         """The function that gives up one owner of a boxed array, which a
-        `&Arr<T, n>` and every span of it share. Its length is in the block."""
+        `&Arr(T, n)` and every span of it share. Its length is in the block."""
         name = f"@release Span<{types.describe(element, qualified=True)}>"
         box = lir.Local("box", self.pointer)
 
@@ -705,9 +691,9 @@ class Program:
         if self.context.nullable_box(type_) is not None:
             return self.pointer
         match type_:
-            case types.PrimitiveType(name="Text" | "Unit"):
+            case types.PrimitiveType(name="string" | "unit"):
                 return None
-            case types.PrimitiveType(name="USize") | types.BoxType():
+            case types.PrimitiveType(name="usize") | types.BoxType():
                 return self.pointer
             case types.PrimitiveType(name=name):
                 return lir.Scalar(builtins.VALTYPES[name])
@@ -903,7 +889,7 @@ class Program:
         each: lir.Expr,
         site: str,
     ) -> lir.Expr:
-        """`Span<T>.make(count, each)`: a span over a new boxed array of
+        """`Span(T).make(count, each)`: a span over a new boxed array of
         `count` values, the one at each index what a closure answers for it.
         This is the one way to an array whose length is known only when the
         program runs; the span owns the box."""

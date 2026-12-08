@@ -2,12 +2,12 @@
 #
 # `tens[e + 292]` is `10^e` for `e` from -292 to 324: scaled by the power of
 # two that puts it from `2^127` up to `2^128`, and rounded up. Each is two
-# UInt64s, the low half first. A Float64 needs every entry: its least value is
+# u64s, the low half first. An f64 needs every entry: its least value is
 # scaled by `10^324`, and its greatest by `10^-292`.
 
 export { tens }
 
-const tens: Arr<Arr<UInt64, 2>, 617> = [
+def tens: Arr(Arr(u64, 2), 617) = [
     [2731688931043774331, 18408377700990114895],
     [8624834609543440813, 11505236063118821809],
     [15392729280356688920, 14381545078898527261],
@@ -625,4 +625,4 @@ const tens: Arr<Arr<UInt64, 2>, 617> = [
     [4061034775552188357, 14582244039112794984],
     [5076293469440235446, 18227805048890993730],
     [7784369436827535058, 11392378155556871081],
-]
+];

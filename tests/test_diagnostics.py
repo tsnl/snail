@@ -38,7 +38,7 @@ class DiagnosticTests(unittest.TestCase):
             stderr = io.StringIO()
             with (
                 self.subTest(error_type=error_type),
-                patch("sys.argv", ["snail", "build", "input.snail", "Main"]),
+                patch("sys.argv", ["snail", "build", "input.snail"]),
                 patch.object(Path, "read_bytes", return_value=b""),
                 patch.object(Parser, "parse", side_effect=error),
                 redirect_stderr(stderr),

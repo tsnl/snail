@@ -218,7 +218,7 @@ RUNTIME = """\
 
 
 def emit_import(function: lir.Function) -> str:
-    """Import an extern. A Unit result is the i32 a JS `undefined` converts to: 0."""
+    """Import an extern. A unit result is the i32 a JS `undefined` converts to: 0."""
     assert function.link_name is not None
     return (
         f'(import "snail_runtime" {quoted(function.link_name)} '
