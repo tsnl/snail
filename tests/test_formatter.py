@@ -60,6 +60,17 @@ class FormatterTests(unittest.TestCase):
             """,
         )
 
+    def test_an_empty_clause_is_dropped(self) -> None:
+        self.assert_formats(
+            """
+            export {} import {}
+            def A := struct {};
+            """,
+            """
+            def A := struct {};
+            """,
+        )
+
     def test_a_trailing_comma_puts_each_item_on_a_line(self) -> None:
         self.assert_formats(
             """
