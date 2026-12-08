@@ -2610,6 +2610,7 @@ class BackendTests(unittest.TestCase):
             "{ let e = E.A { value = 1, value = 2 }; () }": "duplicate-name",
             "show(match (E.B) { E.A { other } => 1, _ => 2 })": "missing-field",
             "show(match (E.B) { E.A { value, value } => 1, _ => 2 })": "duplicate-name",
+            "show(match (P { x = true, y = true }) { P { x = true, x = false } => 1, _ => 2 })": "duplicate-name",
             # A pattern names its type as an expression does: through the scope.
             "show(match (E.B) { F.B => 1, _ => 2 })": "missing-symbol",
             "show(match (E.B) { One.Only { value = _ } => 1, _ => 2 })": "pattern-mismatch",

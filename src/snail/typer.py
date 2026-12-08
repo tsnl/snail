@@ -670,7 +670,6 @@ class Typer:
             spelled = f"{written or ''}.{pattern.case}"
             message = f"a {types.describe(subject)} is never a {spelled}"
             raise TypeCheckError(pattern.loc, "pattern-mismatch", message)
-        require_unique_names(tuple((f.name, f.loc) for f in pattern.fields), "field")
         cases = self.context.cases(subject)
         tag = next((i for i, c in enumerate(cases) if c[0] == pattern.case), None)
         if tag is None:
@@ -1079,6 +1078,7 @@ def chosen_fields(
     fields: tuple[types.Field, ...],
     of: str,
 ) -> tuple[int, ...]:
+    require_unique_names(tuple((f.name, f.loc) for f in pattern.fields), "field")
     names = [f.name for f in fields]
     for f in pattern.fields:
         if f.name not in names:
