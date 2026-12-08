@@ -430,6 +430,14 @@ class ParserTests(unittest.TestCase):
         # The brace after an impl's type opens its body: it constructs nothing.
         self.assertIsInstance(generic.type, ast.CallExpr)
         self.assertEqual([d.name for d in generic.def_list], ["get"])
+        # A head is a name, a call of one, a box, parentheses or a record type.
+        self.assert_parse_error(
+            "invalid-syntax",
+            "impl a.B {}",
+            "impl F(x)(y) {}",
+            "impl A: m.Eq {}",
+            "def T := trait: a.B {};",
+        )
 
     def test_a_comment_belongs_to_the_line_start_below_it(self) -> None:
         module = parse_text(

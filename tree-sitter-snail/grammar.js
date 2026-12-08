@@ -417,28 +417,18 @@ export default grammar({
         // A type where an open brace follows: an impl's type and trait, a
         // trait's supertraits. `Box(T) {` there opens the body, so nothing
         // in this class is built with braces after a name.
-        _head: $ => choice($._head_closed, alias($._head_box, $.unary_expr)),
-        _head_box: $ => seq(field("operator", "&"), field("operand", $._head)),
-        _head_closed: $ => choice(
+        _head: $ => choice(
             $.name_expr,
             $.paren_expr,
             $.record_type,
             alias($._head_call, $.call_expr),
-            alias($._head_dot, $.dot_expr),
+            alias($._head_box, $.unary_expr),
         ),
         _head_call: $ => seq(
-            field("callee", choice(
-                $.name_expr,
-                alias($._head_call, $.call_expr),
-                alias($._head_dot, $.dot_expr),
-            )),
+            field("callee", $.name_expr),
             field("arguments", $.argument_list),
         ),
-        _head_dot: $ => seq(
-            field("receiver", $._head_closed),
-            ".",
-            field("member", $.identifier),
-        ),
+        _head_box: $ => seq(field("operator", "&"), field("operand", $._head)),
 
         //
         // Terminals

@@ -3280,45 +3280,6 @@
       "members": [
         {
           "type": "SYMBOL",
-          "name": "_head_closed"
-        },
-        {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_head_box"
-          },
-          "named": true,
-          "value": "unary_expr"
-        }
-      ]
-    },
-    "_head_box": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "FIELD",
-          "name": "operator",
-          "content": {
-            "type": "STRING",
-            "value": "&"
-          }
-        },
-        {
-          "type": "FIELD",
-          "name": "operand",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_head"
-          }
-        }
-      ]
-    },
-    "_head_closed": {
-      "type": "CHOICE",
-      "members": [
-        {
-          "type": "SYMBOL",
           "name": "name_expr"
         },
         {
@@ -3342,10 +3303,10 @@
           "type": "ALIAS",
           "content": {
             "type": "SYMBOL",
-            "name": "_head_dot"
+            "name": "_head_box"
           },
           "named": true,
-          "value": "dot_expr"
+          "value": "unary_expr"
         }
       ]
     },
@@ -3356,31 +3317,8 @@
           "type": "FIELD",
           "name": "callee",
           "content": {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "name_expr"
-              },
-              {
-                "type": "ALIAS",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "_head_call"
-                },
-                "named": true,
-                "value": "call_expr"
-              },
-              {
-                "type": "ALIAS",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "_head_dot"
-                },
-                "named": true,
-                "value": "dot_expr"
-              }
-            ]
+            "type": "SYMBOL",
+            "name": "name_expr"
           }
         },
         {
@@ -3393,27 +3331,23 @@
         }
       ]
     },
-    "_head_dot": {
+    "_head_box": {
       "type": "SEQ",
       "members": [
         {
           "type": "FIELD",
-          "name": "receiver",
+          "name": "operator",
           "content": {
-            "type": "SYMBOL",
-            "name": "_head_closed"
+            "type": "STRING",
+            "value": "&"
           }
         },
         {
-          "type": "STRING",
-          "value": "."
-        },
-        {
           "type": "FIELD",
-          "name": "member",
+          "name": "operand",
           "content": {
             "type": "SYMBOL",
-            "name": "identifier"
+            "name": "_head"
           }
         }
       ]

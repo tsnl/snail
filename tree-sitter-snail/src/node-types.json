@@ -888,10 +888,6 @@
             "named": true
           },
           {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
             "type": "index_expr",
             "named": true
           },
@@ -2468,10 +2464,6 @@
             "named": true
           },
           {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
             "type": "name_expr",
             "named": true
           },
@@ -2495,10 +2487,6 @@
         "types": [
           {
             "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
             "named": true
           },
           {
@@ -4466,10 +4454,6 @@
         "types": [
           {
             "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
             "named": true
           },
           {
