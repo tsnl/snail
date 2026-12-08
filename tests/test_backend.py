@@ -2647,7 +2647,7 @@ class BackendTests(unittest.TestCase):
             "{ let x: i8 = 128; () }": "literal-out-of-range",
             "{ let f: f32 = 1e39; () }": "literal-out-of-range",
             "{ let x: u32 = 5; show(-x) }": "undefined-operator",
-            # Nothing infers a literal's type through an expression.
+            # An operator passes what is expected of it to neither operand.
             "{ let y: f32 = 1.0 / 3.0; () }": "type-mismatch",
             "{ let n: i64 = 1 + 2; () }": "type-mismatch",
             "{ let n: i64 = -(1); () }": "type-mismatch",

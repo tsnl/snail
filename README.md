@@ -236,14 +236,17 @@ nothing.
 The builtin types are the integers `i8`, `i16`, `i32`, `i64`, `u8`, `u16`,
 `u32`, `u64` and `usize`, the floats `f32` and `f64`, `bool`, `string` and
 `unit`. `usize` is as wide as an address, 32 bits on `wasm32` and 64 on
-`wasm64`: array indices and lengths are `usize`. A literal's type is never
-inferred through an expression. An integer
-literal is `i32` and a float literal is `f64`, unless the literal itself
-stands where a type is stated: the value of an annotated `let`, an argument, a
-field, or the other operand of an operator. So `let x: f32 = 0.1;` and
-`x * 2.0` are `f32`, but in `let y: f32 = 1.0 / 3.0;` both operands are
-`f64` and the `let` is an error: write `f32(1.0) / 3.0`. A sign written
-on a literal is part of it, so `-128` is an `i8` where one is expected.
+`wasm64`: array indices and lengths are `usize`. An integer literal is `i32`
+and a float literal is `f64`, unless a type is expected where it stands: the
+value of an annotated `let`, an argument, a field, a def's body or the other
+operand of an operator, and from those inward a block's value, each branch of
+an `if` or arm of a `match`, each element of an array, what a box holds and a
+closure's body. With nothing expected, the first branch, arm or element says
+it for the rest. An operator passes what is expected of it to neither operand:
+`let x: f32 = 0.1;` and `x * 2.0` are `f32`, but in `let y: f32 = 1.0 / 3.0;`
+both operands are `f64` and the `let` is an error: write `f32(1.0) / 3.0`. A
+sign written on a literal is part of it, so `-128` is an `i8` where one is
+expected.
 
 Integers wrap around: `+`, `-` and `*` drop the bits that do not fit. `/` and
 `%` round toward zero and trap on a zero divisor, and the least value of a signed
