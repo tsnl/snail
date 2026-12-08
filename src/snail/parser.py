@@ -356,12 +356,13 @@ class Builder:
 
     def import_group(self, group: tree_sitter.Node) -> ast.Import:
         module = self.required(group, "module")
-        return ast.Import(
+        built = ast.Import(
             loc=self.loc(group),
             module=self.text(module),
             names=self.located_names(group),
             trailing_comma=written(group, "trailing_comma"),
         )
+        return self.commented(group, built)
 
     def commented[T: tree.Node](self, node: tree_sitter.Node, built: T) -> T:
         """A node with the lines of the comment above it, if one is."""
@@ -862,12 +863,14 @@ def part_of(parent: tree_sitter.Node, child: tree_sitter.Node) -> str | None:
 
 def starts_a_line(node: tree_sitter.Node, part: str | None) -> bool:
     """Whether a formatter starts a line with this part of a node: every
-    definition and member, every statement and the value of a block (a block
-    of only a value starts one for a value over lines or below a comment), and
-    each field, case or arm of a list written one item per line, with a
-    trailing comma."""
+    definition, member and import group, every statement and the value of a
+    block (a block of only a value starts one for a value over lines or below
+    a comment), and each field, case or arm of a list written one item per
+    line, with a trailing comma."""
     match node.type, part:
         case ("module", "definition") | ("impl" | "trait_expr", "member"):
+            return True
+        case ("import", "group"):
             return True
         case ("block", "statement" | "value"):
             return True

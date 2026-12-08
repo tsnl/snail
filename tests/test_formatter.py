@@ -272,6 +272,11 @@ class FormatterTests(unittest.TestCase):
             #The module's: a blank line follows it.
             #
 
+            import {
+                # points
+                geo.points { Point }
+                geo.lines { Line } # Trails lines.
+            }
             def A := struct {}; # Trails A.
             impl A {
                 def f(): i32 = x; # Trails f.
@@ -313,6 +318,13 @@ class FormatterTests(unittest.TestCase):
             # The module's: a blank line follows it.
             #
             # At the end of the file: the module's.
+
+            import {
+                # points
+                geo.points { Point }
+                # Trails lines.
+                geo.lines { Line }
+            }
 
             # Trails A.
             def A := struct {};

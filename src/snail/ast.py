@@ -127,6 +127,7 @@ class Module(Node):
 class Import(Node):
     """Names from one module: `geo.points { Point }`."""
 
+    comments: tuple[str, ...] = ()
     module: str
     names: tuple[NameExpr, ...] = ()
     trailing_comma: bool = False

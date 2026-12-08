@@ -44,12 +44,14 @@ def clauses(module: ast.Module) -> str:
         names = [n.name for n in module.exports]
         lines.append(f"export {braces(names, module.exports_trailing_comma)}")
     if module.imports:
-        groups = (
-            f"{i.module} {braces([n.name for n in i.names], i.trailing_comma)}"
-            for i in module.imports
-        )
+        groups = (import_group(i) for i in module.imports)
         lines.append(f"import {{\n{indent('\n'.join(groups))}\n}}")
     return "\n".join(lines)
+
+
+def import_group(node: ast.Import) -> str:
+    names = braces([n.name for n in node.names], node.trailing_comma)
+    return commented(node.comments, f"{node.module} {names}")
 
 
 def item(node: ast.Item) -> str:
