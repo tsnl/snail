@@ -650,7 +650,7 @@ class Owner:
         name = mir.Local(
             loc=value.expr.loc, type=value.type, name=self.names.temporary()
         )
-        if owned is None or owned not in self.pending:
+        if owned not in self.pending:
             return name.name, replace(value, expr=name, owned=None)
         self.pending[self.pending.index(owned)] = name
         return name.name, replace(value, expr=name, owned=name)
@@ -870,13 +870,13 @@ class Owner:
 
     def owns(self, value: Value) -> bool:
         """Whether the function owns a value and has yet to hand it on."""
-        return value.owned is not None and value.owned in self.pending
+        return value.owned in self.pending
 
     def claim(self, value: Value) -> mir.Local | None:
         """The name the function owns a value by, which it no longer has to
         hand on or drop; None when it does not own the value."""
         owned = value.owned
-        if owned is None or owned not in self.pending:
+        if owned not in self.pending:
             return None
         self.pending.remove(owned)
         return owned
