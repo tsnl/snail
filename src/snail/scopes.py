@@ -92,7 +92,7 @@ class Context:
     enum_cases: Mapping[types.EnumDecl, Cases]
     layouts: dict[types.Type, Layout] = field(default_factory=dict)
     laying_out: list[types.Type] = field(default_factory=list)
-    matching: set[tuple[str, str]] = field(default_factory=set)
+    matching: set[tuple[types.Type, types.TraitDecl]] = field(default_factory=set)
     counted: dict[types.Type, bool] = field(default_factory=dict)
 
     def lookup_method(
@@ -161,7 +161,7 @@ class Context:
         found = next((m for m in builtin_methods(receiver) if m.name == name), None)
         pod = self.prelude_trait("Pod")
         if found is None and name == "cast" and self.implements(receiver, pod):
-            return (Cast(receiver, pod),) if only in (None, pod) else ()
+            return (Cast(receiver),) if only in (None, pod) else ()
         return (found,) if found is not None and only is None else ()
 
     def with_bound_methods(
@@ -357,7 +357,7 @@ class Context:
             self.require_type_bounds(part, loc)
 
     def implements(self, type_: types.Type, trait: types.TraitDecl) -> bool:
-        if trait.name == "Type":
+        if trait is self.prelude_trait("Type"):
             return True
         if isinstance(type_, types.ParamType) and trait in type_.bounds:
             return True
@@ -380,7 +380,7 @@ class Context:
 
     def some_impl_applies(self, type_: types.Type, trait: types.TraitDecl) -> bool:
         """Asking this again while asking it is an error."""
-        key = (types.describe(type_, qualified=True), trait.qualified)
+        key = (type_, trait)
         if key in self.matching:
             message = f"whether {types.describe(type_)} implements {trait.name}"
             raise TypeCheckError(
@@ -675,7 +675,6 @@ class Cast:
     """`value.cast(To)`, before `To` is known."""
 
     receiver: types.Type
-    trait: types.TraitDecl
 
 
 def builtin_methods(receiver: types.Type) -> tuple[Builtin, ...]:
@@ -1126,7 +1125,10 @@ def case_equality(enum: str, case: ast.EnumCase, alone: bool, loc: Loc) -> ast.M
     An enum's only case needs no `_ => false`, which nothing would reach.
     """
     pairs = tuple(
-        (bound_field("left", case, f, loc), bound_field("right", case, f, loc))
+        (
+            ast.NameExpr(loc=loc, name=side_name("left", case, f)),
+            ast.NameExpr(loc=loc, name=side_name("right", case, f)),
+        )
         for f in case.fields
     )
     right = case_pattern(enum, case, "right", loc)
@@ -1154,10 +1156,6 @@ def case_pattern(enum: str, case: ast.EnumCase, side: str, loc: Loc) -> ast.Case
         for f in case.fields
     )
     return ast.CasePattern(loc=loc, type=enum, case=case.name, fields=fields)
-
-
-def bound_field(side: str, case: ast.EnumCase, f: ast.Field, loc: Loc) -> ast.Expr:
-    return ast.NameExpr(loc=loc, name=side_name(side, case, f))
 
 
 def side_name(side: str, case: ast.EnumCase, f: ast.Field) -> str:
