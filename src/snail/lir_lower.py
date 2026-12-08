@@ -16,7 +16,7 @@ from typing import Literal
 
 from . import builtins, lir, mir, types
 from .feedback import Loc, UserError
-from .scopes import Builtin, Context, Layout, Method
+from .scopes import TAG_BYTES, Builtin, Context, Layout, Method
 
 __all__ = ["lower"]
 
@@ -715,6 +715,14 @@ class Program:
             return self.boxed_array_header
         return lir.round_up(self.word, self.context.layout(type_).align)
 
+    def static_case_box(self, enum: types.EnumType, tag: int) -> int:
+        """A counted case with no fields: one block in the module's data,
+        which is never counted or freed."""
+        layout = self.context.layout(enum)
+        count = self.word_bytes(-1).ljust(self.box_header_bytes(enum), b"\0")
+        tagged = tag.to_bytes(TAG_BYTES, "little").ljust(layout.size, b"\0")
+        return self.static_block(count + tagged, layout.align)
+
     def static_block(self, content: bytes, align: int) -> int:
         """Bytes in the module's data, put there once however often asked."""
         if content not in self.blocks:
@@ -865,7 +873,7 @@ class Program:
             self.offset_address(box, self.boxed_array_header),
             lir.Const(self.pointer, 0),
             length,
-            lir.Load(I32, closure, 0, 32),
+            closure_code(closure),
             self.read_word(closure, 1),
         )
         filled = lir.Call(self.make_each_function(element), operands, lir.Empty())
@@ -1796,8 +1804,8 @@ class Lowerer:
         box = self.slots.local(program.pointer)
         counts = self.new_box_counts(box, value.type)
         fill = (*counts, program.store_value(value.type, box, header, value.ir))
-        made = self.new_or_kept_block(header + self.context.layout(value.type).size)
-        return Typed(lir.Let(box.name, made, effects_then_value(fill, box)), type_)
+        size = header + self.context.layout(value.type).size
+        return Typed(self.filled_box(box, size, fill), type_)
 
     def visit_boxed_fields(
         self,
@@ -1807,18 +1815,12 @@ class Lowerer:
         values: tuple[Typed, ...],
     ) -> Typed:
         program, context = self.program, self.context
-        header = program.box_header_bytes(type_.element)
-        declared = context.fields(struct)
-        offsets, _ = context.layout_in_sequence(tuple(f.type for f in declared))
+        header = program.box_header_bytes(struct)
         box = self.slots.local(program.pointer)
-        counts = (program.write_word(box, 0, 1),)
-        made = self.new_or_kept_block(header + context.layout(struct).size)
-        stores = tuple(
-            program.store_value(declared[i].type, box, header + offsets[i], v.ir)
-            for i, v in zip(chosen, values, strict=True)
-        )
-        fill = (*counts, *stores_to_make(stores))
-        return Typed(lir.Let(box.name, made, effects_then_value(fill, box)), type_)
+        stores = self.field_stores(context.fields(struct), chosen, values, box, header)
+        fill = (program.write_word(box, 0, 1), *stores_to_make(stores))
+        size = header + context.layout(struct).size
+        return Typed(self.filled_box(box, size, fill), type_)
 
     def visit_boxed_case_expr(
         self, type_: types.BoxType, case: mir.Case, values: tuple[Typed, ...]
@@ -1827,31 +1829,30 @@ class Lowerer:
         assert isinstance(enum, types.EnumType)
         if context.nullable_box(enum) is not None:
             return self.visit_box_expr(type_, self.visit_case_expr(case, enum, values))
-        header = program.box_header_bytes(enum)
         fields = context.case_fields(enum, case.tag)
         if not fields:
-            # A counted case with no fields is one block in the module's data,
-            # which is never counted or freed.
-            block = program.word_bytes(-1).ljust(header, b"\0")
-            tagged = case.tag.to_bytes(4, "little").ljust(
-                context.layout(enum).size, b"\0"
-            )
-            address = program.static_block(block + tagged, context.layout(enum).align)
+            address = program.static_case_box(enum, case.tag)
             return Typed(lir.Const(program.pointer, address), type_)
+        header = program.box_header_bytes(enum)
         payload = header + context.payload_offset(enum)
-        offsets, _ = context.layout_in_sequence(tuple(f.type for f in fields))
         box = self.slots.local(program.pointer)
-        counts = (program.write_word(box, 0, 1),)
-        made = self.new_or_kept_block(header + context.layout(enum).size)
         stores = (
-            lir.Store(box, header, lir.Const(I32, case.tag), 32),
-            *(
-                program.store_value(fields[i].type, box, payload + offsets[i], v.ir)
-                for i, v in zip(case.chosen, values, strict=True)
-            ),
+            store_tag(box, header, case.tag),
+            *self.field_stores(fields, case.chosen, values, box, payload),
         )
-        fill = (*counts, *stores_to_make(stores))
-        return Typed(lir.Let(box.name, made, effects_then_value(fill, box)), type_)
+        fill = (program.write_word(box, 0, 1), *stores_to_make(stores))
+        size = header + context.layout(enum).size
+        return Typed(self.filled_box(box, size, fill), type_)
+
+    def filled_box(
+        self,
+        box: lir.Local,
+        size: int,
+        fill: tuple[lir.Expr, ...],
+    ) -> lir.Expr:
+        """A new box of a size, bound to `box` while it is filled."""
+        made = self.new_or_kept_block(size)
+        return lir.Let(box.name, made, effects_then_value(fill, box))
 
     def new_box_counts(self, box: lir.Local, held: types.Type) -> tuple[lir.Expr, ...]:
         if isinstance(held, types.ArrayType):
@@ -1891,42 +1892,48 @@ class Lowerer:
         chosen: tuple[int, ...],
         values: tuple[Typed, ...],
     ) -> Typed:
-        """Write the fields into a new slot, each where the layout keeps it,
-        in the order the source gives them. A struct of size zero is not
+        """Write the fields into a new slot. A struct of size zero is not
         built: its fields are evaluated, in order."""
-        program, context = self.program, self.context
+        context = self.context
         if context.is_zero_size(type_):
             evaluated = tuple(v.ir for v in values)
             return Typed(effects_then_value(evaluated, lir.Nothing()), type_)
-        declared = context.fields(type_)
-        offsets, layout = context.layout_in_sequence(tuple(f.type for f in declared))
-        slot = self.slots.take(layout)
-        stores = tuple(
-            program.store_value(declared[i].type, slot, offsets[i], v.ir)
-            for i, v in zip(chosen, values, strict=True)
-        )
+        slot = self.slots.take(context.layout(type_))
+        stores = self.field_stores(context.fields(type_), chosen, values, slot, 0)
         return Typed(effects_then_value(stores, slot), type_)
 
     def visit_case_expr(
         self, case: mir.Case, type_: types.Type, values: tuple[Typed, ...]
     ) -> Typed:
         """An enum's case: its tag, then each field where the case keeps it."""
-        program, context = self.program, self.context
+        context = self.context
         assert isinstance(type_, types.EnumType)
         if context.nullable_box(type_) is not None:
             return self.nullable_case(type_, values)
         fields = context.case_fields(type_, case.tag)
-        offsets, _ = context.layout_in_sequence(tuple(f.type for f in fields))
         payload = context.payload_offset(type_)
         slot = self.slots.take(context.layout(type_))
         stores = (
-            lir.Store(slot, 0, lir.Const(I32, case.tag), 32),
-            *(
-                program.store_value(fields[i].type, slot, payload + offsets[i], v.ir)
-                for i, v in zip(case.chosen, values, strict=True)
-            ),
+            store_tag(slot, 0, case.tag),
+            *self.field_stores(fields, case.chosen, values, slot, payload),
         )
         return Typed(effects_then_value(stores, slot), type_)
+
+    def field_stores(
+        self,
+        fields: tuple[types.Field, ...],
+        chosen: tuple[int, ...],
+        values: tuple[Typed, ...],
+        address: lir.Expr,
+        start: int,
+    ) -> tuple[lir.Expr, ...]:
+        """Store the chosen fields from `start` on, each where the layout
+        keeps it, in the order the source gives them."""
+        offsets, _ = self.context.layout_in_sequence(tuple(f.type for f in fields))
+        return tuple(
+            self.program.store_value(fields[i].type, address, start + offsets[i], v.ir)
+            for i, v in zip(chosen, values, strict=True)
+        )
 
     def nullable_case(self, type_: types.EnumType, values: tuple[Typed, ...]) -> Typed:
         """A case of an enum that is a box's pointer or zero."""
@@ -2136,7 +2143,7 @@ class Lowerer:
         environment first."""
         program = self.program
         held = lir.Local(binding_site("closure", node.loc), program.pointer)
-        code, env = lir.Load(I32, held, 0, 32), program.read_word(held, 1)
+        code, env = closure_code(held), program.read_word(held, 1)
         call = self.call_function(code, False, arguments, result, env)
         return Typed(lir.Let(held.name, callee.ir, call.ir), result)
 
@@ -2293,6 +2300,15 @@ def tag_equals(enum: lir.Expr, tag: int) -> lir.Expr:
     return lir.Builtin(
         f"(i32.eq {{0}} (i32.const {tag}))", (lir.Load(I32, enum, 0, 32),), I32
     )
+
+
+def store_tag(address: lir.Expr, offset: int, tag: int) -> lir.Expr:
+    return lir.Store(address, offset, lir.Const(I32, tag), 32)
+
+
+def closure_code(closure: lir.Expr) -> lir.Expr:
+    """The table index of a closure's code, its first field."""
+    return lir.Load(I32, closure, 0, 32)
 
 
 #
