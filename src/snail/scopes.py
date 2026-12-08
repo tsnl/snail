@@ -2,7 +2,7 @@
 and what is known of each type.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import reduce
 
@@ -23,6 +23,7 @@ __all__ = [
     "bind_type_parameters",
     "declare",
     "head_name",
+    "impl_owner",
     "lookup_type",
     "require_unique_names",
     "resolve_result_type",
@@ -69,7 +70,6 @@ def declare(parsed: tuple[ast.Module, ...], pointer: lir.Scalar) -> Context:
     modules_by_name = {m.name: m for m in declared}
     context = Context(modules_by_name, declared[0], written, pointer, fields, cases)
     context.settle_automatic_impls(context.automatic_impls())
-    bring_impls_into_scope(declared, context.impls, own)
     return context
 
 
@@ -119,34 +119,53 @@ class Context:
         scope in the calling module are candidates, and every one of a tier is
         tried, so that two that both apply are reported. `only` names the one
         trait to look in, as `Trait.method(value)` asks."""
-        for traits in (False, True):
-            found = self.method_candidates(receiver, name, module, only, traits)
+        for tier in (self.own_candidates, self.trait_candidates):
+            found = tier(receiver, name, module, only)
             if len(found) > 1:
                 raise ambiguous_method_error(receiver, name, found, loc)
             if found:
                 return found[0]
         return None
 
-    def method_candidates(
+    def own_candidates(
         self,
         receiver: types.Type,
         name: str,
         module: types.Module,
         only: types.TraitDecl | None,
-        traits: bool,
     ) -> tuple[Method | Builtin | Cast, ...]:
-        found = tuple(
-            m
-            for impl in module.impls
-            if (impl.trait is not None) == traits
-            and (only is None or impl.trait is only)
-            for m in self.impl_method(impl, receiver, name)
+        own = (i for i in self.impls if i.trait is None and only is None)
+        found = self.methods_in_scope(own, receiver, name, module)
+        return self.builtin_candidates(receiver, name, only) + found
+
+    def trait_candidates(
+        self,
+        receiver: types.Type,
+        name: str,
+        module: types.Module,
+        only: types.TraitDecl | None,
+    ) -> tuple[Method, ...]:
+        traits = (
+            i for i in self.impls if i.trait is not None and only in (None, i.trait)
         )
-        if not traits:
-            return self.builtin_candidates(receiver, name, only) + found
+        found = self.methods_in_scope(traits, receiver, name, module)
         if isinstance(receiver, types.ParamType):
             return self.with_bound_methods(receiver, name, only, found)
         return found
+
+    def methods_in_scope(
+        self,
+        impls: Iterable[types.ImplDecl],
+        receiver: types.Type,
+        name: str,
+        module: types.Module,
+    ) -> tuple[Method, ...]:
+        return tuple(
+            m
+            for impl in impls
+            if in_scope(impl, module)
+            for m in self.impl_method(impl, receiver, name)
+        )
 
     def builtin_candidates(
         self, receiver: types.Type, name: str, only: types.TraitDecl | None
@@ -202,17 +221,13 @@ class Context:
         """`PartialEq`, and `Eq` with it, for each struct and enum that has
         no impl of either written by hand."""
         equal, same = self.prelude_trait("PartialEq"), self.prelude_trait("Eq")
-        by_hand = {
-            (i.module, head_name(i.node.type))
-            for i in self.impls
-            if i.trait in (equal, same)
-        }
+        by_hand = {declared_by(i.head) for i in self.impls if i.trait in (equal, same)}
         return tuple(
             impl_declaration(automatic_impl(node, trait.name), trait, module)
             for module in self.modules.values()
             for node in module.node.definitions
             if isinstance(node, ast.Struct | ast.Enum)
-            and (module, node.name) not in by_hand
+            and module.visible[node.name] not in by_hand
             for trait in (equal, same)
         )
 
@@ -761,20 +776,6 @@ def declare_visible_names(
                     m.visible[name] = seen
 
 
-def bring_impls_into_scope(
-    declared: tuple[types.Module, ...],
-    impls: tuple[types.ImplDecl, ...],
-    own: Mapping[str, Mapping[str, types.Declaration]],
-) -> None:
-    """A module sees the impls under every name visible in it. A builtin type
-    is in scope everywhere, and so are its own methods."""
-    bundles = bundle_impls(impls, own)
-    for module in declared:
-        for declaration in dict.fromkeys(module.visible.values()):
-            module.impls.extend(bundles[declaration].impls)
-        module.impls.extend(i for i in impls if is_builtin_impl(i.node))
-
-
 def declare_names(module: types.Module) -> dict[str, types.Declaration]:
     """A module's types and traits. A type, a trait, a const and a function
     are named alike, so no two of them share a name."""
@@ -886,10 +887,11 @@ def declare_impl(node: ast.Impl, module: types.Module) -> types.ImplDecl:
     require_one_import_per_extern(node)
     require_parameters_in_type(node)
     trait = None if node.trait is None else trait_named(node.trait, module.visible)
-    require_impl_at_home(node, trait, module)
     if trait is not None:
         require_exactly_abstract_methods(node, trait)
-    return impl_declaration(node, trait, module)
+    impl = impl_declaration(node, trait, module)
+    require_impl_at_home(impl)
+    return impl
 
 
 def impl_declaration(
@@ -956,20 +958,41 @@ def require_parameters_in_type(node: ast.Impl) -> None:
             raise TypeCheckError(formal.loc, "unconstrained-type-parameter", message)
 
 
-def require_impl_at_home(
-    node: ast.Impl, trait: types.TraitDecl | None, module: types.Module
-) -> None:
-    """An impl lives in the module that declares its type or its trait."""
-    name = head_name(node.type)
-    head = None if name is None else module.visible.get(name)
-    of_type = (
-        isinstance(head, types.StructDecl | types.EnumDecl) and head.module is module
-    )
-    of_trait = trait is not None and trait.module is module
-    of_builtin = is_builtin_impl(node) and module.name == modules.PRELUDE
-    if not (of_type or of_trait or of_builtin):
+def require_impl_at_home(impl: types.ImplDecl) -> None:
+    """An impl lives in the module that declares its type or its trait. No
+    module declares a builtin type, so only the prelude gives one methods of
+    its own."""
+    declared = (impl.trait, declared_by(impl.head))
+    homes = {d.module.name for d in declared if d is not None} or {modules.PRELUDE}
+    if impl.module.name not in homes:
         message = "an impl belongs in the module of its type or of its trait"
-        raise TypeCheckError(node.loc, "orphan-impl", message)
+        raise TypeCheckError(impl.node.loc, "orphan-impl", message)
+
+
+def in_scope(impl: types.ImplDecl, module: types.Module) -> bool:
+    """An impl is in scope where what it is under is visible; a builtin
+    type's own impl is under nothing, and in scope everywhere."""
+    owner = impl_owner(impl)
+    return owner is None or module.visible.get(owner.name) is owner
+
+
+def impl_owner(impl: types.ImplDecl) -> types.Declaration | None:
+    """What an impl is under, and exported with: its trait, wherever it is
+    written, or the struct or enum it gives methods of its own. A builtin
+    type's own impl is under nothing."""
+    return impl.trait or declared_by(impl.head)
+
+
+def declared_by(type_: types.Type) -> types.StructDecl | types.EnumDecl | None:
+    """The struct or enum a type is of; none for a builtin type."""
+    match type_:
+        case (
+            types.StructType(declaration=declaration)
+            | types.EnumType(declaration=declaration)
+        ):
+            return declaration
+        case _:
+            return None
 
 
 def require_exactly_abstract_methods(node: ast.Impl, trait: types.TraitDecl) -> None:
@@ -990,33 +1013,6 @@ def require_exactly_abstract_methods(node: ast.Impl, trait: types.TraitDecl) -> 
             raise TypeCheckError(
                 node.loc, "missing-implementation", f"this impl does not define {name}"
             )
-
-
-def bundle_impls(
-    impls: tuple[types.ImplDecl, ...],
-    own: Mapping[str, Mapping[str, types.Declaration]],
-) -> Mapping[types.Declaration, types.Bundle]:
-    """Group each impl under its trait, wherever it is written; a type's own
-    impl, the anonymous trait of the type, goes with the type."""
-    groups: dict[types.Declaration, list[types.ImplDecl]] = {
-        d: [] for declarations in own.values() for d in declarations.values()
-    }
-    for impl in impls:
-        name = head_name(impl.node.type)
-        if impl.trait is not None:
-            groups[impl.trait].append(impl)
-        elif not is_builtin_impl(impl.node) and name is not None:
-            groups[impl.module.visible[name]].append(impl)
-    return {d: types.Bundle(d.name, d, tuple(group)) for d, group in groups.items()}
-
-
-def is_builtin_impl(node: ast.Impl) -> bool:
-    """Whether an impl gives a builtin type methods of its own, as
-    `impl string { .. }` does. No module declares such a type, so only the
-    prelude may, and the methods are in scope wherever the type is:
-    everywhere."""
-    name = head_name(node.type)
-    return node.trait is None and (name is None or name in BUILTIN_TYPE_NAMES)
 
 
 def head_name(node: ast.Expr) -> str | None:

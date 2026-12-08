@@ -24,7 +24,6 @@ __all__ = [
     "USIZE",
     "ArrayType",
     "BoxType",
-    "Bundle",
     "ConstDecl",
     "Declaration",
     "EnumDecl",
@@ -168,10 +167,12 @@ type Type = (
 
 @dataclass(eq=False)
 class Module:
-    """A module: the names visible in it and the impls in scope there.
+    """A module: the names visible in it, and so the impls in scope there,
+    those under its visible traits, structs and enums.
 
-    Declaring fills both, after which they are only read. Each declaration
-    points to its module, so a body is resolved where it is written.
+    Declaring fills the names, after which they are only read. Each
+    declaration points to its module, so a body is resolved where it is
+    written.
     """
 
     name: str
@@ -179,7 +180,6 @@ class Module:
     visible: dict[str, Declaration] = field(
         default_factory=lambda: dict[str, Declaration]()
     )
-    impls: list[ImplDecl] = field(default_factory=lambda: list[ImplDecl]())
     # The consts and the functions visible here, by their names: no type has
     # one of them.
     constants: dict[str, ConstDecl] = field(
@@ -268,21 +268,6 @@ class ImplDecl:
     module: Module
     head: Type
     functions: bool = False
-
-
-@dataclass(frozen=True)
-class Bundle:
-    """What comes with a name: a declaration and the impls under it.
-
-    Every impl of a trait is under the trait, whichever module it is written
-    in, so a trait's methods are in scope wherever the trait is. A type's own
-    impl, the anonymous trait of the type, is under the type. A module sees
-    the impls under every name visible in it.
-    """
-
-    name: str
-    declaration: StructDecl | EnumDecl | TraitDecl
-    impls: tuple[ImplDecl, ...]
 
 
 #

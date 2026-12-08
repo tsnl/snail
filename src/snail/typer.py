@@ -25,6 +25,7 @@ from .scopes import (
     Scope,
     bind_type_parameters,
     head_name,
+    impl_owner,
     lookup_type,
     require_unique_names,
     resolve_result_type,
@@ -765,9 +766,9 @@ class Typer:
         """Two impls that give one type the same method are an error when
         every type of one is a type of the other. Impls that share only some
         of their types are found when a call sees both."""
-        impls = self.context.impls
+        impls, owner = self.context.impls, impl_owner(later)
         for earlier in impls[: impls.index(later)]:
-            if earlier.trait is later.trait and self.impls_overlap(earlier, later):
+            if impl_owner(earlier) is owner and self.impls_overlap(earlier, later):
                 self.report_overlap(earlier, later)
 
     def impls_overlap(self, earlier: types.ImplDecl, later: types.ImplDecl) -> bool:
