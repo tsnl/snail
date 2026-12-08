@@ -29,7 +29,7 @@ __all__ = ["lower"]
 def lower(context: Context, typed: hir.Program) -> mir.Program:
     main = entry_main(context)
     program = Program(context, typed)
-    program.pending.append((main.node, ()))
+    program.request(main, ())
     program.lower_requested()
     constants = {
         declared: program.lower_constant(value)
