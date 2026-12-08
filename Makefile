@@ -36,5 +36,7 @@ format:
 # Zed
 #
 
+# On a failed git, stop before sponge writes toml's empty output over the file.
 zed-grammar-rev:
-	sed -i 's/^rev = .*/rev = "$(shell git log -1 --format=%H origin/main -- tree-sitter-snail/src)"/' editors/zed/extension.toml
+	rev=$$(git log -1 --format=%H origin/main -- tree-sitter-snail/src) && \
+		toml set editors/zed/extension.toml grammars.snail.rev "$$rev" | sponge editors/zed/extension.toml
