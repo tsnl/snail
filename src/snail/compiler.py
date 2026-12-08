@@ -19,7 +19,6 @@ from . import (
     vocab,
     wasm,
 )
-from .feedback import Loc
 from .parser import Parser
 from .scopes import Context, declare
 
@@ -55,7 +54,7 @@ class Session:
 
     def run(self) -> int:
         """Run the bundle, and answer the status it exits with."""
-        return dist.execute(self.bundle, self.loc)
+        return dist.execute(self.bundle)
 
     #
     # Stages
@@ -63,7 +62,7 @@ class Session:
 
     @cached_property
     def bundle(self) -> dist.Bundle:
-        return dist.build(self.wat, self.output, self.config.target, self.loc)
+        return dist.build(self.wat, self.output, self.config.target)
 
     @cached_property
     def wat(self) -> str:
@@ -114,11 +113,6 @@ class Session:
         """The path of the program's files, less the suffix each adds. Each
         stage is written as it is made, so a failure leaves those before it."""
         return self.config.output_directory / self.config.path.stem
-
-    @property
-    def loc(self) -> Loc:
-        """Where a failure to build or to run is reported: the entry's module."""
-        return self.parsed[0].loc
 
     def _write(self, suffix: str, text: str) -> None:
         path = dist.output_file(self.output, suffix)

@@ -15,10 +15,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import feedback, vocab
-from .excepts import UserError
-from .feedback import Loc
 
-__all__ = ["FEATURES", "Bundle", "build", "execute", "output_file"]
+__all__ = ["FEATURES", "Bundle", "ToolFailed", "build", "execute", "output_file"]
 
 
 #
@@ -30,7 +28,6 @@ def build(
     wat: str,
     output: Path,
     target: vocab.Target,
-    loc: Loc,
 ) -> Bundle:
     """Write <output>.wasm, the target's runtime modules, and an entry beside them.
 
@@ -38,7 +35,7 @@ def build(
     """
     output.parent.mkdir(parents=True, exist_ok=True)
     wasm_path = output_file(output, ".wasm")
-    assemble(wat, wasm_path, loc)
+    assemble(wat, wasm_path)
     copy_runtime(output, target)
     start = START.format(target=target, wasm=json.dumps("./" + wasm_path.name))
     return Bundle(wasm_path, write_entry(output, target, start))
@@ -50,9 +47,9 @@ def output_file(output: Path, suffix: str) -> Path:
     return output.with_name(output.name + suffix)
 
 
-def execute(bundle: Bundle, loc: Loc) -> int:
+def execute(bundle: Bundle) -> int:
     if bundle.entry.suffix == ".mjs":
-        return run_with_node(bundle, loc)
+        return run_with_node(bundle)
     serve_page(bundle)
     return 0
 
@@ -61,6 +58,10 @@ def execute(bundle: Bundle, loc: Loc) -> int:
 class Bundle:
     wasm: Path
     entry: Path
+
+
+class ToolFailed(Exception):
+    """A tool that a build or a run needs failed, or could not start."""
 
 
 #
@@ -77,13 +78,13 @@ FEATURES = (
 )
 
 
-def assemble(wat: str, wasm_path: Path, loc: Loc) -> None:
+def assemble(wat: str, wasm_path: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="snail-") as directory:
         source = Path(directory) / "input.wat"
         binary = Path(directory) / "input.wasm"
         source.write_text(wat)
-        run(("wasm-as", str(source), "-o", str(binary), *FEATURES), loc)
-        run(("wasm-opt", str(binary), "-o", str(wasm_path), "-O1", *FEATURES), loc)
+        run(("wasm-as", str(source), "-o", str(binary), *FEATURES))
+        run(("wasm-opt", str(binary), "-o", str(wasm_path), "-O1", *FEATURES))
 
 
 def copy_runtime(output: Path, target: vocab.Target) -> None:
@@ -103,12 +104,12 @@ def write_entry(output: Path, target: vocab.Target, start: str) -> Path:
     return entry
 
 
-def run_with_node(bundle: Bundle, loc: Loc) -> int:
+def run_with_node(bundle: Bundle) -> int:
     command = ("node", str(bundle.entry.resolve()))
     try:
         return subprocess.run(command, check=False).returncode
     except OSError as error:
-        raise UserError(loc, "tool-failed", f"cannot run node: {error}") from error
+        raise ToolFailed(f"cannot run node: {error}") from error
     except KeyboardInterrupt:
         return 130
 
@@ -124,19 +125,14 @@ def serve_page(bundle: Bundle) -> None:
             server.serve_forever()
 
 
-def run(command: tuple[str, ...], loc: Loc) -> None:
+def run(command: tuple[str, ...]) -> None:
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as error:
-        raise UserError(
-            loc, "tool-failed", f"cannot run {command[0]}: {error}"
-        ) from error
+        raise ToolFailed(f"cannot run {command[0]}: {error}") from error
     if result.returncode:
-        raise UserError(
-            loc,
-            "tool-failed",
-            f"{command[0]} failed:\n{result.stderr.strip() or result.stdout.strip()}",
-        )
+        output = result.stderr.strip() or result.stdout.strip()
+        raise ToolFailed(f"{command[0]} failed:\n{output}")
 
 
 #

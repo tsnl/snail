@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from . import feedback, vocab
+from . import dist, feedback, vocab
 from .compiler import Compiler, Session, SessionConfig, default_output_directory
 from .excepts import UserError
 from .formatter import format_module
@@ -35,6 +35,9 @@ def main() -> None:
                 raise NotImplementedError(command)
     except UserError as error:
         feedback.print(error.message, id=error.id, loc=error.loc)
+        raise SystemExit(1) from None
+    except dist.ToolFailed as error:
+        feedback.print(str(error), id="tool-failed")
         raise SystemExit(1) from None
     except (OSError, UnicodeError) as error:
         feedback.print(str(error), id="io-failed")

@@ -1,4 +1,8 @@
 import io
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -50,6 +54,23 @@ class DiagnosticTests(unittest.TestCase):
                 stderr.getvalue(),
                 "input.snail:1:1: error[type-mismatch]: example diagnostic\n",
             )
+
+    def test_cli_reports_a_tool_failure_at_no_location(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.snail"
+            path.write_text("def main(): unit = ();")
+            result = subprocess.run(
+                (sys.executable, "-m", "snail", "build", str(path)),
+                cwd=directory,
+                env={**os.environ, "PATH": ""},
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(
+            result.stderr.startswith("error[tool-failed]: cannot run wasm-"),
+            result.stderr,
+        )
 
 
 class FeedbackTests(unittest.TestCase):

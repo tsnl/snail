@@ -45,7 +45,6 @@ ARCHES: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
 
 class BackendTests(unittest.TestCase):
     def test_browser_runner(self) -> None:
-        loc = compile_text("def main(): unit = ();").loc
         bundle = dist.Bundle(Path("build/main.wasm"), Path("build/main.html"))
         serve = Mock(side_effect=KeyboardInterrupt)
         instance = SimpleNamespace(server_port=12345, serve_forever=serve)
@@ -56,7 +55,7 @@ class BackendTests(unittest.TestCase):
             patch.object(dist.webbrowser, "open") as open_browser,
             patch("builtins.print"),
         ):
-            self.assertEqual(dist.execute(bundle, loc), 0)
+            self.assertEqual(dist.execute(bundle), 0)
             server.assert_called_once()
             open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
             serve.assert_called_once()
