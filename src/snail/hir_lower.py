@@ -284,7 +284,8 @@ class Body:
             message = f"{name} is a function: call it, as in {name}(..)"
             raise UserError(loc, "not-a-value", message)
         if found is not None or name in BUILTIN_TYPE_NAMES:
-            raise UserError(loc, "not-a-value", f"{name} is a type, not a value")
+            what = "a trait" if isinstance(found, types.TraitDecl) else "a type"
+            raise UserError(loc, "not-a-value", f"{name} is {what}, not a value")
         raise UserError(loc, "missing-symbol", f"unknown name {name!r}")
 
     def head(self, node: ast.Expr) -> Head:
