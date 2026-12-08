@@ -1,5 +1,5 @@
 """Lower each method `main` reaches, once for each set of type arguments it
-is called at.
+is called at and each way it is called.
 
 One walk of an elaborated body (mir.py), `Body`, visits each expression's
 parts and hands what they came to to the `Lowerer`, which answers the
@@ -46,8 +46,7 @@ def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
 class Program:
     """Everything lowered so far, and the specializations still to lower.
 
-    This is the pass's one mutable object. Its caches are keyed by name. A
-    call requests a specialization that `lower_requested` lowers later, and
+    A call requests a specialization that `lower_requested` lowers later, and
     a function the compiler writes is named at once and its body made there.
     """
 
@@ -62,7 +61,8 @@ class Program:
     generating: list[tuple[str, Callable[[], lir.Expr]]] = field(
         default_factory=lambda: list[tuple[str, Callable[[], lir.Expr]]]()
     )
-    # The module's data: each text literal's address, and the bytes so far.
+    # The module's data: each text literal's address, each static block's
+    # address, and the bytes so far.
     texts: dict[bytes, int] = field(default_factory=dict)
     blocks: dict[bytes, int] = field(default_factory=dict)
     statics: list[lir.Data] = field(default_factory=list)
@@ -2298,7 +2298,7 @@ def tag_equals(enum: lir.Expr, tag: int) -> lir.Expr:
 
 
 #
-# Pieces of lowered code, and literals
+# Pieces of lowered code, and names
 #
 
 
@@ -2325,14 +2325,15 @@ SPECIALIZATION_LIMIT = 512
 
 # A frame starts at a multiple of this, which every alignment divides.
 FRAME_ALIGN = 16
-# The parameter through which a function writes a memory result, and the one
-# through which a closure's code reads what it captured. No source name has `@`.
+# The parameter through which a function writes a memory result. No source
+# name has `@`.
 OUT = "@out"
 # Where a function that writes its answer writes it.
 INTO = "@into"
 # What begins the name of a local that is the lowering's own. No name of an
 # elaborated body has `@`.
 OWN = "@own."
+# The parameter through which a closure's code reads what it captured.
 ENV = "@env"
 # The emitter's function that gives up one owner of a closure's environment.
 RELEASE_ENV = "@release.env"

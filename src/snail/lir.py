@@ -327,7 +327,8 @@ class Frame:
 
 @dataclass(frozen=True)
 class Unreachable:
-    """A trap, where checking proved control cannot arrive."""
+    """A trap: where checking proved control cannot arrive, or where a check
+    the program makes as it runs fails."""
 
     type: Type
 
