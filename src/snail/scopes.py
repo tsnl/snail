@@ -33,10 +33,7 @@ __all__ = [
     "resolve_type",
     "rigid_declared_type",
     "signature_scope",
-    "trait_named",
     "type_parameter",
-    "with_rigid_parameters",
-    "with_supertraits",
 ]
 
 
