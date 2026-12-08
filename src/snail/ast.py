@@ -38,7 +38,6 @@ __all__ = [
     "Export",
     "Expr",
     "ExprStatement",
-    "Field",
     "FieldPattern",
     "FloatExpr",
     "FmtExpr",
@@ -163,7 +162,7 @@ class Struct(Node):
     name: str
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    fields: tuple[Field, ...] = ()
+    fields: tuple[Param, ...] = ()
     fields_trailing_comma: bool = False
 
 
@@ -186,7 +185,7 @@ class EnumCase(Node):
 
     comments: tuple[str, ...] = ()
     name: str
-    fields: tuple[Field, ...] = ()
+    fields: tuple[Param, ...] = ()
     trailing_comma: bool = False
 
 
@@ -224,12 +223,6 @@ class Formal(Node):
     name: str
     bounds: tuple[Expr, ...] = ()
     type: Expr | None = None
-
-
-@dataclass(frozen=True, kw_only=True, eq=False)
-class Field(Node):
-    comments: tuple[str, ...] = ()
-    declaration: Param
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -484,6 +477,7 @@ class FnType(Expr):
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Param(Node):
+    comments: tuple[str, ...] = ()
     name: str
     type: Expr
 

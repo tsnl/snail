@@ -932,14 +932,11 @@ def rigid_scope(declaration: types.StructDecl | types.EnumDecl) -> Scope:
 
 
 def resolve_fields(
-    fields: tuple[ast.Field, ...],
+    fields: tuple[ast.Param, ...],
     scope: Scope,
 ) -> tuple[types.Field, ...]:
-    require_unique_names(tuple((f.declaration.name, f.loc) for f in fields), "field")
-    return tuple(
-        types.Field(f.declaration.name, resolve_type(f.declaration.type, scope))
-        for f in fields
-    )
+    require_unique_names(tuple((f.name, f.loc) for f in fields), "field")
+    return tuple(types.Field(f.name, resolve_type(f.type, scope)) for f in fields)
 
 
 def substituted(
@@ -1105,7 +1102,7 @@ def equality_method(node: ast.Struct | ast.Enum, loc: Loc) -> ast.Def:
 
 
 def struct_equality(node: ast.Struct, loc: Loc) -> ast.Expr:
-    names = tuple(f.declaration.name for f in node.fields)
+    names = tuple(f.name for f in node.fields)
     pairs = tuple(
         (field_read("self", name, loc), field_read("other", name, loc))
         for name in names
@@ -1150,7 +1147,7 @@ def case_pattern(enum: str, case: ast.EnumCase, side: str, loc: Loc) -> ast.Case
     fields = tuple(
         ast.FieldPattern(
             loc=loc,
-            name=f.declaration.name,
+            name=f.name,
             pattern=ast.BindPattern(loc=loc, name=side_name(side, case, f)),
         )
         for f in case.fields
@@ -1158,10 +1155,10 @@ def case_pattern(enum: str, case: ast.EnumCase, side: str, loc: Loc) -> ast.Case
     return ast.CasePattern(loc=loc, type=enum, case=case.name, fields=fields)
 
 
-def side_name(side: str, case: ast.EnumCase, f: ast.Field) -> str:
+def side_name(side: str, case: ast.EnumCase, f: ast.Param) -> str:
     """Automatic code all stands at its type, and a local is named where it
     is bound, so each case's bindings carry the case's name to stay apart."""
-    return f"{side}_{case.name}_{f.declaration.name}"
+    return f"{side}_{case.name}_{f.name}"
 
 
 def field_read(name: str, field_name: str, loc: Loc) -> ast.Expr:
@@ -1340,9 +1337,7 @@ def resolve_result_type(
 
 
 def resolve_record_type(node: ast.RecordType, scope: Scope) -> types.RecordType:
-    require_unique_names(tuple((p.name, p.loc) for p in node.fields), "field")
-    fields = (types.Field(p.name, resolve_type(p.type, scope)) for p in node.fields)
-    return types.record_type(fields)
+    return types.record_type(resolve_fields(node.fields, scope))
 
 
 def resolve_named_type(

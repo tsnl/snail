@@ -91,8 +91,8 @@ def enum_case(node: ast.EnumCase) -> str:
     return commented(node.comments, node.name + fields)
 
 
-def field(node: ast.Field) -> str:
-    return commented(node.comments, param(node.declaration))
+def field(node: ast.Param) -> str:
+    return commented(node.comments, param(node))
 
 
 def trait(node: ast.Trait) -> str:

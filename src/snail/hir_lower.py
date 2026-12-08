@@ -128,7 +128,7 @@ class Program:
             else tuple(f for c in node.cases for f in c.fields)
         )
         for f, held in zip(written, context.held_fields(type_), strict=True):
-            context.require_type_bounds(held.type, f.declaration.type.loc)
+            context.require_type_bounds(held.type, f.type.loc)
         context.layout(type_)
 
     def lower_trait(self, trait: types.TraitDecl) -> None:

@@ -237,9 +237,8 @@ class Builder:
             case _:
                 return ast.Formal(loc=loc, name=name, bounds=built)
 
-    def struct_field(self, node: tree_sitter.Node) -> ast.Field:
-        field = ast.Field(loc=self.loc(node), declaration=self.param(node))
-        return self.commented(node, field)
+    def struct_field(self, node: tree_sitter.Node) -> ast.Param:
+        return self.commented(node, self.param(node))
 
     def enum_case(self, node: tree_sitter.Node) -> ast.EnumCase:
         fields = tuple(map(self.struct_field, node.children_by_field_name("field")))

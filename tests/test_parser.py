@@ -118,7 +118,7 @@ class ParserTests(unittest.TestCase):
         trait = expect(module.definitions[2], ast.Trait)
         self.assertTrue(struct.fields_trailing_comma)
         # A type is an expression: a name, or a call of one with its arguments.
-        array = expect(struct.fields[0].declaration.type, ast.CallExpr)
+        array = expect(struct.fields[0].type, ast.CallExpr)
         self.assertEqual(name_of(array.callee), "Arr")
         self.assertFalse(array.arguments_trailing_comma)
         record, length = array.arguments
@@ -780,7 +780,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([c.name for c in list_.cases], ["Empty", "Cons"])
         self.assertTrue(list_.cases_trailing_comma)
         self.assertEqual(list_.cases[0].fields, ())
-        head_field, tail_field = (f.declaration for f in list_.cases[1].fields)
+        head_field, tail_field = list_.cases[1].fields
         self.assertEqual((head_field.name, tail_field.name), ("head", "tail"))
         self.assertEqual(expect(tail_field.type, ast.UnaryExpr).operator, "&")
         body = expect(module.functions[0].body, ast.MatchExpr)
@@ -1043,7 +1043,7 @@ class ParserTests(unittest.TestCase):
             "def S := struct { a: Arr(i32, 3), s: Span(Arr(&T, 2)), p: Pair(Span(T)) };"
         )
         a, s, p = (
-            expect(f.declaration.type, ast.CallExpr)
+            expect(f.type, ast.CallExpr)
             for f in expect(module.definitions[0], ast.Struct).fields
         )
         self.assertEqual(name_of(a.callee), "Arr")
@@ -1073,7 +1073,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((element.name, element.type), ("T", None))
         self.assertEqual((rows.name, rows.bounds), ("rows", ()))
         self.assertEqual(name_of(rows.type), "usize")
-        cells = expect(matrix, ast.Struct).fields[0].declaration.type
+        cells = expect(matrix, ast.Struct).fields[0].type
         self.assertEqual(names(expect(cells, ast.CallExpr).arguments), ["T", "rows"])
         impl = expect(impl, ast.Impl)
         self.assertEqual(
