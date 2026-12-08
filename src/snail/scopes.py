@@ -5,6 +5,7 @@ and what is known of each type.
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import reduce
+from typing import Literal
 
 from . import ast, builtins, lir, modules, types, vocab
 from .excepts import TypeCheckError
@@ -49,6 +50,8 @@ type Scope = Mapping[str, types.Type | types.Declaration]
 type Named = types.Declaration | types.ConstDecl | types.FunctionDecl
 
 type Cases = tuple[tuple[str, tuple[types.Field, ...]], ...]
+
+type Owner = types.Declaration | Literal["builtin types"]
 
 
 def declare(parsed: tuple[ast.Module, ...], pointer: lir.Scalar) -> Context:
@@ -949,28 +952,32 @@ def require_parameters_in_type(node: ast.Impl) -> None:
 
 
 def require_impl_at_home(impl: types.ImplDecl) -> None:
-    """An impl lives in the module that declares its type or its trait. No
-    module declares a builtin type, so only the prelude gives one methods of
-    its own."""
-    declared = (impl.trait, declared_by(impl.head))
-    homes = {d.module.name for d in declared if d is not None} or {modules.PRELUDE}
-    if impl.module.name not in homes:
+    """An impl lives in the module of what it is under, or an impl of a
+    trait in the module of its type."""
+    homes = (impl_owner(impl), declared_by(impl.head))
+    if impl.module.name not in {home_module(h) for h in homes if h is not None}:
         message = "an impl belongs in the module of its type or of its trait"
         raise TypeCheckError(impl.node.loc, "orphan-impl", message)
 
 
+def home_module(owner: Owner) -> str:
+    """No module declares a builtin type, so only the prelude gives one
+    methods of its own."""
+    return modules.PRELUDE if owner == "builtin types" else owner.module.name
+
+
 def in_scope(impl: types.ImplDecl, module: types.Module) -> bool:
-    """An impl is in scope where what it is under is visible; a builtin
-    type's own impl is under nothing, and in scope everywhere."""
+    """An impl is in scope where what it is under is visible, and the
+    builtin types are visible everywhere."""
     owner = impl_owner(impl)
-    return owner is None or module.visible.get(owner.name) is owner
+    return owner == "builtin types" or module.visible.get(owner.name) is owner
 
 
-def impl_owner(impl: types.ImplDecl) -> types.Declaration | None:
+def impl_owner(impl: types.ImplDecl) -> Owner:
     """What an impl is under, and exported with: its trait, wherever it is
-    written, or the struct or enum it gives methods of its own. A builtin
-    type's own impl is under nothing."""
-    return impl.trait or declared_by(impl.head)
+    written, or the struct or enum it gives methods of its own, or the
+    builtin types for one of theirs."""
+    return impl.trait or declared_by(impl.head) or "builtin types"
 
 
 def declared_by(type_: types.Type) -> types.StructDecl | types.EnumDecl | None:

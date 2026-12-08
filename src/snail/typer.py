@@ -767,7 +767,7 @@ class Typer:
         of their types are found when a call sees both."""
         impls, owner = self.context.impls, impl_owner(later)
         for earlier in impls[: impls.index(later)]:
-            if impl_owner(earlier) is owner and self.impls_overlap(earlier, later):
+            if impl_owner(earlier) == owner and self.impls_overlap(earlier, later):
                 self.report_overlap(earlier, later)
 
     def impls_overlap(self, earlier: types.ImplDecl, later: types.ImplDecl) -> bool:
