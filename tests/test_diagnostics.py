@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import chdir, redirect_stderr
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -37,14 +37,15 @@ class DiagnosticTests(unittest.TestCase):
         )
         error = UserError(loc, "type-mismatch", "example diagnostic")
         stderr = io.StringIO()
-        with (
-            patch("sys.argv", ["snail", "build", "input.snail"]),
-            patch.object(Path, "read_bytes", return_value=b""),
-            patch.object(Parser, "parse", side_effect=error),
-            redirect_stderr(stderr),
-            self.assertRaises(SystemExit) as raised,
-        ):
-            __main__.main()
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            Path("input.snail").write_bytes(b"")
+            with (
+                patch("sys.argv", ["snail", "build", "input.snail"]),
+                patch.object(Parser, "parse", side_effect=error),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                __main__.main()
         self.assertEqual(raised.exception.code, 1)
         self.assertEqual(
             stderr.getvalue(),
