@@ -35,7 +35,6 @@ def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
         tuple(program.statics),
         tuple(program.table),
         program.pointer.valtype,
-        program.data_end,
     )
 
 
@@ -68,7 +67,7 @@ class Program:
     texts: dict[bytes, int] = field(default_factory=dict)
     blocks: dict[bytes, int] = field(default_factory=dict)
     statics: list[lir.Data] = field(default_factory=list)
-    data_end: int = field(default_factory=lambda: NULL_BYTES)
+    data_end: int = lir.NULL_BYTES
     # The functions closures name by index, in index order.
     table: dict[str, int] = field(default_factory=dict)
     pending: list[Specialization] = field(default_factory=list)
@@ -2325,8 +2324,6 @@ type Parts = tuple[tuple[types.Type, int], ...]
 
 SPECIALIZATION_LIMIT = 512
 
-# Nothing is stored in the first bytes of memory, so no address is 0.
-NULL_BYTES = 16
 # A frame starts at a multiple of this, which every alignment divides.
 FRAME_ALIGN = 16
 # The parameter through which a function writes a memory result, and the one

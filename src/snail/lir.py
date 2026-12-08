@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Literal, cast
 
 __all__ = [
+    "NULL_BYTES",
     "Builtin",
     "Call",
     "CallIndirect",
@@ -87,7 +88,14 @@ class Executable:
     data: tuple[Data, ...]
     table: tuple[str, ...]
     pointer: ValType
-    data_end: int
+
+    @property
+    def data_end(self) -> int:
+        return max((d.address + len(d.content) for d in self.data), default=NULL_BYTES)
+
+
+# Nothing is stored in the first bytes of memory, so no address is 0.
+NULL_BYTES = 16
 
 
 @dataclass(frozen=True)
