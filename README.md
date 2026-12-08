@@ -133,7 +133,8 @@ in place of its `{}`; `{{` and `}}` are braces. The format is a literal, so its
 values are counted when the program is compiled, and the text is built in one
 new array however many values there are. A value needs `Display`, whose one
 method `display(self) -> Text` numbers, `Bool` and `Text` have; a type implements
-it through its parts: `def display(self) -> Text = fmt("({}, {})", x, y)`.
+it through its parts:
+`def display(self) -> Text = fmt("({}, {})", self.x, self.y)`.
 Building text is pure; writing it out is an effect, and goes through an extern.
 `a.concat(b)` joins two texts. `<<` and `>>` shift integers.
 

@@ -96,49 +96,22 @@ class Program:
             )
             for p in typed.parameters
         }
-        fields = self_fields(typed, variables)
-        self.trace_body(body, tuple(variables), frozenset(fields))
+        self.trace_body(body, tuple(variables))
         names = Names(dict.fromkeys(variables, 1))
-        walk = Body(Owner(self, names), {**fields, **variables})
+        walk = Body(Owner(self, names), variables)
         return walk.branch(body, walk.dead(body))
 
     def lower_constant(self, value: hir.Expr) -> mir.Expr:
         return Body(Owner(self, Names()), {}).expr(value).expr
 
-    def trace_body(
-        self,
-        body: hir.Expr,
-        parameters: tuple[str, ...],
-        aliases: frozenset[str],
-    ) -> None:
-        """Find where each variable of a body is used last, once for the body.
-        `aliases` are the fields of `self` that a method reads by their names:
-        a mention of one is a use of `self`."""
+    def trace_body(self, body: hir.Expr, parameters: tuple[str, ...]) -> None:
+        """Find where each variable of a body is used last, once for the body."""
         if id(body) in self.uses.dead:
             return
-        variables = {n: Var(n) for n in parameters}
-        fields = dict.fromkeys(aliases, variables["self"]) if aliases else {}
-        scope = {**fields, **variables}
+        scope = {n: Var(n) for n in parameters}
         before = LastUses(self.uses, scope).before(body, frozenset())
-        unused = frozenset(variables.values()) - before
+        unused = frozenset(scope.values()) - before
         self.uses.dead[id(body)] = names_of(unused)
-
-
-def self_fields(
-    typed: hir.Function, variables: Mapping[str, Value]
-) -> dict[str, Value]:
-    """What a struct's own method reads by a field's name: the field of
-    `self`."""
-    if not typed.fields:
-        return {}
-    receiver = variables["self"]
-    return {
-        f.name: Value(
-            mir.Field(loc=typed.loc, type=f.type, receiver=receiver.expr, index=index),
-            lent=receiver.lent,
-        )
-        for index, f in enumerate(typed.fields)
-    }
 
 
 #
@@ -178,8 +151,8 @@ class Body:
         match node:
             case hir.Literal(value=value):
                 return Value(mir.Literal(loc=loc, type=type_, value=value))
-            case hir.Local():
-                return self.local(node)
+            case hir.Local(name=name):
+                return owner.visit_local(node, self.values[name])
             case hir.ConstParameter(name=name):
                 return Value(mir.ConstParameter(loc=loc, type=type_, name=name))
             case hir.Constant(declaration=declared):
@@ -224,13 +197,8 @@ class Body:
                 raise NotImplementedError()
 
     #
-    # Names and boxes
+    # Boxes
     #
-
-    def local(self, node: hir.Local) -> Value:
-        last = self.uses.last.get(id(node))
-        dying = None if last is None else self.values[last]
-        return self.owner.visit_local(node, self.values[node.name], dying)
 
     def box_expr(self, node: hir.Box) -> Value:
         """`&E.C { .. }` and `&S { .. }` are built where their box keeps
@@ -490,11 +458,10 @@ class Owner:
     # Names and operators
     #
 
-    def visit_local(self, node: hir.Local, value: Value, dying: Value | None) -> Value:
-        """A variable's value where it is mentioned. `dying` is the variable
-        used last there: this one, or `self` when a field of it is read by
-        its name. The call then owns it as it owns a value it just made. A
-        lent variable is nobody's here to own."""
+    def visit_local(self, node: hir.Local, value: Value) -> Value:
+        """A variable's value where it is mentioned. At its last use the call
+        owns it as it owns a value it just made. A lent variable is nobody's
+        here to own."""
         uses = self.program.uses
         copied = id(node) in uses.copied and not value.lent
         if copied and self.context.holds_block(value.type):
@@ -506,10 +473,10 @@ class Owner:
             return self.counted_copy(value)
         if id(node) in uses.also_handed and not value.lent:
             return replace(value, stays=False)
-        if dying is None or dying.lent:
-            return replace(value, stays=dying is None)
-        owned = self.own(dying)
-        return replace(value, owned=owned if dying is value else None, stays=False)
+        last = id(node) in uses.last
+        if value.lent or not last:
+            return replace(value, stays=not last)
+        return replace(value, owned=self.own(value), stays=False)
 
     def counted_copy(self, value: Value) -> Value:
         """A value with one more owner, which the call owns."""
@@ -720,18 +687,13 @@ class Owner:
         self, node: hir.Lambda, names: tuple[str, ...], values: Mapping[str, Value]
     ) -> tuple[Value, ...]:
         """What a closure captures. A variable used last there is the
-        closure's to own from then on, unless it is lent. A field of `self`
-        read by its name is read out of `self`, which then is used last
-        there, and is dropped once its field is captured."""
+        closure's to own from then on, unless it is lent."""
         moved = self.program.uses.moved.get(id(node), frozenset())
         mine = {n for n in moved if not values[n].lent}
-        captures = tuple(
+        return tuple(
             replace(values[n], owned=self.own(values[n])) if n in mine else values[n]
             for n in names
         )
-        for other in sorted(mine - frozenset(names)):
-            self.own(values[other])
-        return captures
 
     def lambda_parameters(self, node: hir.Lambda) -> tuple[mir.Parameter, ...]:
         assert isinstance(node.type, types.FnType)
@@ -1055,9 +1017,8 @@ class Uses:
     identity of the syntax: what elaborating asks so that a value is handed
     on at its last use and dropped where it is used no more."""
 
-    # A mention of a variable, to the variable that is used last there: the
-    # one named, or `self` when a field of it is.
-    last: dict[int, str] = field(default_factory=dict[int, str])
+    # The mentions of a variable that are its last use.
+    last: set[int] = field(default_factory=set[int])
     # An expression, to the variables dropped on entry to it, which neither
     # it nor what follows uses: a branch, or a body and its parameters.
     dead: dict[int, tuple[str, ...]] = field(default_factory=dict[int, tuple[str, ...]])
@@ -1123,7 +1084,7 @@ class LastUses:
     def before_mention(self, node: hir.Local, live: frozenset[Var]) -> frozenset[Var]:
         variable = self.scope[node.name]
         if variable not in live:
-            self.uses.last[id(node)] = variable.name
+            self.uses.last.add(id(node))
         elif variable in self.held:
             self.uses.copied.add(id(node))
         return live | {variable}
@@ -1180,7 +1141,7 @@ class LastUses:
             handed = frozenset(v for v, at in handed_on.items() if at < index)
             mine = next((v for v, at in handed_on.items() if at == index), None)
             if mine is not None and mine in live:
-                self.uses.last[id(operand)] = mine.name
+                self.uses.last.add(id(operand))
                 continue
             later = (live - after) - handed
             inner = replace(self, held=self.held | later)
@@ -1205,15 +1166,11 @@ class LastUses:
         self, operands: tuple[hir.Expr, ...], after: frozenset[Var]
     ) -> dict[Var, int]:
         """Each variable that is itself an operand and is not used after the
-        whole, to the first operand that is it. A field of `self` read by
-        its name is a part of `self`, not `self`: handing it on leaves the
-        rest for the operands after it to read."""
+        whole, to the first operand that is it."""
         first: dict[Var, int] = {}
         for index, operand in enumerate(operands):
             if self.is_variable(operand):
-                variable = self.scope[operand.name]
-                if variable.name == operand.name:
-                    first.setdefault(variable, index)
+                first.setdefault(self.scope[operand.name], index)
         return {v: at for v, at in first.items() if v not in after}
 
 

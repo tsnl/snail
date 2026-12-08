@@ -383,19 +383,24 @@ class BackendTests(unittest.TestCase):
                 "struct Main impl Main = def main() = let f: Fn(Int32) -> Bool = |x| x in ()",
                 "type-mismatch",
             ),
+            # A method reads a field through `self`: its name alone is unknown.
+            (
+                "struct S { x: Int32 } impl S = def f(self) -> Int32 = x",
+                "missing-symbol",
+            ),
             # A type parameter is opaque: it has its bounds' methods alone.
             (
-                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = x struct Main impl Main = "
+                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = self.x struct Main impl Main = "
                 "def g<T: I>(v: T) -> Int32 = v.x def main() = let y = Main.g(S { x = 1 }) in ()",
                 "missing-field",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = x struct Main impl Main = "
+                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = self.x struct Main impl Main = "
                 "def g<T: I>(v: T) -> Int32 = v def main() = let y = Main.g(S { x = 1 }) in ()",
                 "type-mismatch",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = x struct Main impl Main = "
+                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = self.x struct Main impl Main = "
                 "def g<T: Any>(v: T) -> Int32 = v.f() def main() = let y = Main.g(S { x = 1 }) in ()",
                 "missing-method",
             ),
@@ -502,7 +507,7 @@ class BackendTests(unittest.TestCase):
             struct Mixed { a: Unit, b: Int32, c: Marker, d: Int32 }
             enum Maybe<T: Any> = None | Some { value: T }
             impl Mixed =
-                def sum(self) -> Int32 = b + d
+                def sum(self) -> Int32 = self.b + self.d
             struct Main
             impl Main =
                 def id<T: Any>(x: T) -> T = x
@@ -535,7 +540,7 @@ class BackendTests(unittest.TestCase):
         program = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
             impl Point =
-                def scaler(self) -> Fn(Int32) -> Int32 = |k| k * x + y
+                def scaler(self) -> Fn(Int32) -> Int32 = |k| k * self.x + self.y
             struct Main
             impl Main =
                 def apply(f: Fn(Int32) -> Int32, x: Int32) -> Int32 = f(x)
@@ -720,12 +725,12 @@ class BackendTests(unittest.TestCase):
             derive(PartialEq)
 
             impl Pair: Display =
-                def display(self) -> Text = left.concat(right)
+                def display(self) -> Text = self.left.concat(self.right)
 
             impl Pair =
-                def first(self) -> Text = left
-                def later(self) -> Fn() -> Text = || left
-                def other(self) -> Fn() -> Text = || right.concat("!")
+                def first(self) -> Text = self.left
+                def later(self) -> Fn() -> Text = || self.left
+                def other(self) -> Fn() -> Text = || self.right.concat("!")
 
             enum Tree = Leaf | Node { left: &Tree, name: Text, right: &Tree }
 
@@ -777,7 +782,7 @@ class BackendTests(unittest.TestCase):
             f"let Pair {{ left, right }} = {pair} in K.both(right, left)": "text2+text1",
             f"let Pair {{ left, right = _ }} = {pair} in left": "text1",
             f"let _ = {pair} in 0": "0",
-            # A field of `self` read by its name is a use of `self`.
+            # A field of `self`, read by a method or by a closure it answers.
             f"{pair}.first()": "text1",
             f"let f = {pair}.later() in let g = {pair}.other() in K.both(f(), g())": "text1+text2!",
             # Each value of a format is worked out before any is spelled.
@@ -875,7 +880,7 @@ class BackendTests(unittest.TestCase):
                     def count(bytes: Span<UInt8>) -> Text = fmt("{}:{}", fmt("{}", 12345678), bytes[0])
 
                 impl Person =
-                    def describe(self) -> Text = M.two(name, title)
+                    def describe(self) -> Text = M.two(self.name, self.title)
                 """),
             textwrap.dedent("""\
                 show(M.last_arg(M.person(1)));
@@ -935,9 +940,9 @@ class BackendTests(unittest.TestCase):
                 """),
             "1000000\n1000000\n",
         )
-        field_by_name = (
-            # A field of `self` read by its name is a part of `self`: a
-            # number read first leaves the rest for the operands after it.
+        number_first = (
+            # A number read out of `self` first leaves the rest for the
+            # operands after it.
             textwrap.dedent("""\
                 struct Acct { id: Int32, name: Text }
 
@@ -948,7 +953,7 @@ class BackendTests(unittest.TestCase):
                     def numbered(n: Int32, t: Text) -> Text = fmt("{}:{}", n, t)
 
                 impl Acct =
-                    def shown(self) -> Text = M.numbered(id, name)
+                    def shown(self) -> Text = M.numbered(self.id, self.name)
                 """),
             "show(M.mk(2).shown())",
             "2:account-number-2\n",
@@ -957,7 +962,7 @@ class BackendTests(unittest.TestCase):
             "a part of a value at its last use, lent": lent_part,
             "a span copied where its variable stands": copied_span,
             "a kept block no box takes": untaken_block,
-            "a field read by its name": field_by_name,
+            "a number read before the rest": number_first,
         }
         for mode, (declarations, body, printed) in modes.items():
             for arch in ARCHES:
@@ -1300,7 +1305,7 @@ class BackendTests(unittest.TestCase):
             for<T: Any, rows: USize, cols: USize>
             impl Matrix<T, rows, cols> =
                 def size(self) -> USize = rows * cols
-                def row(self, at: USize) -> Arr<T, cols> = cells[at]
+                def row(self, at: USize) -> Arr<T, cols> = self.cells[at]
             """)
         setup = textwrap.dedent("""\
             let m = Matrix { cells = [[1, 2, 3], [4, 5, 6]] } in
@@ -1659,7 +1664,7 @@ class BackendTests(unittest.TestCase):
                 "4",
             ),
             (
-                "struct Pair { left: Int32, right: Int32 } impl Pair = def sum(self) -> Int32 = left + right struct Main impl Main = def main() -> Int32 = Pair {right=4, left=3}.sum()",
+                "struct Pair { left: Int32, right: Int32 } impl Pair = def sum(self) -> Int32 = self.left + self.right struct Main impl Main = def main() -> Int32 = Pair {right=4, left=3}.sum()",
                 "7",
             ),
         )
@@ -1679,9 +1684,9 @@ class BackendTests(unittest.TestCase):
             struct Rect { w: Int32, h: Int32 }
             struct Box<T: Shape> { value: T }
             impl Square: Shape =
-                def area(self) -> Int32 = side * side
+                def area(self) -> Int32 = self.side * self.side
             impl Rect: Shape =
-                def area(self) -> Int32 = w * h
+                def area(self) -> Int32 = self.w * self.h
             impl Rect =
                 def square(side: Int32) -> Rect = Rect { w = side, h = side }
                 ## The type's own method wins over the trait's.
@@ -1692,7 +1697,7 @@ class BackendTests(unittest.TestCase):
                 def size(self) -> Int32 = self.area() + 1
             for<T: Shape>
             impl Box<T> =
-                def area(self) -> Int32 = value.area()
+                def area(self) -> Int32 = self.value.area()
             trait Sized: Shape
             impl Square: Sized
             struct Main
@@ -1786,9 +1791,9 @@ class BackendTests(unittest.TestCase):
                 trait Area =
                     def area(self) -> Int32
                 impl Point =
-                    def sum(self) -> Int32 = x + y
+                    def sum(self) -> Int32 = self.x + self.y
                 impl Point: Area =
-                    def area(self) -> Int32 = x * y
+                    def area(self) -> Int32 = self.x * self.y
                 """,
             "other.snail": """\
                 export { Point, Maker }
@@ -1838,7 +1843,7 @@ class BackendTests(unittest.TestCase):
                 impl Lib =
                     def hidden() -> Hidden = Hidden { n = 4 }
                     def sum<U: Any>(self, h: Hidden, other: Self, keep: U) -> Int64 =
-                        n + h.n + other.n
+                        self.n + h.n + other.n
                 """,
             "main.snail": """\
                 import { lib { Lib } }
@@ -1901,7 +1906,7 @@ class BackendTests(unittest.TestCase):
         program = textwrap.dedent("""\
             struct P { x: Int32, y: Int32 }
             impl P: Display =
-                def display(self) -> Text = fmt("({}, {})", x, y)
+                def display(self) -> Text = fmt("({}, {})", self.x, self.y)
             struct Print impl Print = extern def print(text: Text) from "snail_runtime__print_utf8"
             struct Main
             impl Main =
@@ -2567,7 +2572,7 @@ class BackendTests(unittest.TestCase):
                 def name(self) -> Text = "s"
             impl S: Loud
             impl S: Map =
-                def map<V: Any>(self, f: Fn(Int32) -> V) -> V = f(n)
+                def map<V: Any>(self, f: Fn(Int32) -> V) -> V = f(self.n)
             struct G
             impl G =
                 def twice<T: Loud>(x: T) -> Text = fmt("{}{}", x.shout(), x.name())
@@ -2580,7 +2585,7 @@ class BackendTests(unittest.TestCase):
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
             impl Point =
-                def total(self) -> Int32 = x + y
+                def total(self) -> Int32 = self.x + self.y
             enum List = Nil | Cons { head: Int32, tail: &List }
             derive(PartialEq)
             impl List =

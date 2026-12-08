@@ -152,13 +152,9 @@ class Declarations:
         returned = node.return_type
         result = types.UNIT if returned is None else resolve(returned, scope)
         parameters = receiver + written
-        fields = self.context.fields(self_type) if receiver else ()
         body = None
         if node.body is not None:
-            values = {
-                **{f.name: f.type for f in fields},
-                **{p.name: p.type for p in parameters},
-            }
+            values = {p.name: p.type for p in parameters}
             typed = Body(Typer(self.context, module), scope, values)
             body = typed.expr_of_type(node.body, result)
         return hir.Function(
@@ -167,7 +163,6 @@ class Declarations:
             parameters=parameters,
             result=result,
             body=body,
-            fields=fields if isinstance(self_type, types.StructType) else (),
         )
 
 

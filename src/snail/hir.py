@@ -4,8 +4,7 @@ expression and pattern, and the method every call names.
 A type parameter stands for nothing here, so one tree serves every type a
 method is called at. What the source leaves to be read off the types stays
 unwritten: a box is read through where a field, an element or a method is
-asked of it, and in a struct's own method a field's name reads the field of
-`self`.
+asked of it.
 """
 
 from collections.abc import Iterable, Mapping
@@ -104,14 +103,12 @@ class Program:
 @dataclass(frozen=True, kw_only=True)
 class Function(Node):
     """A method where it is declared. An extern and an abstract method have
-    no body. `fields` are the fields of `self` that the body reads by their
-    names: those of a struct, in its own method."""
+    no body."""
 
     name: str
     parameters: tuple[Parameter, ...]
     result: types.Type
     body: Expr | None
-    fields: tuple[types.Field, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -139,7 +136,7 @@ class Literal(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class Local(Expr):
-    """A parameter, a name a pattern binds, or a field of `self` by its name."""
+    """A parameter, or a name a pattern binds."""
 
     name: str
 
