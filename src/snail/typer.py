@@ -10,7 +10,7 @@ operator takes two values of one type; the builtins table says whether that
 type has it.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from . import ast, builtins, hir, lir, modules, types, vocab
@@ -44,6 +44,7 @@ __all__ = [
     "boxed_hint",
     "element_hint",
     "expect_type",
+    "field_indices",
     "is_literal",
     "lambda_hint",
     "literal_value",
@@ -376,7 +377,8 @@ class Typer:
     def visit_case_expr(
         self, case: WrittenCase, callee: Callee, values: tuple[types.Type, ...]
     ) -> Parts:
-        """The enum built, and the fields of the case in the order written."""
+        """The enum built, its case's tag, and which declared field each
+        written one is."""
         type_ = callee.result_type(case.loc)
         assert isinstance(type_, types.EnumType)
         self.context.require_type_bounds(type_, case.loc)
@@ -384,8 +386,7 @@ class Typer:
         cases = self.context.cases(type_)
         tag = case_tag(cases, case.name, types.describe(type_), case.loc)
         fields = cases[tag][1]
-        names = [f.name for f in fields]
-        chosen = tuple(names.index(f.name) for f in case.fields)
+        chosen = field_indices(fields, (f.name for f in case.fields))
         return Parts(type_, fields, chosen, tag)
 
     def visit_dot_expr(
@@ -971,6 +972,14 @@ def lambda_hint(
     return None
 
 
+def field_indices(
+    fields: tuple[types.Field, ...], written: Iterable[str]
+) -> tuple[int, ...]:
+    """Which of the fields each name written is."""
+    names = [f.name for f in fields]
+    return tuple(names.index(name) for name in written)
+
+
 #
 # Operators and construction
 #
@@ -1044,11 +1053,11 @@ def chosen_fields(
     of: str,
 ) -> tuple[int, ...]:
     require_unique_names(tuple((f.name, f.loc) for f in pattern.fields), "field")
-    names = [f.name for f in fields]
+    names = {f.name for f in fields}
     for f in pattern.fields:
         if f.name not in names:
             raise UserError(f.loc, "missing-field", f"{of} has no field {f.name!r}")
-    return tuple(names.index(f.name) for f in pattern.fields)
+    return field_indices(fields, (f.name for f in pattern.fields))
 
 
 #

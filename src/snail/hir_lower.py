@@ -40,6 +40,7 @@ from .typer import (
     boxed_hint,
     element_hint,
     expect_type,
+    field_indices,
     is_literal,
     lambda_hint,
     literal_value,
@@ -612,8 +613,8 @@ class Body:
         type_: types.RecordType | types.StructType,
         values: tuple[hir.Expr, ...],
     ) -> hir.Expr:
-        names = [f.name for f in self.typer.context.fields(type_)]
-        chosen = tuple(names.index(f.name) for f in node.fields)
+        fields = self.typer.context.fields(type_)
+        chosen = field_indices(fields, (f.name for f in node.fields))
         return hir.Record(loc=node.loc, type=type_, chosen=chosen, values=values)
 
     def case_expr(
