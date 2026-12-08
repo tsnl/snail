@@ -10,7 +10,7 @@ nothing: an error is reported for every type the method could be called at.
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from . import ast, builtins, hir, types
+from . import ast, hir, types
 from .excepts import TypeCheckError
 from .scopes import (
     BUILTIN_TYPE_NAMES,
@@ -34,11 +34,9 @@ from .typer import (
     boxed_hint,
     element_hint,
     expect_type,
-    is_constant,
     is_irrefutable,
     is_literal,
     lambda_hint,
-    literal_first,
     literal_value,
     record_hints,
     written_pattern,
@@ -372,7 +370,8 @@ class Body:
         )
 
     def binary_expr(self, node: ast.BinaryExpr) -> hir.Expr:
-        if literal_first(node):
+        first = literal_first(node)
+        if first:
             right = self.expr(node.right)
             left = self.expr(node.left, right.type)
         else:
@@ -381,18 +380,17 @@ class Body:
             if call is not None:
                 return self.method_call(left.type, left, call, types.BOOL)
             right = self.expr(node.right, left.type)
-        operation = self.typer.visit_binary_expr(node, left.type, right.type)
-        assert isinstance(operation.type, types.PrimitiveType)
+        operation = self.typer.visit_binary_expr(node, left.type, right.type, first)
         return hir.Operation(
             loc=node.loc,
             type=operation.type,
             template=operation.template,
             operands=(left, right),
-            overflow=builtins.overflow(node.operator, operation.type.name),
+            overflow=operation.overflow,
         )
 
     def conversion(self, node: ast.CallExpr, target: types.PrimitiveType) -> hir.Expr:
-        value = self.expr(self.typer.converted(node, target))
+        value = self.expr(self.typer.conversion_operand(node, target))
         conversion = self.typer.visit_conversion(node, target, value.type)
         return hir.Operation(
             loc=node.loc,
@@ -571,7 +569,7 @@ class Body:
             elements.append(self.expr(element, hint))
             hint = hint or elements[0].type
         found = tuple(elements)
-        type_ = self.typer.visit_array_expr(node, types_of(found), expected)
+        type_ = self.typer.visit_array_expr(node, types_of(found), hint)
         return hir.Array(loc=node.loc, type=type_, elements=found)
 
     def record_expr(
@@ -579,7 +577,7 @@ class Body:
     ) -> hir.Expr:
         hints = record_hints(node, expected)
         values = tuple(self.expr(f.value, hints.get(f.name)) for f in node.fields)
-        type_ = self.typer.visit_record_expr(node, types_of(values), expected)
+        type_ = self.typer.visit_record_expr(node, types_of(values), hints)
         return self.record(node, type_, values)
 
     def construction_expr(
@@ -631,8 +629,7 @@ class Body:
             return self.case_expr(case, expected)
         receiver = self.expr(node.receiver)
         owner = unboxed(receiver.type)
-        index = self.typer.visit_dot_expr(node, owner)
-        type_ = self.typer.context.fields(owner)[index].type
+        index, type_ = self.typer.visit_dot_expr(node, owner)
         return hir.Dot(loc=node.loc, type=type_, receiver=receiver, index=index)
 
     def index_expr(self, node: ast.IndexExpr) -> hir.Expr:
@@ -771,6 +768,23 @@ class Body:
 
     def resolve_type(self, node: ast.Expr) -> types.Type:
         return self.typer.context.resolve_bounded_type(node, self.scope)
+
+
+def literal_first(node: ast.BinaryExpr) -> bool:
+    """`0 == n`: a literal has no effects, so its type can come second."""
+    return is_literal(node.left) and not is_literal(node.right)
+
+
+def is_constant(node: ast.Expr) -> bool:
+    """Whether an expression is a literal a const can have: a number, or an
+    array or a record of such literals."""
+    match node:
+        case ast.ArrayExpr(elements=elements):
+            return all(map(is_constant, elements))
+        case ast.RecordExpr(fields=fields):
+            return all(is_constant(f.value) for f in fields)
+        case _:
+            return is_literal(node)
 
 
 def bindings(pattern: hir.Pattern) -> tuple[hir.Bind, ...]:

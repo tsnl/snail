@@ -44,11 +44,9 @@ __all__ = [
     "boxed_hint",
     "element_hint",
     "expect_type",
-    "is_constant",
     "is_irrefutable",
     "is_literal",
     "lambda_hint",
-    "literal_first",
     "literal_value",
     "record_hints",
     "written_pattern",
@@ -130,16 +128,22 @@ class Typer:
         )
 
     def visit_binary_expr(
-        self, node: ast.BinaryExpr, left: types.Type, right: types.Type
+        self,
+        node: ast.BinaryExpr,
+        left: types.Type,
+        right: types.Type,
+        literal_first: bool,
     ) -> Operation:
-        if literal_first(node):
+        if literal_first:
             expect_type(right, left, node.left.loc)
         else:
             expect_type(left, right, node.right.loc)
         found = self.binary_instruction(node.operator, left)
         if found is None:
             raise undefined_operator_error(node.operator, left, node.loc)
-        return Operation(found[0], types.PrimitiveType(found[1]))
+        template, result = found
+        overflow = builtins.overflow(node.operator, result)
+        return Operation(template, types.PrimitiveType(result), overflow)
 
     def binary_instruction(
         self, operator: vocab.BinaryOperator, type_: types.Type
@@ -148,7 +152,9 @@ class Typer:
             return builtins.binary(operator, type_.name, self.valtype)
         return None
 
-    def converted(self, node: ast.CallExpr, target: types.PrimitiveType) -> ast.Expr:
+    def conversion_operand(
+        self, node: ast.CallExpr, target: types.PrimitiveType
+    ) -> ast.Expr:
         """`i64(x)`: a primitive type applied to one value converts it."""
         match node.arguments:
             case (value,):
@@ -277,14 +283,14 @@ class Typer:
         self,
         node: ast.ArrayExpr,
         elements: tuple[types.Type, ...],
-        expected: types.Type | None,
+        element: types.Type | None,
     ) -> types.ArrayType:
-        hint = element_hint(expected)
-        if hint is None and not elements:
+        """`element` is what the place expects, or else the first element's
+        type: none for an empty array nothing annotates."""
+        if element is None:
             raise TypeCheckError(
                 node.loc, "missing-annotation", "annotate the type of an empty array"
             )
-        element = elements[0] if hint is None else hint
         for written, found in zip(node.elements, elements, strict=True):
             expect_type(element, found, written.loc)
         return types.ArrayType(element, types.LengthType(len(elements)))
@@ -293,10 +299,9 @@ class Typer:
         self,
         node: ast.RecordExpr,
         values: tuple[types.Type, ...],
-        expected: types.Type | None,
+        hints: Mapping[str, types.Type],
     ) -> types.RecordType:
         require_unique_names(tuple((f.name, f.loc) for f in node.fields), "field")
-        hints = record_hints(node, expected)
         for f, found in zip(node.fields, values, strict=True):
             if f.name in hints:
                 expect_type(hints[f.name], found, f.value.loc)
@@ -400,13 +405,15 @@ class Typer:
         formals = (f.name for f in type_.declaration.node.formals)
         return type_.declaration, dict(zip(formals, type_.arguments, strict=True))
 
-    def visit_dot_expr(self, node: ast.DotExpr, receiver: types.Type) -> int:
-        fields = self.context.fields(receiver)
-        index = next((i for i, f in enumerate(fields) if f.name == node.member), None)
-        if index is None:
-            message = f"{types.describe(receiver)} has no field {node.member!r}"
-            raise TypeCheckError(node.loc, "missing-field", message)
-        return index
+    def visit_dot_expr(
+        self, node: ast.DotExpr, receiver: types.Type
+    ) -> tuple[int, types.Type]:
+        """Which field of the receiver is read, and its type."""
+        for index, f in enumerate(self.context.fields(receiver)):
+            if f.name == node.member:
+                return index, f.type
+        message = f"{types.describe(receiver)} has no field {node.member!r}"
+        raise TypeCheckError(node.loc, "missing-field", message)
 
     def visit_index_expr(
         self, node: ast.IndexExpr, receiver: types.Type, index: types.Type
@@ -870,10 +877,12 @@ class WrittenCase:
 @dataclass(frozen=True)
 class Operation:
     """An instruction and the type of its value; with no template, the
-    operand is the value as it is."""
+    operand is the value as it is. `overflow` tests the result for what the
+    instruction should have trapped on."""
 
     template: str | None
     type: types.Type
+    overflow: str | None = None
 
 
 @dataclass(frozen=True)
@@ -993,11 +1002,6 @@ def lambda_hint(
     if isinstance(expected, types.FnType) and len(expected.params) == len(node.params):
         return expected
     return None
-
-
-def literal_first(node: ast.BinaryExpr) -> bool:
-    """`0 == n`: a literal has no effects, so its type can come second."""
-    return is_literal(node.left) and not is_literal(node.right)
 
 
 #
@@ -1181,18 +1185,6 @@ FALSE = ast.LiteralPattern(loc=ANYWHERE, value=ast.BoolExpr(loc=ANYWHERE, value=
 
 def is_literal(node: ast.Expr) -> bool:
     return literal_value(node) is not None
-
-
-def is_constant(node: ast.Expr) -> bool:
-    """Whether an expression is a literal a const can have: a number, or an
-    array or a record of such literals."""
-    match node:
-        case ast.ArrayExpr(elements=elements):
-            return all(map(is_constant, elements))
-        case ast.RecordExpr(fields=fields):
-            return all(is_constant(f.value) for f in fields)
-        case _:
-            return is_literal(node)
 
 
 def literal_value(node: ast.Expr) -> int | float | None:
