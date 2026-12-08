@@ -157,7 +157,8 @@ class Body:
     def dead(self, node: hir.Expr) -> tuple[mir.Expr, ...]:
         """What drops, on entry to a branch, the variables that neither it
         nor what follows uses."""
-        return self.drops_named(self.uses.dead[id(node)])
+        names = self.uses.dead[id(node)]
+        return self.owner.drops_of_variables(self.values[name] for name in names)
 
     def expr(self, node: hir.Expr) -> Value:
         mark = self.owner.pending_mark()
@@ -399,9 +400,6 @@ class Body:
     def uses(self) -> Uses:
         return self.owner.program.uses
 
-    def with_value(self, name: str, value: Value) -> Body:
-        return replace(self, values={**self.values, name: value})
-
     def with_name(
         self, written: hir.Bind, type_: types.Type, lent: bool = False
     ) -> tuple[Body, str]:
@@ -409,10 +407,8 @@ class Body:
         and the variable's name."""
         name = self.owner.names.fresh(written.name)
         variable = mir.Local(loc=written.loc, type=type_, name=name)
-        return self.with_value(written.name, Value(variable, lent=lent)), name
-
-    def drops_named(self, names: tuple[str, ...]) -> tuple[mir.Expr, ...]:
-        return self.owner.drops_of_variables(self.values[name] for name in names)
+        values = {**self.values, written.name: Value(variable, lent=lent)}
+        return replace(self, values=values), name
 
 
 def values_in_code(
