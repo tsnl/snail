@@ -296,7 +296,7 @@ class ConstDecl:
 
 @dataclass(frozen=True, eq=False)
 class FunctionDecl:
-    """A def at the top of a module."""
+    """A function at the top of a module."""
 
     node: ast.Def
     module: Module
