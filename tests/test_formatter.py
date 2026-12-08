@@ -5,10 +5,11 @@ from pathlib import Path
 from typing import cast
 
 import fuzz
+from test_backend import main_program
+from test_parser import parse_text
 
-from snail import ast, feedback, tree
+from snail import tree
 from snail.formatter import format_module
-from snail.parser import Parser
 
 __all__ = ["FormatterTests"]
 
@@ -29,10 +30,10 @@ class FormatterTests(unittest.TestCase):
         texts = [p.read_text(encoding="utf-8") for p in SOURCES]
         texts.extend(fuzzed_program(seed) for seed in range(8))
         for text in texts:
-            module = parse(text)
+            module = parse_text(text)
             formatted = format_module(module)
             self.assertEqual(
-                without_locations(parse(formatted)), without_locations(module)
+                without_locations(parse_text(formatted)), without_locations(module)
             )
             self.assertEqual(format_text(formatted), formatted)
 
@@ -486,20 +487,14 @@ class FormatterTests(unittest.TestCase):
 ROOT = Path(__file__).parent.parent
 SOURCES = sorted([*ROOT.glob("examples/*.snail"), *ROOT.glob("src/common/*.snail")])
 
-parser = Parser()
-
 
 def format_text(text: str) -> str:
-    return format_module(parse(text))
-
-
-def parse(text: str) -> ast.Module:
-    return parser.parse(feedback.Module(Path("test.snail"), text))
+    return format_module(parse_text(text))
 
 
 def fuzzed_program(seed: int) -> str:
     declarations, body, _ = fuzz.program(seed, 20)
-    return f"{declarations}def main(): unit = {body};\n"
+    return main_program(body, declarations)
 
 
 def without_locations(value: object) -> object:

@@ -15,7 +15,7 @@ from snail import ast, feedback, tree
 from snail.feedback import UserError
 from snail.parser import Parser
 
-__all__ = ["ParserTests"]
+__all__ = ["ParserTests", "parse_text"]
 
 
 #
