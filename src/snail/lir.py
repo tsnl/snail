@@ -13,11 +13,12 @@ in it. doc/linear-memory.md describes the layout and the calls.
 """
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal, cast
 
 __all__ = [
+    "NULL_BYTES",
     "Builtin",
     "Call",
     "CallIndirect",
@@ -43,8 +44,11 @@ __all__ = [
     "Unreachable",
     "ValType",
     "Width",
+    "data_end",
     "format_lir",
     "map_children",
+    "round_up",
+    "word_size",
 ]
 
 
@@ -80,14 +84,25 @@ class Executable:
     with, and the functions a closure can name by index, in index order.
 
     `pointer` is the type of an address: i32 on wasm32, i64 on wasm64. The
-    stack and then the heap follow `data_end`.
+    allocator's lists, the stack and then the heap follow its data.
     """
 
     functions: tuple[Function, ...]
     data: tuple[Data, ...]
     table: tuple[str, ...]
     pointer: ValType
-    data_end: int
+
+
+def data_end(data: Iterable[Data]) -> int:
+    return max((d.address + len(d.content) for d in data), default=NULL_BYTES)
+
+
+# Nothing is stored in the first bytes of memory, so no address is 0.
+NULL_BYTES = 16
+
+
+def round_up(value: int, to: int) -> int:
+    return (value + to - 1) // to * to
 
 
 @dataclass(frozen=True)
@@ -103,8 +118,8 @@ class Function:
     """A function with a body, or an import when it has a link name instead.
 
     An exported function is visible to the host under its export name. `frame`
-    is how many bytes of stack a call keeps: its memory parameters, which the
-    caller put there, then its own slots.
+    is how many bytes of stack a call keeps: room for its memory parameters,
+    which only a tail call to it moves there, then its own slots.
     """
 
     name: str
@@ -122,6 +137,11 @@ class Function:
 
 
 type ValType = Literal["i32", "i64", "f32", "f64"]
+
+
+def word_size(pointer: ValType) -> int:
+    return 8 if pointer == "i64" else 4
+
 
 # How many bits a value takes in memory, which for a narrow integer is fewer
 # than the i32 that holds it in a local.
@@ -220,14 +240,14 @@ class Call:
 
     With `into`, the function writes a memory result at that address, which it
     takes as its last argument, and the call's value is that address. `homes`
-    says which arguments are the addresses of memory values, which a tail call
-    has to move out of the frame it gives up.
+    says which arguments are the addresses of memory values, for lowering to
+    move those a tail call would pass out of the frame it gives up.
     """
 
     function: str
     arguments: tuple[Expr, ...]
     type: Type
-    into: Expr | None = None
+    into: Frame | None = None
     homes: tuple[Home, ...] = ()
 
 
@@ -238,7 +258,7 @@ class CallIndirect:
     index: Expr
     arguments: tuple[Expr, ...]
     type: Type
-    into: Expr | None = None
+    into: Frame | None = None
     homes: tuple[Home, ...] = ()
 
 
@@ -247,10 +267,10 @@ class Home:
     """A memory argument of a call: which argument is its address, and the
     room the callee's frame keeps for a value of its size, at an offset from
     the frame's start. A call passes the address of the value where it is. A
-    tail call cannot, for a value in the frame it gives up: it moves the value
-    into the room and passes that. `kept` says the argument is this function's
-    own parameter for the same room: it is in an older frame, or in that very
-    room, so it stays."""
+    tail call cannot, for a value in the frame it gives up: the value is moved
+    into the room, whose address is passed. `kept` says the argument is the
+    caller's own parameter for the same room: it is in an older frame, or in
+    that very room, so it stays."""
 
     argument: int
     offset: int
@@ -297,11 +317,12 @@ class Store:
 
 @dataclass(frozen=True)
 class Copy:
-    """Copy `size` bytes from one address to another."""
+    """Copy `size` bytes from one address to another: a number of them, or
+    a count the program works out as it runs."""
 
     target: Expr
     source: Expr
-    size: int
+    size: int | Expr
 
     @property
     def type(self) -> Type:
@@ -318,7 +339,8 @@ class Frame:
 
 @dataclass(frozen=True)
 class Unreachable:
-    """A trap, where checking proved control cannot arrive."""
+    """A trap: where checking proved control cannot arrive, or where a check
+    the program makes as it runs fails."""
 
     type: Type
 
@@ -424,7 +446,8 @@ def format_expr(expr: Expr, indent: str) -> str:
             return f"(store{width} {address_} +{offset} {value_})"
         case Copy(target=target, source=source, size=size):
             target_, source_ = format_expr(target, inner), format_expr(source, inner)
-            return f"(copy {target_} {source_} {size})"
+            size_ = size if isinstance(size, int) else format_expr(size, inner)
+            return f"(copy {target_} {source_} {size_})"
         case Frame(offset=offset):
             return f"frame+{offset}"
         case Unreachable():

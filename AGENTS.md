@@ -92,25 +92,26 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
         per-line.
     -   (Python) Use `make format` to enforce formatting.
 
--   (Snail) Put an impl's `for<...>` clause on its own line, just before the `impl` line:
+-   (Snail) Put a `for[...]` clause on its own line, just before the `impl` or `def` line:
 
     ```snail
-    for<T: Named>
-    impl T: Shout =
-        def shout(self) -> Text = self.greeting()
+    for[T: Named]
+    impl T: Shout {
+        def shout(self): string = self.greeting();
+    }
     ```
 
 -   (Snail) Run `uv run snail fmt` on Snail sources. A list goes one item per line, commas last, when it is
     written with a trailing comma, and stays on one line when it is not:
 
     ```snail
-    struct Vec2f { x: Float32, y: Float32 }
+    def Vec2f := struct { x: f32, y: f32 };
 
-    struct Vec3f {
-        x: Float32,
-        y: Float32,
-        z: Float32,
-    }
+    def Vec3f := struct {
+        x: f32,
+        y: f32,
+        z: f32,
+    };
     ```
 
 -   (Python) Target Python 3.14, don't worry about backward compatibility:

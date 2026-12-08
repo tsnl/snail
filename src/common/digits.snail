@@ -1,110 +1,102 @@
 # Numbers as decimal digits.
 
-export { Digits }
+export { signed, unsigned, float64, float32 }
 import {
-    common.shortest { Shortest, Decimal }
+    common.shortest { shortest, Decimal }
 }
 
-struct Digits
+# An integer in decimal, with `-` before a negative one.
+def signed(value: i64): string = if (value < 0) {
+    # The least i64 has no positive: `-value` wraps back to it,
+    # and as a u64 those same bits are its size.
+    fmt("-{}", unsigned(u64(-value)))
+} else { unsigned(u64(value)) };
 
-impl Digits =
-    # An integer in decimal, with `-` before a negative one.
-    def signed(value: Int64) -> Text =
-        if value < 0 then
-            # The least Int64 has no positive: `0 - value` wraps back to it,
-            # and as a UInt64 those same bits are its size.
-            fmt("-{}", Digits.unsigned(UInt64(0 - value)))
-        else Digits.unsigned(UInt64(value))
+# An integer in decimal: its digits, the most significant first, with no
+# zero before them. All twenty a u64 can have are worked out, and the
+# text is the ones that count.
+def unsigned(value: u64): string = {
+    let count = digit_count(value);
+    let digits = [
+        digit(value, 10000000000000000000),
+        digit(value, 1000000000000000000),
+        digit(value, 100000000000000000),
+        digit(value, 10000000000000000),
+        digit(value, 1000000000000000),
+        digit(value, 100000000000000),
+        digit(value, 10000000000000),
+        digit(value, 1000000000000),
+        digit(value, 100000000000),
+        digit(value, 10000000000),
+        digit(value, 1000000000),
+        digit(value, 100000000),
+        digit(value, 10000000),
+        digit(value, 1000000),
+        digit(value, 100000),
+        digit(value, 10000),
+        digit(value, 1000),
+        digit(value, 100),
+        digit(value, 10),
+        digit(value, 1),
+    ];
+    string(digits.span().subspan(20 - count, count))
+};
 
-    # An integer in decimal: its digits, the most significant first, with no
-    # zero before them. All twenty a UInt64 can have are worked out, and the
-    # text is the ones that count.
-    def unsigned(value: UInt64) -> Text =
-        let count = Digits.count(value) in
-        let digits = [
-            Digits.digit(value, 10000000000000000000),
-            Digits.digit(value, 1000000000000000000),
-            Digits.digit(value, 100000000000000000),
-            Digits.digit(value, 10000000000000000),
-            Digits.digit(value, 1000000000000000),
-            Digits.digit(value, 100000000000000),
-            Digits.digit(value, 10000000000000),
-            Digits.digit(value, 1000000000000),
-            Digits.digit(value, 100000000000),
-            Digits.digit(value, 10000000000),
-            Digits.digit(value, 1000000000),
-            Digits.digit(value, 100000000),
-            Digits.digit(value, 10000000),
-            Digits.digit(value, 1000000),
-            Digits.digit(value, 100000),
-            Digits.digit(value, 10000),
-            Digits.digit(value, 1000),
-            Digits.digit(value, 100),
-            Digits.digit(value, 10),
-            Digits.digit(value, 1),
-        ] in
-        Text(digits.span().subspan(20 - count, count))
+# An f64 in decimal: the fewest digits that read back as the same
+# value, spelled as JavaScript spells a number.
+def float64(value: f64): string = {
+    let bits = value.cast(u64);
+    let mantissa = bits & 4503599627370495;
+    float(bits >> 63 == 1, mantissa, i32(bits >> 52 & 2047), 52, 1023)
+};
 
-    # How many digits an integer has; 0 has one.
-    def count(value: UInt64) -> USize =
-        if value < 10 then 1
-        else 1 + Digits.count(value / 10)
+# An f32 in decimal: the fewest digits that read back as the same
+# value at its own width, so `0.1` is `0.1` and not the
+# `0.10000000149011612` it is as an f64.
+def float32(value: f32): string = {
+    let bits = value.cast(u32);
+    let mantissa = u64(bits & 8388607);
+    float(bits >> 31 == 1, mantissa, i32(bits >> 23 & 255), 23, 127)
+};
 
-    # The digit of an integer at a power of ten, as its ASCII byte.
-    def digit(value: UInt64, power: UInt64) -> UInt8 = UInt8(value / power % 10) + 48
+# 0 has one digit.
+def digit_count(value: u64): usize = if (value < 10) { 1 } else { 1 + digit_count(value / 10) };
 
-    # A Float64 in decimal: the fewest digits that read back as the same
-    # value, spelled as JavaScript spells a number.
-    def float64(value: Float64) -> Text =
-        let bits = value.cast::<UInt64>() in
-        let mantissa = bits & 4503599627370495 in
-        Digits.float(bits >> 63 == 1, mantissa, Int32(bits >> 52 & 2047), 52, 1023)
+# The digit of an integer at a power of ten, as its ASCII byte.
+def digit(value: u64, power: u64): u8 = u8(value / power % 10) + 48;
 
-    # A Float32 in decimal: the fewest digits that read back as the same
-    # value at its own width, so `0.1` is `0.1` and not the
-    # `0.10000000149011612` it is as a Float64.
-    def float32(value: Float32) -> Text =
-        let bits = value.cast::<UInt32>() in
-        let mantissa = UInt64(bits & 8388607) in
-        Digits.float(bits >> 31 == 1, mantissa, Int32(bits >> 23 & 255), 23, 127)
+# A float in decimal, from its sign and its mantissa and exponent fields;
+# `width` and `bias` are as `shortest` takes them. An exponent of all
+# ones is an infinity, or with any mantissa bit not a number; either zero
+# is `0`.
+def float(negative: bool, mantissa: u64, exponent: i32, width: i32, bias: i32): string = if (exponent == 2 * bias + 1) { if (mantissa != 0) { "NaN" } else if (negative) { "-Infinity" } else { "Infinity" } } else if (mantissa == 0 and exponent == 0) { "0" } else {
+    let sign = if (negative) { "-" } else { "" };
+    spell(sign, shortest(mantissa, exponent, width, bias))
+};
 
-    # A float in decimal, from its sign and its mantissa and exponent fields;
-    # `width` and `bias` are as `Shortest.of` takes them. An exponent of all
-    # ones is an infinity, or with any mantissa bit not a number; either zero
-    # is `0`.
-    def float(negative: Bool, mantissa: UInt64, exponent: Int32, width: Int32, bias: Int32) -> Text =
-        if exponent == 2 * bias + 1 then
-            if mantissa != 0 then "NaN"
-            else if negative then "-Infinity"
-            else "Infinity"
-        else if mantissa == 0 and exponent == 0 then "0"
-        else
-            let sign = if negative then "-" else "" in
-            Digits.spell(sign, Shortest.of(mantissa, exponent, width, bias))
+# A decimal as JavaScript spells a number, after its sign. With `point`
+# for where the decimal point falls among the digits: the digits with
+# zeros after them, or with a point inside them, or after `0.` and zeros;
+# and past 21 digits before the point or 6 zeros after it, one digit, the
+# rest, and a power of ten.
+def spell(sign: string, decimal: Decimal): string = {
+    let digits = unsigned(decimal.digits);
+    let count = i32(digits.utf8().len());
+    let point = count + decimal.exponent;
+    if (count <= point and point <= 21) { fmt("{}{}{}", sign, digits, zeros(point - count)) } else if (0 < point and point <= 21) {
+        let whole = part(digits, 0, point);
+        fmt("{}{}.{}", sign, whole, part(digits, point, count - point))
+    } else if (-6 < point and point <= 0) { fmt("{}0.{}{}", sign, zeros(-point), digits) } else {
+        let power = signed(i64(point - 1));
+        let plus = if (point < 1) { "" } else { "+" };
+        let rest = part(digits, 1, count - 1);
+        let dot = if (count == 1) { "" } else { "." };
+        fmt("{}{}{}{}e{}{}", sign, part(digits, 0, 1), dot, rest, plus, power)
+    }
+};
 
-    # A decimal as JavaScript spells a number, after its sign. With `point`
-    # for where the decimal point falls among the digits: the digits with
-    # zeros after them, or with a point inside them, or after `0.` and zeros;
-    # and past 21 digits before the point or 6 zeros after it, one digit, the
-    # rest, and a power of ten.
-    def spell(sign: Text, decimal: Decimal) -> Text =
-        let digits = Digits.unsigned(decimal.digits) in
-        let count = Int32(digits.utf8().len()) in
-        let point = count + decimal.exponent in
-        if count <= point and point <= 21 then fmt("{}{}{}", sign, digits, Digits.zeros(point - count))
-        else if 0 < point and point <= 21 then
-            let whole = Digits.part(digits, 0, point) in
-            fmt("{}{}.{}", sign, whole, Digits.part(digits, point, count - point))
-        else if -6 < point and point <= 0 then fmt("{}0.{}{}", sign, Digits.zeros(0 - point), digits)
-        else
-            let power = Digits.signed(Int64(point - 1)) in
-            let plus = if point < 1 then "" else "+" in
-            let rest = Digits.part(digits, 1, count - 1) in
-            let dot = if count == 1 then "" else "." in
-            fmt("{}{}{}{}e{}{}", sign, Digits.part(digits, 0, 1), dot, rest, plus, power)
+# Some of a text of digits, which are a byte each.
+def part(digits: string, start: i32, count: i32): string = string(digits.utf8().subspan(usize(start), usize(count)));
 
-    # Some of a text of digits, which are a byte each.
-    def part(digits: Text, start: Int32, count: Int32) -> Text = Text(digits.utf8().subspan(USize(start), USize(count)))
-
-    # A text of zeros, 21 at most.
-    def zeros(count: Int32) -> Text = Digits.part("000000000000000000000", 0, count)
+# A text of zeros, 21 at most.
+def zeros(count: i32): string = part("000000000000000000000", 0, count);

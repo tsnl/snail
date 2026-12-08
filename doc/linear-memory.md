@@ -8,19 +8,19 @@ allocator.
 ## What the owner decided
 
 - No WasmGC. Values live in Wasm locals and in one linear memory.
-- Structs, records, enums and `Arr<T, n>` arrays are inline values. Copying one
+- Structs, records, enums and `Arr(T, n)` arrays are inline values. Copying one
   copies its bytes.
 - `&T` is the only pointer: a reference-counted box that holds one `T`. The
   compiler inserts every change to a count. There is no `Box` and no `Drop`.
 - `p.*` copies the value out of a box. Field access and method calls go
   through a box without writing `.*`.
-- An array and a span are different things. An array `Arr<T, n>` is a value, held
+- An array and a span are different things. An array `Arr(T, n)` is a value, held
   inline wherever its owner is; it is on the heap only when it is boxed,
-  `&Arr<T, n>`. A span `Span<T>` refers to the contents of a boxed array.
+  `&Arr(T, n)`. A span `Span(T)` refers to the contents of a boxed array.
 - A pointer and a span both put what they point at on the heap: making either
   of a value that is not boxed boxes it.
 - A type that holds itself is written with `&`:
-  `enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }`.
+  `def List(T: Type) := enum { Nil, Cons { head: T, tail: &List(T) } };`.
 - The target is `wasm32` or `wasm64`, chosen when compiling.
 - No Rust in the runtime. The compiler emits the allocator as Wasm.
 
@@ -29,18 +29,18 @@ allocator.
 The owner has seen these but not confirmed each one.
 
 - `&e` puts the value of `e` in a new box. `&` is a prefix operator beside
-  `-`, `!` and `~`, and a type former: `&Point`, `&Arr<Int32, 4>`.
+  `-`, `!` and `~`, and a type former: `&Point`, `&Arr(i32, 4)`.
 - A box is seen through wherever a value is read: a field `p.x`, a method call
   `p.f()`, an index `p[i]`, and a pattern that tests something. Only making a
   box (`&e`) and copying one out (`p.*`) are written.
 - A method is looked up on `&T` first, then on `T`.
 - The prelude implements `PartialEq`, `Eq` and `Display` for `&T` through `T`.
-- `a.span()` shares the box when `a` is a `&Arr<T, n>`. When `a` is an array held
+- `a.span()` shares the box when `a` is a `&Arr(T, n)`. When `a` is an array held
   anywhere else, the array is copied into a new box first.
-- A type with no finite size (`struct S { s: S }`) is the error `infinite-size`,
-  reported where the type is declared.
-- `snail build file.snail Entry --arch wasm64`; `wasm32` is the default.
-  `USize` is the address's width.
+- A type with no finite size (`def S := struct { s: S };`) is the error
+  `infinite-size`, reported where the type is declared.
+- `snail build file.snail --arch wasm64`; `wasm32` is the default. `usize` is
+  the address's width.
 
 ## Representation
 
@@ -48,19 +48,21 @@ A value is one of three kinds:
 
 | Kind | Types | In Wasm |
 | --- | --- | --- |
-| Scalar | integers, floats, `Bool`, `&T` | one value: `i32`, `i64`, `f32` or `f64` |
-| Memory | structs, records, enums, `Arr<T, n>`, `Span<T>`, `Text`, closures | an address; the bytes are in memory |
-| Empty | `Unit` and other types of size zero | nothing |
+| Scalar | integers, floats, `bool`, `&T`, and an enum of two cases, one empty and one holding a box alone | one value: `i32`, `i64`, `f32` or `f64` |
+| Memory | structs, records, other enums, `Arr(T, n)`, `Span(T)`, `string`, closures | an address; the bytes are in memory |
+| Empty | `unit` and other types of size zero | nothing |
 
 Layout follows C: fields in declaration order (records by name), each aligned
 to its own alignment, the whole padded to the largest. Sizes on `wasm32`, with
 `wasm64` in parentheses:
 
-- `&T`: 4 (8). A span `Span<T>` and `Text`: the boxed array, an offset into it and
-  a count: 12 (24).
+- `&T`: 4 (8). A span `Span(T)` and `string`: the boxed array, an offset into
+  it and a count: 12 (24).
 - A closure: the table index of its code, then its environment: 8 (16).
-- An enum: a 4-byte tag, then a payload as large as its largest case.
-- `Arr<T, n>`: `n` elements, each padded to the element's alignment.
+- An enum: a 4-byte tag, then a payload as large as its largest case, except
+  an enum of two cases, one with nothing and one with a box alone, which is
+  that box's address, or 0 for the empty case, as Rust's `Option<Box<T>>` is.
+- `Arr(T, n)`: `n` elements, each padded to the element's alignment.
 
 The heap holds three kinds of block. Each starts with a count of its owners; a
 count of -1 marks data the module came with, which is never freed.
@@ -68,11 +70,11 @@ count of -1 marks data the module came with, which is never freed.
 | Block | Layout | Freed by |
 | --- | --- | --- |
 | Box of `T` | count, `T` | a function generated for `T`, named where the box is released |
-| Boxed array, `&Arr<T, n>` | count, length, elements | one generated for the element type, which reads the length |
+| Boxed array, `&Arr(T, n)` | count, length, elements | one generated for the element type, which reads the length |
 | Closure environment | count, table index of its own function, captures | that function, called through the table |
 
 A boxed array stores its length because a span that refers to it has the type
-`Span<T>`, which does not say how many elements to release. A `&Arr<T, n>` and
+`Span(T)`, which does not say how many elements to release. A `&Arr(T, n)` and
 every span of it hold the same block and share its count.
 
 A text literal is a boxed array of bytes in the module's data, with a count of
@@ -82,12 +84,14 @@ that span's address.
 ## Frames and calls
 
 Memory values that are not in a block live on a stack of frames, which grows
-upward from the end of the module's data. The global `@sp` is its top. The
-stack is 1 MiB, and a call that would pass its end traps.
+upward from past the allocator's lists, after the module's data. The global
+`@sp` is its top. The stack is 1 MiB, and a call that would pass its end
+traps.
 
 A function's frame starts with room for each of its memory parameters, then
-one slot for each memory value its body makes. On entry `base = sp` and
-`sp = base + size`; on return `sp = base`. Slots are not reused within a call,
+one slot for each memory value its body makes, then the place its tail calls
+put aside what they move. On entry `base = sp` and `sp = base + size`; on
+return `sp = base`. Slots are not reused within a call,
 and nothing is mutated, so an address into the frame stays good for the call:
 a `let` of a memory value binds a local to its address and copies nothing.
 
@@ -103,11 +107,13 @@ a `let` of a memory value binds a local to its address and copies nothing.
 - A function whose result is a memory value ends by copying it to `out`. A call
   in tail position is handed the function's own `out` instead.
 - A tail call gives up the caller's frame, so a memory argument in that frame
-  would not outlive it. Each is copied out past the frame and then down into
-  the room the callee's frame keeps for it, whose address is passed instead.
-  An argument that is the caller's own parameter for the same room stays where
-  it is: a loop hands its parameters on without copying them. Recursion stays
-  in constant stack, on both stacks.
+  would not outlive it. Each is copied aside, past the frame's own slots, and
+  then down into the room the callee's frame keeps for it, whose address is
+  passed instead; every operand is worked out before, and the stack pointer
+  is reset just before the call. An argument that is the caller's own
+  parameter for the same room stays where it is: a loop hands its parameters
+  on without copying them. A function with no frame passes what it has as it
+  is. Recursion stays in constant stack, on both stacks.
 - A function that makes no memory value and takes none has no frame.
 - An `extern def` is called the same way, and only borrows what it is passed.
 
@@ -173,10 +179,10 @@ any type parameter. `LastUses` goes backward through a body once and notes
 where each variable is mentioned last, and what each branch leaves unused.
 The elaboration then gives every value it makes, and every variable at its
 last mention, to whoever takes it next, and drops it otherwise. What it
-writes (`mir.py`) names every owner: `Own` where a call makes a value, `Dup`
-where a value is taken while it stays whose it was, `Drop` where an owner
-lets go, `Take` where a value is taken apart. A value of a type parameter is
-counted as if it held a block.
+writes (`mir.py`) names every owner: `Own` where a call makes a value that
+is not taken where it is made, `Dup` where a value is taken while it stays
+whose it was, `Drop` where an owner lets go, `Take` where a value is taken
+apart. A value of a type parameter is counted as if it held a block.
 
 `lir_lower.py` says what each of these is in memory, once the types are known.
 A `Dup` or a `Drop` of a type that holds no block is nothing. A `Dup` of a
@@ -193,7 +199,8 @@ the earlier one takes a counted copy first. In `a.concat(f(a))`, `f` may free
 The compiler emits it as Wasm, with no host code. Whoever frees a block says
 its size, so a block carries none.
 
-- A size is rounded up to a power of two, 16 at least.
+- A size is rounded up to a power of two, 16 at least. One of more than
+  half the addresses traps.
 - Each size has a list of the blocks freed at it, linked through their first
   words. An empty list takes a block from the end of the heap, growing the
   memory.
@@ -218,5 +225,5 @@ its size, so a block carries none.
 - A block's size is rounded up to a power of two, which wastes up to half of a
   large block.
 - A growable buffer, so that text built in a loop is not copied on every turn.
-  `Span<T>.make` builds a span of a length known only as the program runs, in
+  `Span(T).make` builds a span of a length known only as the program runs, in
   one piece.

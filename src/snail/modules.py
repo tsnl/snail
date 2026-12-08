@@ -3,7 +3,7 @@
 A module is one file, named by its path from a root. The entry's directory is
 a program's root, so `import { geo.points { Point } }` reads `geo/points.snail`
 beside the entry. The common library is the modules in `src/common`, which come
-with the compiler: `import { common.utf8 { Utf8 } }` reads one of them,
+with the compiler: `import { common.utf8 { valid } }` reads one of them,
 whatever is beside the entry. `common.prelude` is the one every module imports
 whole without saying so.
 """
@@ -11,7 +11,7 @@ whole without saying so.
 from pathlib import Path
 
 from . import ast
-from .excepts import UserError
+from .feedback import UserError
 
 __all__ = ["PRELUDE", "in_library", "module_name", "module_path"]
 

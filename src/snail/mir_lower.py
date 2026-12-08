@@ -4,8 +4,8 @@ go of (mir.py).
 
 One walk of a typed body, `Body`, visits each expression's parts and hands
 what they came to to the `Owner`, which answers the expression's elaborated
-form. A method is elaborated whether or not `main` reaches it, once for each
-way a call passes it its arguments.
+form. Each method `main` reaches is elaborated, once for each way a call
+passes it its arguments.
 """
 
 import dataclasses
@@ -15,7 +15,8 @@ from functools import partial, reduce
 from typing import TypeIs, cast
 
 from . import ast, hir, mir, types
-from .scopes import Builtin, Context, Method
+from .feedback import UserError
+from .scopes import Builtin, Context, Method, function_method
 
 __all__ = ["lower"]
 
@@ -26,15 +27,34 @@ __all__ = ["lower"]
 
 
 def lower(context: Context, typed: hir.Program) -> mir.Program:
+    main = entry_main(context)
     program = Program(context, typed)
-    definitions = reversed(tuple(typed.functions))
-    program.pending.extend((definition, ()) for definition in definitions)
+    program.request(main, ())
     program.lower_requested()
     constants = {
         declared: program.lower_constant(value)
         for declared, value in typed.constants.items()
     }
-    return mir.Program(program.functions, constants)
+    return mir.Program(main, program.functions, constants)
+
+
+#
+# The entry
+#
+
+
+def entry_main(context: Context) -> Method:
+    """The entry's own function `main`, which takes nothing."""
+    module = context.entry
+    main = module.functions.get("main")
+    if main is None or main.module is not module:
+        message = "a program starts at its own main: def main(): unit = ..;"
+        raise UserError(module.node.loc, "invalid-entry", message)
+    node = main.node
+    if node.formals or node.params or node.link_name is not None:
+        message = "main has a body, and takes no arguments and no type parameters"
+        raise UserError(node.loc, "invalid-entry", message)
+    return function_method(main)
 
 
 #
@@ -71,32 +91,36 @@ class Program:
                 self.functions[variant] = self.lower_function(*variant)
 
     def lower_function(
-        self, definition: ast.Def, lent: tuple[bool, ...]
+        self,
+        definition: ast.Def,
+        lent: tuple[bool, ...],
     ) -> mir.Function:
         typed = self.typed.functions[definition]
         parameters = tuple(
             mir.Parameter(loc=p.loc, name=p.name, type=p.type) for p in typed.parameters
         )
-        body = None if typed.body is None else self.lower_body(typed, typed.body, lent)
         return mir.Function(
             loc=typed.loc,
             name=typed.name,
             parameters=parameters,
             result=typed.result,
-            body=body,
+            body=self.lower_body(typed, lent),
             lent=lent,
         )
 
     def lower_body(
-        self, typed: hir.Function, body: hir.Expr, lent: tuple[bool, ...]
-    ) -> mir.Expr:
-        kept = dict(zip((p.name for p in typed.parameters), lent, strict=False))
+        self,
+        typed: hir.Function,
+        lent: tuple[bool, ...],
+    ) -> mir.Expr | None:
+        """An extern and an abstract method have no body."""
+        body = typed.body
+        if body is None:
+            return None
+        kept = lent or (False,) * len(typed.parameters)
         variables = {
-            p.name: Value(
-                mir.Local(loc=p.loc, type=p.type, name=p.name),
-                lent=kept.get(p.name, False),
-            )
-            for p in typed.parameters
+            p.name: Value(mir.Local(loc=p.loc, type=p.type, name=p.name), lent=to)
+            for p, to in zip(typed.parameters, kept, strict=True)
         }
         self.trace_body(body, tuple(variables))
         names = Names(dict.fromkeys(variables, 1))
@@ -104,12 +128,10 @@ class Program:
         return walk.branch(body, walk.dead(body))
 
     def lower_constant(self, value: hir.Expr) -> mir.Expr:
-        return Body(Owner(self, Names()), {}).expr(value).expr
+        return unnamed(Body(Owner(self, Names()), {}).expr(value).expr)
 
     def trace_body(self, body: hir.Expr, parameters: tuple[str, ...]) -> None:
-        """Find where each variable of a body is used last, once for the body."""
-        if id(body) in self.uses.dead:
-            return
+        """Find where each variable of a body is used last."""
         scope = {n: Var(n) for n in parameters}
         before = LastUses(self.uses, scope).before(body, frozenset())
         unused = frozenset(scope.values()) - before
@@ -139,7 +161,8 @@ class Body:
     def dead(self, node: hir.Expr) -> tuple[mir.Expr, ...]:
         """What drops, on entry to a branch, the variables that neither it
         nor what follows uses."""
-        return self.drops_named(self.uses.dead.get(id(node), ()))
+        names = self.uses.dead[id(node)]
+        return self.owner.drops_of_variables(self.values[name] for name in names)
 
     def expr(self, node: hir.Expr) -> Value:
         mark = self.owner.pending_mark()
@@ -173,10 +196,6 @@ class Body:
                 return unbox(self.expr(operand))
             case hir.Operation(operands=operands):
                 return owner.visit_operation(node, self.exprs(operands))
-            case hir.Logical(left=left, right=right):
-                sides = self.expr(left), self.expr(right)
-                skipped = self.drops_named(self.uses.skipped.get(id(node), ()))
-                return owner.visit_logical(node, *sides, skipped)
             case hir.Fmt(arguments=arguments):
                 return owner.visit_fmt(node, self.exprs(arguments))
             case hir.Array(elements=elements):
@@ -184,17 +203,19 @@ class Body:
             case hir.Record(values=values) | hir.Case(values=values):
                 return owner.made(owner.built(node, self.exprs(values)))
             case hir.Dot(receiver=receiver):
-                return owner.visit_dot(node, unbox_fully(self.expr(receiver)))
+                return owner.visit_dot(node, self.expr(receiver))
             case hir.Index(receiver=receiver, index=index):
-                indexed = unbox_fully(self.expr(receiver))
-                return owner.visit_index(node, indexed, self.expr(index))
+                return owner.visit_index(node, self.expr(receiver), self.expr(index))
             case hir.Lambda():
                 return self.lambda_expr(node)
             case hir.Call(callee=callee, arguments=arguments):
                 closure, given = self.expr(callee), self.exprs(arguments)
                 return owner.visit_call(node, closure, given, mark)
-            case hir.MethodCall():
-                return self.method_call(node, mark)
+            case hir.MethodCall(method=Builtin() as builtin, arguments=arguments):
+                return owner.visit_builtin_call(node, builtin, self.exprs(arguments))
+            case hir.MethodCall(method=Method() as method, arguments=arguments):
+                given = self.exprs(arguments)
+                return owner.visit_method_call(node, method, given, mark)
             case _:
                 raise NotImplementedError()
 
@@ -204,13 +225,14 @@ class Body:
 
     def box_expr(self, node: hir.Box) -> Value:
         """`&E.C { .. }` and `&S { .. }` are built where their box keeps
-        them: what is boxed is then no value of its own."""
+        them: what is boxed is no value of its own, and what its parts were
+        read out of is let go of after the box."""
         owner = self.owner
         match node.operand:
             case hir.Record() | hir.Case() as built:
                 boxed = owner.built(built, self.exprs(built.values))
             case operand:
-                boxed = owner.taken(self.expr(operand))
+                boxed = owner.for_new_owner(self.expr(operand))
         return owner.made(mir.Box(loc=node.loc, type=node.type, operand=boxed))
 
     #
@@ -246,17 +268,23 @@ class Body:
         return replace(body, expr=around(sequence(left, body.expr)))
 
     def let_name(
-        self, pattern: hir.Bind, init: Value, body: hir.Expr
+        self,
+        pattern: hir.Bind,
+        init: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around]:
         """A `let` of one name, which owns the value unless the body never
         uses it."""
-        unused = pattern.name in self.uses.unused.get(id(body), frozenset())
-        held = init.expr if unused else self.owner.taken(init)
+        unused = pattern.name in self.uses.unused[id(body)]
+        held = init.expr if unused else self.owner.for_new_owner(init)
         inner, name = self.with_name(pattern, init.type)
         return inner, partial(let, name, held)
 
     def let_pattern(
-        self, pattern: hir.Pattern, init: Value, body: hir.Expr
+        self,
+        pattern: hir.Pattern,
+        init: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around]:
         name, subject = self.owner.named(init)
         inner, bound = self.bound(
@@ -278,7 +306,10 @@ class Body:
         return owner.made(let(name, value.expr, chain))
 
     def match_arm(
-        self, arm: hir.Arm, left: tuple[mir.Local, ...], subject: Value
+        self,
+        arm: hir.Arm,
+        left: tuple[mir.Local, ...],
+        subject: Value,
     ) -> tuple[Test, mir.Expr]:
         """One arm of a match: its test, and its code. What the matched
         value left owned, itself perhaps, is dropped as the arm is entered,
@@ -313,11 +344,15 @@ class Body:
                 return Test(None, ())
 
     def bound(
-        self, pattern: hir.Pattern, test: Test, subject: Value, body: hir.Expr
+        self,
+        pattern: hir.Pattern,
+        test: Test,
+        subject: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around]:
         """A body with a pattern's names bound, and what binds them around
-        its code: all at once by taking the subject apart, where the call
-        owns it, and each to its part otherwise."""
+        its code: all at once by taking the subject apart, where the
+        function owns it, and each to its part otherwise."""
         apart = self.taken_apart(pattern, subject, body)
         return apart or self.parts_bound(test, body)
 
@@ -325,32 +360,35 @@ class Body:
         """Each name the body uses owns its part of the subject, so the
         subject can be dropped before the body. A part of a lent subject is
         lent."""
-        unused = self.uses.unused.get(id(body), frozenset())
+        unused = self.uses.unused[id(body)]
         inner, held = self, list[tuple[str, mir.Expr]]()
         for written, value in test.bindings:
             if written.name not in unused:
                 inner, name = inner.with_name(written, value.type, value.lent)
-                kept = value.expr if value.lent else self.owner.taken(value)
+                kept = value.expr if value.lent else self.owner.for_new_owner(value)
                 held.append((name, kept))
         return inner, partial(lets, tuple(held))
 
     def taken_apart(
-        self, pattern: hir.Pattern, subject: Value, body: hir.Expr
+        self,
+        pattern: hir.Pattern,
+        subject: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around] | None:
         """The names of a pattern that takes a value apart, each the owner
         of its field: the value's one owner moves its parts out instead of
-        counting them. None unless the call owns the value, and the pattern
-        names fields and nothing deeper."""
-        owner, owned = self.owner, subject.owned
-        if not names_fields(pattern) or not owner.owns_whole(subject):
+        counting them. None unless the function owns the value, and the
+        pattern names fields and nothing deeper."""
+        owner = self.owner
+        if not names_fields(pattern) or not owner.owns_whole(subject, pattern):
             return None
         fields = owner.context.case_fields(pattern.type, pattern.tag)
-        unused = self.uses.unused.get(id(body), frozenset())
+        unused = self.uses.unused[id(body)]
         inner, names = self, list[str | None]([None] * len(fields))
         for index, written in zip(pattern.chosen, pattern.fields, strict=True):
             if isinstance(written, hir.Bind) and written.name not in unused:
                 inner, names[index] = inner.with_name(written, fields[index].type)
-        owner.claim(subject)
+        owned = owner.claim(subject)
         assert owned is not None
         return inner, partial(take, owned.name, pattern.tag, tuple(names))
 
@@ -359,27 +397,16 @@ class Body:
     #
 
     def lambda_expr(self, node: hir.Lambda) -> Value:
-        """A closure's code is a call of its own: it owns its parameters,
-        and only reads what it captured."""
+        """A closure's code is a function of its own: it owns its
+        parameters, and only reads what it captured."""
         owner = self.owner
-        names = tuple(n for n in sorted(free_names(node)) if n in self.values)
+        names = tuple(sorted(free_names(node)))
         captured = owner.captured(node, names, self.values)
         parameters = owner.lambda_parameters(node)
         inside = values_in_code(node, names, captured, parameters)
         code = Body(Owner(owner.program, owner.names), inside)
         body = code.branch(node.body, code.dead(node.body))
         return owner.visit_lambda(node, parameters, captured, body)
-
-    def method_call(self, node: hir.MethodCall, mark: int) -> Value:
-        """A box is read through until the receiver is what the method is
-        a method of."""
-        owner, method = self.owner, node.method
-        given = self.exprs(node.arguments)
-        if takes_receiver(method):
-            given = (unbox_to(given[0], method.receiver), *given[1:])
-        if isinstance(method, Builtin):
-            return owner.visit_builtin_call(node, method, given)
-        return owner.visit_method_call(node, method, given, mark)
 
     #
     # Names
@@ -389,20 +416,18 @@ class Body:
     def uses(self) -> Uses:
         return self.owner.program.uses
 
-    def with_value(self, name: str, value: Value) -> Body:
-        return replace(self, values={**self.values, name: value})
-
     def with_name(
-        self, written: hir.Bind, type_: types.Type, lent: bool = False
+        self,
+        written: hir.Bind,
+        type_: types.Type,
+        lent: bool = False,
     ) -> tuple[Body, str]:
         """A body in which a pattern's name reads a variable of its own,
         and the variable's name."""
         name = self.owner.names.fresh(written.name)
         variable = mir.Local(loc=written.loc, type=type_, name=name)
-        return self.with_value(written.name, Value(variable, lent=lent)), name
-
-    def drops_named(self, names: tuple[str, ...]) -> tuple[mir.Expr, ...]:
-        return self.owner.drops_of_variables(self.values[name] for name in names)
+        values = {**self.values, written.name: Value(variable, lent=lent)}
+        return replace(self, values=values), name
 
 
 def values_in_code(
@@ -435,10 +460,11 @@ class Test:
 
 @dataclass
 class Owner:
-    """What one call owns, and each expression's elaborated form from its
-    elaborated parts.
+    """What one function owns, and each expression's elaborated form from
+    its elaborated parts.
 
-    A variable owns its value, and so does the call for a value it just made.
+    A variable owns its value, and so does the function for a value it just
+    made.
     The last use of a value hands it on: to a callee, into a new value, to the
     caller. A use before the last counts one more owner of each block the
     value holds, and reading counts nothing. What is handed to nobody is
@@ -447,9 +473,9 @@ class Owner:
 
     program: Program
     names: Names
-    # The names under which the call owns what it has yet to hand on or drop,
-    # in the order it came to own them. An expression drops what it leaves
-    # here once its value no longer reads from it.
+    # The names under which the function owns what it has yet to hand on or
+    # drop, in the order it came to own them. An expression drops what it
+    # leaves here once its value no longer reads from it.
     pending: list[mir.Local] = field(default_factory=list[mir.Local])
 
     @property
@@ -461,27 +487,28 @@ class Owner:
     #
 
     def visit_local(self, node: hir.Local, value: Value) -> Value:
-        """A variable's value where it is mentioned. At its last use the call
-        owns it as it owns a value it just made. A lent variable is nobody's
-        here to own."""
+        """A variable's value where it is mentioned. At its last use the
+        function owns it as it owns a value it just made. A lent variable is
+        nobody's here to own."""
         uses = self.program.uses
-        copied = id(node) in uses.copied and not value.lent
-        if copied and self.context.holds_block(value.type):
+        if value.lent:
+            return value
+        if id(node) in uses.copied and self.context.holds_block(value.type):
             # A later operand hands the variable away: this is a copy of the
-            # call's own. As an argument of a call that is over by then, it
-            # needs no copy: it is lent.
+            # function's own. As an argument of a call that is over by then, or
+            # a box such an argument reads through, it needs no copy: it stays
+            # where it is.
             if id(node) in uses.lendable:
                 return replace(value, stays=True)
             return self.counted_copy(value)
-        if id(node) in uses.also_handed and not value.lent:
-            return replace(value, stays=False)
-        last = id(node) in uses.last
-        if value.lent or not last:
-            return replace(value, stays=not last)
-        return replace(value, owned=self.own(value), stays=False)
+        if id(node) in uses.also_handed:
+            return value
+        if id(node) not in uses.last:
+            return replace(value, stays=True)
+        return replace(value, owned=self.own(value))
 
     def counted_copy(self, value: Value) -> Value:
-        """A value with one more owner, which the call owns."""
+        """A value with one more owner, which the function owns."""
         return self.made(mir.Dup(loc=value.expr.loc, type=value.type, value=value.expr))
 
     def visit_seq(self, node: hir.Seq, left: Value, right: Value) -> Value:
@@ -489,7 +516,9 @@ class Owner:
         return replace(right, expr=made)
 
     def visit_operation(
-        self, node: hir.Operation, operands: tuple[Value, ...]
+        self,
+        node: hir.Operation,
+        operands: tuple[Value, ...],
     ) -> Value:
         return Value(
             mir.Operation(
@@ -498,28 +527,6 @@ class Owner:
                 template=node.template,
                 operands=tuple(o.expr for o in operands),
                 overflow=node.overflow,
-            )
-        )
-
-    def visit_logical(
-        self,
-        node: hir.Logical,
-        left: Value,
-        right: Value,
-        skipped: tuple[mir.Expr, ...],
-    ) -> Value:
-        """`skipped` drops what only the right side uses, when it does not
-        run."""
-        answer = mir.Literal(loc=node.loc, type=node.type, value=node.operator == "or")
-        short = sequence(skipped, answer)
-        sides = (right.expr, short) if node.operator == "and" else (short, right.expr)
-        return Value(
-            mir.If(
-                loc=node.loc,
-                type=node.type,
-                condition=left.expr,
-                consequence=sides[0],
-                alternative=sides[1],
             )
         )
 
@@ -572,11 +579,11 @@ class Owner:
     #
 
     def visit_array(self, node: hir.Array, elements: tuple[Value, ...]) -> Value:
-        taken = self.all_taken(elements)
+        taken = self.all_for_new_owners(elements)
         return self.made(mir.Array(loc=node.loc, type=node.type, elements=taken))
 
     def built(self, node: hir.Record | hir.Case, values: tuple[Value, ...]) -> mir.Expr:
-        loc, type_, taken = node.loc, node.type, self.all_taken(values)
+        loc, type_, taken = node.loc, node.type, self.all_for_new_owners(values)
         if isinstance(node, hir.Record):
             return mir.Record(loc=loc, type=type_, chosen=node.chosen, values=taken)
         return mir.Case(
@@ -590,18 +597,20 @@ class Owner:
         return Value(read, lent=receiver.lent)
 
     def visit_index(self, node: hir.Index, receiver: Value, index: Value) -> Value:
-        return Value(
-            mir.Index(
-                loc=node.loc, type=node.type, receiver=receiver.expr, index=index.expr
-            )
+        read = mir.Index(
+            loc=node.loc, type=node.type, receiver=receiver.expr, index=index.expr
         )
+        return Value(read, lent=receiver.lent)
 
     #
     # Patterns
     #
 
     def visit_literal_pattern(
-        self, pattern: hir.LiteralPattern, subject: Value, literal: Value
+        self,
+        pattern: hir.LiteralPattern,
+        subject: Value,
+        literal: Value,
     ) -> Test:
         """A text is compared by its `eq`, which is lent both."""
         test, loc, sides = pattern.test, pattern.loc, (subject.expr, literal.expr)
@@ -620,7 +629,9 @@ class Owner:
         )
 
     def read_fields(
-        self, pattern: hir.FieldsPattern, subject: Value
+        self,
+        pattern: hir.FieldsPattern,
+        subject: Value,
     ) -> tuple[Value, ...]:
         """The fields a pattern meets, read out of the subject."""
         fields = self.context.case_fields(subject.type, pattern.tag)
@@ -639,7 +650,10 @@ class Owner:
         )
 
     def visit_fields_pattern(
-        self, pattern: hir.FieldsPattern, subject: Value, tests: tuple[Test, ...]
+        self,
+        pattern: hir.FieldsPattern,
+        subject: Value,
+        tests: tuple[Test, ...],
     ) -> Test:
         conditions = tuple(test.condition for test in tests)
         if pattern.tag is not None:
@@ -652,45 +666,44 @@ class Owner:
 
     def named(self, value: Value) -> tuple[str, Value]:
         """A matched value under a name, to be read part by part. The name
-        owns it when the call did."""
+        owns it when the function did."""
         owned = value.owned
         name = mir.Local(
             loc=value.expr.loc, type=value.type, name=self.names.temporary()
         )
-        if owned is None or owned not in self.pending:
+        if owned not in self.pending:
             return name.name, replace(value, expr=name, owned=None)
         self.pending[self.pending.index(owned)] = name
         return name.name, replace(value, expr=name, owned=name)
 
     def bindable(self, value: Value) -> Value:
         """A value for a name to be bound to the whole of. One read out of
-        something else is first a copy of the call's own: what it was read
-        out of may be let go of while the name lives."""
+        something else is first a copy of the function's own: what it was
+        read out of may be let go of while the name lives."""
         stands = isinstance(value.expr, mir.Local) or value.owned is not None
-        if stands or value.lent or not has_owner(value.type):
+        if stands or value.lent or copied_freely(value.type):
             return value
         return self.counted_copy(value)
 
-    def owns_whole(self, subject: Value) -> bool:
-        """Whether the call owns a value it can take apart: a box of one
-        value, or a struct, a record or an enum."""
-        type_ = subject.type
-        if not self.owns(subject):
-            return False
-        if isinstance(type_, types.BoxType):
-            return not isinstance(type_.element, types.ArrayType | types.BoxType)
-        return isinstance(type_, types.StructType | types.RecordType | types.EnumType)
+    def owns_whole(self, subject: Value, pattern: hir.FieldsPattern) -> bool:
+        """Whether the function owns a value a pattern can take apart: one
+        of the pattern's type, or a box of one."""
+        type_ = pattern.type
+        return self.owns(subject) and subject.type in (type_, types.BoxType(type_))
 
     #
     # Closures and calls
     #
 
     def captured(
-        self, node: hir.Lambda, names: tuple[str, ...], values: Mapping[str, Value]
+        self,
+        node: hir.Lambda,
+        names: tuple[str, ...],
+        values: Mapping[str, Value],
     ) -> tuple[Value, ...]:
         """What a closure captures. A variable used last there is the
         closure's to own from then on, unless it is lent."""
-        moved = self.program.uses.moved.get(id(node), frozenset())
+        moved = self.program.uses.moved[id(node)]
         mine = {n for n in moved if not values[n].lent}
         return tuple(
             replace(values[n], owned=self.own(values[n])) if n in mine else values[n]
@@ -716,7 +729,7 @@ class Owner:
                 loc=node.loc,
                 type=node.type,
                 parameters=parameters,
-                captures=self.all_taken(captured),
+                captures=self.all_for_new_owners(captured),
                 body=body,
             )
         )
@@ -738,31 +751,40 @@ class Owner:
                 loc=node.loc, type=node.type, callee=closure, arguments=tuple(given)
             )
 
-        operands = (self.taken(callee), *self.all_taken(arguments))
+        operands = (self.for_new_owner(callee), *self.all_for_new_owners(arguments))
         return self.called(call, operands, self.drops_since(mark))
 
     def visit_builtin_call(
-        self, node: hir.MethodCall, method: Builtin, given: tuple[Value, ...]
+        self,
+        node: hir.MethodCall,
+        method: Builtin,
+        given: tuple[Value, ...],
     ) -> Value:
-        """A method the compiler supplies reads its arguments."""
-        if method.name == "set":
+        """A method the compiler supplies reads its arguments, unless it
+        changes its receiver."""
+        if method.answers == "changed":
             return self.visit_set(node, method, given)
         arguments = tuple(v.expr for v in given)
         call = mir.MethodCall(
             loc=node.loc, type=node.type, method=method, arguments=arguments
         )
-        return self.made(call) if method.name in MAKERS else Value(call)
+        if method.answers == "new":
+            return self.made(call)
+        return Value(call, lent=given[0].lent)
 
     def visit_set(
-        self, node: hir.MethodCall, method: Builtin, given: tuple[Value, ...]
+        self,
+        node: hir.MethodCall,
+        method: Builtin,
+        given: tuple[Value, ...],
     ) -> Value:
         """`s.set(i, v)` is s itself, changed where its owner has it. The
-        call owns the span, as a counted copy unless it was its own already,
-        and the span takes the new element."""
+        function owns the span, as a counted copy unless it was its own
+        already, and the span takes the new element."""
         span, index, element = given
         mine = span if self.owns(span) else self.counted_copy(span)
         assert mine.owned is not None
-        operands = (mine.expr, index.expr, self.taken(element))
+        operands = (mine.expr, index.expr, self.for_new_owner(element))
         change = mir.MethodCall(
             loc=node.loc, type=types.UNIT, method=method, arguments=operands
         )
@@ -776,10 +798,10 @@ class Owner:
         given: tuple[Value, ...],
         mark: int,
     ) -> Value:
-        """Each argument is handed over when this call owns it, and lent
+        """Each argument is handed over when the function owns it, and lent
         otherwise; the method is elaborated for the way it is passed them.
         What is lent is a variable that stands where it is, or what was lent
-        to this call, so nothing the method reads is dropped before it
+        to the function, so nothing the method reads is dropped before it
         returns. A function of the host only reads: it is lent everything,
         and nothing is dropped before it returns."""
         extern = method.node.link_name is not None
@@ -807,10 +829,10 @@ class Owner:
         operands: tuple[mir.Expr, ...],
         drops: tuple[mir.Expr, ...],
     ) -> Value:
-        """A call, which owns its result. `drops` let go of what was owned
-        since the call began and handed to nobody: they come before the
-        call, so that a call in tail position stays one, and after its
-        operands, which are worked out first, in order."""
+        """A call, whose result the function owns. `drops` let go of what
+        was owned since the call began and handed to nobody: they come
+        before the call, so that a call in tail position stays one, and
+        after its operands, which are worked out first, in order."""
         if not drops:
             return self.made(call(operands))
         binds, held = self.in_order(operands)
@@ -818,7 +840,8 @@ class Owner:
         return replace(made, expr=lets(binds, sequence(drops, made.expr)))
 
     def in_order(
-        self, operands: tuple[mir.Expr, ...]
+        self,
+        operands: tuple[mir.Expr, ...],
     ) -> tuple[Binds, tuple[mir.Expr, ...]]:
         """Each operand under a name, so that it is worked out where the
         name is bound: what binds the names, and the operands as they are
@@ -834,37 +857,38 @@ class Owner:
         return tuple(binds), tuple(held)
 
     def passed(
-        self, arguments: tuple[Value, ...], lent: tuple[bool, ...]
+        self,
+        arguments: tuple[Value, ...],
+        lent: tuple[bool, ...],
     ) -> tuple[mir.Expr, ...]:
         """Arguments as the callee gets them: each as it is when it is lent,
         and the callee's to own otherwise."""
         return tuple(
-            a.expr if to else self.taken(a)
+            a.expr if to else self.for_new_owner(a)
             for a, to in zip(arguments, lent, strict=True)
         )
 
     def lends(self, argument: Value) -> bool:
         """Whether an argument is lent to its callee and not handed over. A
-        call hands over what it owns: a value it made, or a variable at its
-        last use. It lends what is lent to it, and a variable that is used
-        again later, read where it stands. Anything else is handed over as a
-        copy: a part of a variable at its last use is dropped with the
+        function hands over what it owns: a value it made, or a variable at
+        its last use. It lends what is lent to it, and a variable that is
+        used again later, read where it stands. Anything else is handed over
+        as a copy: a part of a variable at its last use is dropped with the
         variable, before the call."""
-        if not has_owner(argument.type):
+        if copied_freely(argument.type):
             return False
         if argument.lent:
             return True
-        stands = argument.stays and isinstance(argument.expr, mir.Local)
-        return stands and not self.owns(argument)
+        return argument.stays and isinstance(argument.expr, mir.Local)
 
     #
     # Ownership
     #
 
     def made(self, expr: mir.Expr) -> Value:
-        """A value the call just made, which it owns: whoever takes it next
-        owns it without counting, and if nobody does it is dropped."""
-        if not has_owner(expr.type):
+        """A value the function just made, which it owns: whoever takes it
+        next owns it without counting, and if nobody does it is dropped."""
+        if copied_freely(expr.type):
             return Value(expr)
         name = mir.Local(loc=expr.loc, type=expr.type, name=self.names.temporary())
         self.pending.append(name)
@@ -872,50 +896,55 @@ class Owner:
         return Value(own, name)
 
     def own(self, variable: Value) -> mir.Local | None:
-        """Note that the call owns a variable from its last use on."""
-        name = variable.expr
-        if not has_owner(name.type) or not isinstance(name, mir.Local):
+        """Note that the function owns a variable from its last use on."""
+        name = cast(mir.Local, variable.expr)
+        if copied_freely(name.type):
             return None
         self.pending.append(name)
         return name
 
     def owns(self, value: Value) -> bool:
-        """Whether this call owns a value and has yet to hand it on."""
-        return value.owned is not None and value.owned in self.pending
+        """Whether the function owns a value and has yet to hand it on."""
+        return value.owned in self.pending
 
-    def claim(self, value: Value) -> bool:
+    def claim(self, value: Value) -> mir.Local | None:
+        """The name the function owns a value by, which it no longer has to
+        hand on or drop; None when it does not own the value."""
         owned = value.owned
-        if owned is None or owned not in self.pending:
-            return False
+        if owned not in self.pending:
+            return None
         self.pending.remove(owned)
-        return True
+        return owned
 
-    def taken(self, value: Value) -> mir.Expr:
-        """A value for a new owner. One this call owns is handed over as it
-        is, and a number or a literal is nobody's to count. Of any other,
-        each block it holds counts one more owner."""
+    def for_new_owner(self, value: Value) -> mir.Expr:
+        """A value for a new owner. One the function owns is handed over as
+        it is, with no name of its own, and a number or a literal is
+        nobody's to count. Of any other, each block it holds counts one more
+        owner."""
         free = isinstance(value.expr, mir.Literal | mir.Constant)
-        if self.claim(value) or free or not has_owner(value.type):
+        if self.claim(value) is not None:
+            return unnamed(value.expr)
+        if free or copied_freely(value.type):
             return value.expr
         return mir.Dup(loc=value.expr.loc, type=value.type, value=value.expr)
 
-    def all_taken(self, values: tuple[Value, ...]) -> tuple[mir.Expr, ...]:
-        return tuple(map(self.taken, values))
+    def all_for_new_owners(self, values: tuple[Value, ...]) -> tuple[mir.Expr, ...]:
+        return tuple(map(self.for_new_owner, values))
 
     def handed_over(self, value: Value, mark: int) -> mir.Expr:
         """A value for someone else to own, once what was owned since a mark
         and handed to nobody is dropped."""
-        taken = self.taken(value)
+        taken = self.for_new_owner(value)
         return self.then_dropped(taken, self.drops_since(mark))
 
     def without_temporaries(self, value: Value, mark: int) -> Value:
         """Drop what was owned since a mark and handed to nobody, after a
-        value is worked out. A value this call does not own may be read out
-        of one of those, unless it is a number: then they are left for
+        value is worked out. A value the function does not own may be read
+        out of one of those, unless it is a number: then they are left for
         whoever takes the value, or for an expression around this one."""
         owned = value.owned
         left = tuple(o for o in self.pending[mark:] if o != owned)
-        if not left or (owned is None and has_owner(value.type)):
+        if not left or (owned is None and not copied_freely(value.type)):
             return value
         self.pending[mark:] = (o for o in self.pending[mark:] if o == owned)
         return replace(value, expr=self.then_dropped(value.expr, self.drops(left)))
@@ -944,9 +973,9 @@ class Owner:
         return self.drops(self.take_pending_since(mark))
 
     def drops_of_variables(self, variables: Iterable[Value]) -> tuple[mir.Expr, ...]:
-        """A lent variable is not this call's to drop."""
-        mine = (v.expr for v in variables if not v.lent)
-        return self.drops(name for name in mine if isinstance(name, mir.Local))
+        """A lent variable is not the function's to drop. What a closure
+        captured is never among them: it is no variable of the code."""
+        return self.drops(cast(mir.Local, v.expr) for v in variables if not v.lent)
 
     def drops(self, owned: Iterable[mir.Local]) -> tuple[mir.Expr, ...]:
         """What lets go of each name's value. One that holds no block has
@@ -963,17 +992,19 @@ class Value:
     """An elaborated expression, and whose its value is."""
 
     expr: mir.Expr
-    # The name this call owns the value as, while it has yet to hand it on or
-    # drop it: a value it just made, or a variable at its last use. Without
-    # it the value is read out of something that outlives the reading.
+    # The name the function owns the value as, while it has yet to hand it on
+    # or drop it: a value it just made, or a variable at its last use.
+    # Without it the value is read out of something that outlives the
+    # reading.
     owned: mir.Local | None = None
-    # Lent for this call: read here, owned and dropped by someone who
-    # outlives the call. A parameter the caller keeps, and what is read out
+    # Lent to the function: read here, owned and dropped by someone who
+    # outlives it. A parameter the caller keeps, and what is read out
     # of one.
     lent: bool = False
-    # A variable where it is mentioned and used again afterwards: it is
-    # still there when a call it is passed to returns, so the call may be
-    # lent it. A part read out of a variable at its last use is not.
+    # A variable not lent to the function, where it is mentioned and used
+    # again afterwards: it is still there when a call it is passed to
+    # returns, so the call may be lent it. A part read out of a variable at
+    # its last use is not.
     stays: bool = False
 
     @property
@@ -1024,11 +1055,6 @@ class Uses:
     # An expression, to the variables dropped on entry to it, which neither
     # it nor what follows uses: a branch, or a body and its parameters.
     dead: dict[int, tuple[str, ...]] = field(default_factory=dict[int, tuple[str, ...]])
-    # An `and` or an `or`, to the variables dropped when its right side is
-    # not evaluated.
-    skipped: dict[int, tuple[str, ...]] = field(
-        default_factory=dict[int, tuple[str, ...]]
-    )
     # A closure, to the variables it captures that are used last there.
     moved: dict[int, frozenset[str]] = field(default_factory=dict[int, frozenset[str]])
     # The body of a `let` or of an arm, to the names bound for it that it
@@ -1037,8 +1063,9 @@ class Uses:
     # The mentions that take a counted copy, since a later operand of an
     # expression around them hands the variable away.
     copied: set[int] = field(default_factory=set[int])
-    # Those of them that are an argument of a call, and are copied only for
-    # what follows the call: lent to the call, they need no copy.
+    # Those of them that are an argument of a call, or whose boxes an argument
+    # reads through, and are copied only for what follows the call: read where
+    # they stand, they need no copy.
     lendable: set[int] = field(default_factory=set[int])
     # The mentions of a variable as an operand after an operand of the same
     # expression that hands it away: a call must not be lent what it is also
@@ -1074,8 +1101,6 @@ class LastUses:
                 return self.before(init, self.before_bound(pattern, body, live))
             case hir.If():
                 return self.before_if(node, live)
-            case hir.Logical():
-                return self.before_logical(node, live)
             case hir.Match():
                 return self.before_match(node, live)
             case hir.Lambda():
@@ -1092,7 +1117,10 @@ class LastUses:
         return live | {variable}
 
     def before_bound(
-        self, pattern: hir.Pattern, body: hir.Expr, live: frozenset[Var]
+        self,
+        pattern: hir.Pattern,
+        body: hir.Expr,
+        live: frozenset[Var],
     ) -> frozenset[Var]:
         """What is live before a body, outside the names bound for it."""
         own = {n: Var(n) for n in bound_names(pattern)}
@@ -1107,11 +1135,6 @@ class LastUses:
         self.uses.dead[id(node.consequence)] = names_of(second - first)
         self.uses.dead[id(node.alternative)] = names_of(first - second)
         return self.before(node.condition, first | second)
-
-    def before_logical(self, node: hir.Logical, live: frozenset[Var]) -> frozenset[Var]:
-        inside = self.before(node.right, live)
-        self.uses.skipped[id(node)] = names_of(inside - live)
-        return self.before(node.left, inside)
 
     def before_match(self, node: hir.Match, live: frozenset[Var]) -> frozenset[Var]:
         befores = tuple(
@@ -1134,45 +1157,56 @@ class LastUses:
     def before_operands(self, node: hir.Expr, live: frozenset[Var]) -> frozenset[Var]:
         """Operands, last first. Whatever a later one uses and nothing after
         the whole does, it uses last; unless an earlier operand is the
-        variable itself. That one hands it on, and the later ones only read
-        it or count it: every operand is evaluated before the expression
-        takes any, so the reading comes first."""
-        operands = subexpressions(node)
+        variable itself, or what its boxes hold. That one hands it on, and
+        the later ones only read it or count it: every operand is evaluated
+        before the expression takes any, so the reading comes first."""
+        operands, lending = subexpressions(node), isinstance(node, hir.MethodCall)
         after, handed_on = live, self.handed_on(operands, live)
         for index, operand in reversed(tuple(enumerate(operands))):
             handed = frozenset(v for v, at in handed_on.items() if at < index)
             mine = next((v for v, at in handed_on.items() if at == index), None)
+            variable = self.variable_of(operand)
             if mine is not None and mine in live:
-                self.uses.last.add(id(operand))
+                self.uses.last.add(id(variable))
                 continue
             later = (live - after) - handed
             inner = replace(self, held=self.held | later)
             live = inner.before(operand, live | handed)
-            if isinstance(node, hir.MethodCall) and self.lends(operand, later | handed):
-                self.uses.lendable.add(id(operand))
-            if self.is_variable(operand) and self.scope[operand.name] in handed:
-                self.uses.also_handed.add(id(operand))
+            if variable is None:
+                continue
+            if lending and self.lendable(variable, later | handed):
+                self.uses.lendable.add(id(variable))
+            if self.scope[variable.name] in handed:
+                self.uses.also_handed.add(id(variable))
         return live
 
-    def lends(self, operand: hir.Expr, later: frozenset[Var]) -> bool:
-        """Whether an argument is a variable that is copied here only because
+    def lendable(self, variable: hir.Local, later: frozenset[Var]) -> bool:
+        """Whether the variable of an argument is copied here only because
         something after the call it is passed to hands it away."""
-        if not self.is_variable(operand):
-            return False
-        return id(operand) in self.uses.copied and self.scope[operand.name] not in later
+        copied = id(variable) in self.uses.copied
+        return copied and self.scope[variable.name] not in later
 
-    def is_variable(self, operand: hir.Expr) -> TypeIs[hir.Local]:
-        return isinstance(operand, hir.Local) and operand.name in self.scope
+    def variable_of(self, operand: hir.Expr) -> hir.Local | None:
+        """The variable an operand is, or whose boxes it reads through: `b`
+        of `b`, `b.*` and `b.*.*`."""
+        while isinstance(operand, hir.Deref):
+            operand = operand.operand
+        if isinstance(operand, hir.Local) and operand.name in self.scope:
+            return operand
+        return None
 
     def handed_on(
-        self, operands: tuple[hir.Expr, ...], after: frozenset[Var]
+        self,
+        operands: tuple[hir.Expr, ...],
+        after: frozenset[Var],
     ) -> dict[Var, int]:
-        """Each variable that is itself an operand and is not used after the
-        whole, to the first operand that is it."""
+        """Each variable that is itself an operand, or what its boxes hold,
+        and is not used after the whole, to the first operand that is it."""
         first: dict[Var, int] = {}
         for index, operand in enumerate(operands):
-            if self.is_variable(operand):
-                first.setdefault(self.scope[operand.name], index)
+            variable = self.variable_of(operand)
+            if variable is not None:
+                first.setdefault(self.scope[variable.name], index)
         return {v: at for v, at in first.items() if v not in after}
 
 
@@ -1229,22 +1263,12 @@ type Around = Callable[[mir.Expr], mir.Expr]
 
 type Binds = tuple[tuple[str, mir.Expr], ...]
 
-# The methods the compiler supplies that answer a new value, which the call
-# owns. What the others answer is a number, or is read out of the receiver.
-MAKERS = frozenset({"concat", "span", "make", "subspan"})
 
-
-def has_owner(type_: types.Type) -> bool:
-    """Whether a value of the type is owned: it may hold a block, or be
-    bytes in memory that are its owner's alone. A number, a Bool and `()`
-    are copied wherever they go."""
-    return not isinstance(type_, types.PrimitiveType) or type_ == types.TEXT
-
-
-def takes_receiver(method: Method | Builtin) -> bool:
-    if isinstance(method, Builtin):
-        return not method.static
-    return method.node.has_self
+def copied_freely(type_: types.Type) -> bool:
+    """Whether a value of the type is copied wherever it goes, and nobody
+    owns it: a number, a bool or `()`. Any other may hold a block, or be
+    bytes in memory that are its owner's alone."""
+    return isinstance(type_, types.PrimitiveType) and type_ != types.TEXT
 
 
 def names_fields(pattern: hir.Pattern) -> TypeIs[hir.FieldsPattern]:
@@ -1260,16 +1284,15 @@ def unbox(boxed: Value) -> Value:
     return Value(held, lent=boxed.lent)
 
 
-def unbox_fully(value: Value) -> Value:
-    while isinstance(value.type, types.BoxType):
-        value = unbox(value)
-    return value
-
-
 def unbox_to(value: Value, to: types.Type) -> Value:
     while value.type != to:
         value = unbox(value)
     return value
+
+
+def unnamed(value: mir.Expr) -> mir.Expr:
+    """A value just made, without the name it was owned by."""
+    return value.value if isinstance(value, mir.Own) else value
 
 
 def let(name: str, value: mir.Expr, body: mir.Expr) -> mir.Expr:
@@ -1292,7 +1315,10 @@ def sequence(effects: tuple[mir.Expr, ...], value: mir.Expr) -> mir.Expr:
 
 
 def take(
-    subject: str, tag: int | None, names: tuple[str | None, ...], body: mir.Expr
+    subject: str,
+    tag: int | None,
+    names: tuple[str | None, ...],
+    body: mir.Expr,
 ) -> mir.Expr:
     return mir.Take(
         loc=body.loc, type=body.type, subject=subject, tag=tag, names=names, body=body

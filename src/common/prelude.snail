@@ -1,231 +1,244 @@
 # What every module sees without importing it.
 
-export { Any, PartialEq, Eq, Display, Option, Pod }
+export { Type, PartialEq, Eq, Display, Option, Pod }
 import {
-    common.digits { Digits }
-    common.utf8 { Utf8 }
+    common.digits { signed, unsigned, float64, float32 }
+    common.utf8 { valid }
 }
 
-# Every type implements Any, so `T: Any` asks nothing of T.
-trait Any
+# Every type implements Type, so `T: Type` asks nothing of T.
+def Type := trait {};
 
 # `==` and `!=`: `a == b` calls `a.eq(b)` unless the builtins compare a and b
 # with one instruction.
-trait PartialEq =
-    def eq(self, other: Self) -> Bool
+def PartialEq := trait {
+    def eq(self, other: Self): bool;
 
-    def ne(self, other: Self) -> Bool = !self.eq(other)
+    def ne(self, other: Self): bool = !self.eq(other);
+};
 
 # An equality that is reflexive: every value equals itself. Floats are only
 # PartialEq, since NaN is not equal to NaN.
-trait Eq: PartialEq
+def Eq := trait: PartialEq {};
 
-impl Int8: PartialEq =
-    def eq(self, other: Int8) -> Bool = self == other
+impl i8: PartialEq {
+    def eq(self, other: i8): bool = self == other;
+}
 
-impl Int16: PartialEq =
-    def eq(self, other: Int16) -> Bool = self == other
+impl i16: PartialEq {
+    def eq(self, other: i16): bool = self == other;
+}
 
-impl Int32: PartialEq =
-    def eq(self, other: Int32) -> Bool = self == other
+impl i32: PartialEq {
+    def eq(self, other: i32): bool = self == other;
+}
 
-impl Int64: PartialEq =
-    def eq(self, other: Int64) -> Bool = self == other
+impl i64: PartialEq {
+    def eq(self, other: i64): bool = self == other;
+}
 
-impl UInt8: PartialEq =
-    def eq(self, other: UInt8) -> Bool = self == other
+impl u8: PartialEq {
+    def eq(self, other: u8): bool = self == other;
+}
 
-impl UInt16: PartialEq =
-    def eq(self, other: UInt16) -> Bool = self == other
+impl u16: PartialEq {
+    def eq(self, other: u16): bool = self == other;
+}
 
-impl UInt32: PartialEq =
-    def eq(self, other: UInt32) -> Bool = self == other
+impl u32: PartialEq {
+    def eq(self, other: u32): bool = self == other;
+}
 
-impl UInt64: PartialEq =
-    def eq(self, other: UInt64) -> Bool = self == other
+impl u64: PartialEq {
+    def eq(self, other: u64): bool = self == other;
+}
 
-impl USize: PartialEq =
-    def eq(self, other: USize) -> Bool = self == other
+impl usize: PartialEq {
+    def eq(self, other: usize): bool = self == other;
+}
 
-impl Bool: PartialEq =
-    def eq(self, other: Bool) -> Bool = self == other
+impl bool: PartialEq {
+    def eq(self, other: bool): bool = self == other;
+}
 
-impl Float32: PartialEq =
-    def eq(self, other: Float32) -> Bool = self == other
+impl f32: PartialEq {
+    def eq(self, other: f32): bool = self == other;
+}
 
-impl Float64: PartialEq =
-    def eq(self, other: Float64) -> Bool = self == other
+impl f64: PartialEq {
+    def eq(self, other: f64): bool = self == other;
+}
 
-impl Int8: Eq
+impl i8: Eq {}
 
-impl Int16: Eq
+impl i16: Eq {}
 
-impl Int32: Eq
+impl i32: Eq {}
 
-impl Int64: Eq
+impl i64: Eq {}
 
-impl UInt8: Eq
+impl u8: Eq {}
 
-impl UInt16: Eq
+impl u16: Eq {}
 
-impl UInt32: Eq
+impl u32: Eq {}
 
-impl UInt64: Eq
+impl u64: Eq {}
 
-impl USize: Eq
+impl usize: Eq {}
 
-impl Bool: Eq
+impl bool: Eq {}
 
-impl Unit: PartialEq =
-    def eq(self, other: Unit) -> Bool = true
+impl unit: PartialEq {
+    def eq(self, other: unit): bool = true;
+}
 
-impl Unit: Eq
+impl unit: Eq {}
 
-impl Text: PartialEq =
-    def eq(self, other: Text) -> Bool = self.utf8() == other.utf8()
+impl string: PartialEq {
+    def eq(self, other: string): bool = self.utf8() == other.utf8();
+}
 
-impl Text: Eq
+impl string: Eq {}
 
 # Spans are equal when their elements are, in order.
-for<T: PartialEq>
-impl Span<T>: PartialEq =
-    def eq(self, other: Span<T>) -> Bool = self.len() == other.len() and Spans.equal_from(self, other, 0)
+for[T: PartialEq]
+impl Span(T): PartialEq {
+    def eq(self, other: Span(T)): bool = self.len() == other.len() and equal_spans_from(self, other, 0);
+}
 
-for<T: Eq>
-impl Span<T>: Eq
+for[T: Eq]
+impl Span(T): Eq {}
 
 # Arrays are equal when their elements are, in order.
-for<T: PartialEq, n: USize>
-impl Arr<T, n>: PartialEq =
-    def eq(self, other: Arr<T, n>) -> Bool = Arrays.equal_from(self, other, 0)
+for[T: PartialEq, n: usize]
+impl Arr(T, n): PartialEq {
+    def eq(self, other: Arr(T, n)): bool = equal_arrays_from(self, other, 0);
+}
 
-for<T: Eq, n: USize>
-impl Arr<T, n>: Eq
+for[T: Eq, n: usize]
+impl Arr(T, n): Eq {}
 
-# Boxes are equal when what they hold is.
-for<T: PartialEq>
-impl &T: PartialEq =
-    def eq(self, other: &T) -> Bool = self.* == other.*
+for[T: PartialEq]
+impl &T: PartialEq {
+    def eq(self, other: &T): bool = self.* == other.*;
+}
 
-for<T: Eq>
-impl &T: Eq
-
-struct Spans
-
-impl Spans =
-    def equal_from<T: PartialEq>(left: Span<T>, right: Span<T>, index: USize) -> Bool =
-        if index == left.len() then true
-        else left[index] == right[index] and Spans.equal_from(left, right, index + 1)
-
-struct Arrays
-
-impl Arrays =
-    def equal_from<T: PartialEq, n: USize>(
-        left: Arr<T, n>,
-        right: Arr<T, n>,
-        index: USize,
-    ) -> Bool =
-        if index == n then true
-        else left[index] == right[index] and Arrays.equal_from(left, right, index + 1)
+for[T: Eq]
+impl &T: Eq {}
 
 # Plain old data: a type that is its bytes and nothing else. Every pattern of
 # bits is one of its values, and no byte of it is padding or an address.
 #
 # The integers and the floats are Pod. So is an array of Pod elements, and a
 # record whose fields are Pod and leave no gap between them. A struct of such
-# fields says so with `derive(Pod)`. `Bool` is not: only two of its patterns
+# fields is Pod, when it has no type parameters. `bool` is not: only two of its patterns
 # are values. Nothing that holds a box, a span or a text is.
 #
-# `value.cast::<To>()` is the same bytes as a value of another Pod type of the
-# same size: `1.0.cast::<UInt64>()` is the bits of a Float64. A const is Pod.
-trait Pod
+# `value.cast(To)` is the same bytes as a value of another Pod type of the
+# same size: `1.0.cast(u64)` is the bits of an f64. A const is Pod.
+def Pod := trait {};
 
-impl Int8: Pod
+impl i8: Pod {}
 
-impl Int16: Pod
+impl i16: Pod {}
 
-impl Int32: Pod
+impl i32: Pod {}
 
-impl Int64: Pod
+impl i64: Pod {}
 
-impl UInt8: Pod
+impl u8: Pod {}
 
-impl UInt16: Pod
+impl u16: Pod {}
 
-impl UInt32: Pod
+impl u32: Pod {}
 
-impl UInt64: Pod
+impl u64: Pod {}
 
-impl USize: Pod
+impl usize: Pod {}
 
-impl Float32: Pod
+impl f32: Pod {}
 
-impl Float64: Pod
+impl f64: Pod {}
 
-# An array of plain data is plain data.
-for<T: Pod, n: USize>
-impl Arr<T, n>: Pod
+for[T: Pod, n: usize]
+impl Arr(T, n): Pod {}
 
 # A value, or nothing: what an operation answers when it may have no answer.
-enum Option<T: Any> = None | Some { value: T }
-derive(PartialEq, Eq)
+def Option(T: Type) := enum { None, Some { value: T } };
 
-impl Text =
+impl string {
     # The text whose UTF-8 is a span of bytes, which it shares, or nothing
     # when the bytes are not well-formed UTF-8. `text.utf8()` is its inverse.
-    def try_from_utf8(bytes: Span<UInt8>) -> Option<Text> =
-        if Utf8.valid(bytes) then Option.Some { value = Text(bytes) }
-        else Option.None
+    def try_from_utf8(bytes: Span(u8)): Option(string) = if (valid(bytes)) { .Some { value = string(bytes) } } else { .None };
+}
 
 # What `fmt` can hold: `fmt("n = {}\n", n)` puts `n.display()` where the `{}`
 # is. A type displays itself through its parts:
-# `def display(self) -> Text = fmt("({}, {})", self.x, self.y)`.
-trait Display =
-    # This value as text.
-    def display(self) -> Text
+# `def display(self): string = fmt("({}, {})", self.x, self.y);`.
+def Display := trait {
+    def display(self): string;
+};
 
-impl Text: Display =
-    def display(self) -> Text = self
+impl string: Display {
+    def display(self): string = self;
+}
 
-# A box displays as what it holds.
-for<T: Display>
-impl &T: Display =
-    def display(self) -> Text = self.*.display()
+for[T: Display]
+impl &T: Display {
+    def display(self): string = self.*.display();
+}
 
-impl Bool: Display =
-    def display(self) -> Text =
-        if self then "true"
-        else "false"
+impl bool: Display {
+    def display(self): string = if (self) { "true" } else { "false" };
+}
 
-impl Int8: Display =
-    def display(self) -> Text = Digits.signed(Int64(self))
+impl i8: Display {
+    def display(self): string = signed(i64(self));
+}
 
-impl Int16: Display =
-    def display(self) -> Text = Digits.signed(Int64(self))
+impl i16: Display {
+    def display(self): string = signed(i64(self));
+}
 
-impl Int32: Display =
-    def display(self) -> Text = Digits.signed(Int64(self))
+impl i32: Display {
+    def display(self): string = signed(i64(self));
+}
 
-impl Int64: Display =
-    def display(self) -> Text = Digits.signed(self)
+impl i64: Display {
+    def display(self): string = signed(self);
+}
 
-impl UInt8: Display =
-    def display(self) -> Text = Digits.unsigned(UInt64(self))
+impl u8: Display {
+    def display(self): string = unsigned(u64(self));
+}
 
-impl UInt16: Display =
-    def display(self) -> Text = Digits.unsigned(UInt64(self))
+impl u16: Display {
+    def display(self): string = unsigned(u64(self));
+}
 
-impl UInt32: Display =
-    def display(self) -> Text = Digits.unsigned(UInt64(self))
+impl u32: Display {
+    def display(self): string = unsigned(u64(self));
+}
 
-impl UInt64: Display =
-    def display(self) -> Text = Digits.unsigned(self)
+impl u64: Display {
+    def display(self): string = unsigned(self);
+}
 
-impl USize: Display =
-    def display(self) -> Text = Digits.unsigned(UInt64(self))
+impl usize: Display {
+    def display(self): string = unsigned(u64(self));
+}
 
-impl Float32: Display =
-    def display(self) -> Text = Digits.float32(self)
+impl f32: Display {
+    def display(self): string = float32(self);
+}
 
-impl Float64: Display =
-    def display(self) -> Text = Digits.float64(self)
+impl f64: Display {
+    def display(self): string = float64(self);
+}
+
+for[T: PartialEq]
+def equal_spans_from(left: Span(T), right: Span(T), index: usize): bool = if (index == left.len()) { true } else { left[index] == right[index] and equal_spans_from(left, right, index + 1) };
+
+for[T: PartialEq, n: usize]
+def equal_arrays_from(left: Arr(T, n), right: Arr(T, n), index: usize): bool = if (index == n) { true } else { left[index] == right[index] and equal_arrays_from(left, right, index + 1) };

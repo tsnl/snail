@@ -5,9 +5,10 @@ are settled here because they are properties of where an expression sits or of
 the executable as a whole:
 
 - A call in tail position becomes `return_call`, so recursion runs in constant
-  stack. Recursion is the language's only loop, which makes this required. A
-  tail call first gives up its frame: it moves the memory arguments it put in
-  the next frame down over its own, and resets the stack pointer.
+  stack. Recursion is the language's only loop, which makes this required. In
+  a function with a frame, it first gives the frame up, resetting the stack
+  pointer; lowering has already worked out what it passes, where that outlives
+  the frame.
 - A `let` or sequence in operand position is wrapped in a block; in a body or a
   branch, its instructions run in line.
 - A `let` gets a Wasm local of its own. A Wasm local belongs to its whole
@@ -18,14 +19,12 @@ the executable as a whole:
   host code allocates.
 """
 
-import dataclasses
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import cast
 
 from . import lir
 
-__all__ = ["STACK_BYTES", "emit"]
+__all__ = ["emit"]
 
 
 #
@@ -48,7 +47,7 @@ def emit(executable: lir.Executable) -> str:
         memory.runtime(),
         *(emit_function(f, memory) for f in functions if f.link_name is None),
     )
-    return "(module\n" + "\n".join(s for s in sections if s) + ")\n"
+    return "(module\n" + "\n".join(sections) + ")\n"
 
 
 @dataclass(frozen=True)
@@ -63,32 +62,32 @@ class Memory:
 
     @staticmethod
     def of(executable: lir.Executable) -> Memory:
-        lists = round_up(executable.data_end, 16)
-        stack = lists + LISTS * word_bytes(executable.pointer)
+        """The allocator keeps a list of free blocks for each bit of an
+        address, a word each."""
+        lists = lir.round_up(lir.data_end(executable.data), 16)
+        word = lir.word_size(executable.pointer)
+        stack = lists + 8 * word * word
         return Memory(executable.pointer, lists, stack, stack + STACK_BYTES)
 
     def fields(self) -> tuple[str, ...]:
         p = self.pointer
-        index = "i64 " if p == "i64" else ""
         return (
-            f'(memory (export "memory") {index}{self.heap // PAGE + 1})',
+            f'(memory (export "memory") {p} {self.heap // PAGE + 1})',
             f"(global {SP} (mut {p}) ({p}.const {self.stack}))",
             f"(global {HEAP} (mut {p}) ({p}.const {self.heap}))",
         )
 
     def runtime(self) -> str:
-        word = word_bytes(self.pointer)
-        return (
-            RUNTIME.replace("LISTS", str(self.lists))
-            .replace("WORD", str(word))
-            .replace("SHIFT", str(3 if word == 8 else 2))
-            .replace("BITS", str(8 * word))
-            .replace("PTR", self.pointer)
+        word = lir.word_size(self.pointer)
+        return RUNTIME.format(
+            p=self.pointer,
+            word=word,
+            header=2 * word,
+            bits=8 * word,
+            shift=word.bit_length() - 1,
+            lists=self.lists,
+            stack=self.stack,
         )
-
-
-def word_bytes(pointer: lir.ValType) -> int:
-    return 8 if pointer == "i64" else 4
 
 
 def table_fields(table: tuple[str, ...]) -> tuple[str, ...]:
@@ -114,19 +113,20 @@ PAGE = 65536
 SP = '$"@sp"'
 HEAP = '$"@heap"'
 BASE = '$"@base"'
+RESULT = '$"@result"'
+LEAVE_FRAME = f"(global.set {SP} (local.get {BASE}))"
 
-# How many lists of free blocks the allocator keeps: one for each power of
-# two a block's size can be.
-LISTS = 64
-
-# The allocator and the counting of owners. PTR is the pointer type, WORD its
-# size in bytes, BITS in bits, SHIFT the log of WORD, and LISTS the address of
-# the lists of free blocks.
+# The allocator and the counting of owners. `p` is the pointer type, `word`
+# its size in bytes, `bits` in bits, `shift` the log of `word`, `header` the
+# two words a boxed array starts with, `lists` the address of the lists of
+# free blocks, and `stack` where they end.
 #
 # A block's size is rounded up to a power of two, 16 at least, and each size
 # has a list of the blocks freed at it, linked through their first words. An
-# empty list takes a block from the end of the heap, growing the memory.
-# Whoever frees a block says its size, so a block carries none.
+# empty list takes a block from the end of the heap, growing the memory. A
+# size of more than half the addresses has no list, and traps, as does a
+# block past the last address. Whoever frees a block says its size, so a
+# block carries none.
 #
 # A counted block starts with its count of owners. A count of -1 marks data
 # the executable came with, which is never freed. `@last` gives up one owner and
@@ -136,89 +136,91 @@ LISTS = 64
 # blocks are allocated and not freed, which a program ends with at 0.
 RUNTIME = """\
 (global $"@live" (mut i32) (i32.const 0))
-(func $"@list" (param $size PTR) (result PTR)
-  (PTR.add
-    (PTR.const LISTS)
-    (PTR.shl
-      (PTR.sub
-        (PTR.const BITS)
-        (PTR.clz
-          (PTR.sub
+(func $"@list" (param $size {p}) (result {p})
+  ({p}.add
+    ({p}.const {lists})
+    ({p}.shl
+      ({p}.sub
+        ({p}.const {bits})
+        ({p}.clz
+          ({p}.sub
             (select
               (local.get $size)
-              (PTR.const 16)
-              (PTR.gt_u (local.get $size) (PTR.const 16)))
-            (PTR.const 1))))
-      (PTR.const SHIFT))))
-(func $"@alloc" (param $size PTR) (result PTR)
-  (local $list PTR)
-  (local $at PTR)
-  (local $end PTR)
+              ({p}.const 16)
+              ({p}.gt_u (local.get $size) ({p}.const 16)))
+            ({p}.const 1))))
+      ({p}.const {shift}))))
+(func $"@alloc" (param $size {p}) (result {p})
+  (local $list {p})
+  (local $at {p})
+  (local $end {p})
   (global.set $"@live" (i32.add (global.get $"@live") (i32.const 1)))
   (local.set $list (call $"@list" (local.get $size)))
-  (local.set $at (PTR.load (local.get $list)))
-  (if (PTR.ne (local.get $at) (PTR.const 0))
+  (if ({p}.ge_u (local.get $list) ({p}.const {stack})) (then (unreachable)))
+  (local.set $at ({p}.load (local.get $list)))
+  (if ({p}.ne (local.get $at) ({p}.const 0))
     (then
-      (PTR.store (local.get $list) (PTR.load (local.get $at)))
+      ({p}.store (local.get $list) ({p}.load (local.get $at)))
       (return (local.get $at))))
   (local.set $at (global.get $"@heap"))
   (local.set $end
-    (PTR.add
+    ({p}.add
       (local.get $at)
-      (PTR.shl
-        (PTR.const 1)
-        (PTR.shr_u (PTR.sub (local.get $list) (PTR.const LISTS)) (PTR.const SHIFT)))))
-  (if (PTR.gt_u
-        (PTR.shr_u (PTR.add (local.get $end) (PTR.const 65535)) (PTR.const 16))
+      ({p}.shl
+        ({p}.const 1)
+        ({p}.shr_u ({p}.sub (local.get $list) ({p}.const {lists})) ({p}.const {shift})))))
+  (if ({p}.lt_u (local.get $end) (local.get $at)) (then (unreachable)))
+  (if ({p}.gt_u
+        ({p}.shr_u ({p}.add (local.get $end) ({p}.const 65535)) ({p}.const 16))
         (memory.size))
     (then
-      (if (PTR.eq
+      (if ({p}.eq
             (memory.grow
-              (PTR.sub
-                (PTR.shr_u (PTR.add (local.get $end) (PTR.const 65535)) (PTR.const 16))
+              ({p}.sub
+                ({p}.shr_u ({p}.add (local.get $end) ({p}.const 65535)) ({p}.const 16))
                 (memory.size)))
-            (PTR.const -1))
+            ({p}.const -1))
         (then (unreachable)))))
   (global.set $"@heap" (local.get $end))
   (local.get $at))
-(func $"@free" (param $at PTR) (param $size PTR)
-  (local $list PTR)
+(func $"@free" (param $at {p}) (param $size {p})
+  (local $list {p})
   (global.set $"@live" (i32.sub (global.get $"@live") (i32.const 1)))
   (local.set $list (call $"@list" (local.get $size)))
-  (PTR.store (local.get $at) (PTR.load (local.get $list)))
-  (PTR.store (local.get $list) (local.get $at)))
-(func $"@retain" (param $at PTR)
-  (if (PTR.eqz (local.get $at)) (then (return)))
-  (if (PTR.lt_s (PTR.load (local.get $at)) (PTR.const 0)) (then (return)))
-  (PTR.store (local.get $at) (PTR.add (PTR.load (local.get $at)) (PTR.const 1))))
-(func $"@last" (param $at PTR) (result i32)
-  (local $count PTR)
-  (if (PTR.eqz (local.get $at)) (then (return (i32.const 0))))
-  (local.set $count (PTR.load (local.get $at)))
-  (if (PTR.lt_s (local.get $count) (PTR.const 0)) (then (return (i32.const 0))))
-  (if (PTR.eqz (local.get $count)) (then (unreachable)))
-  (local.set $count (PTR.sub (local.get $count) (PTR.const 1)))
-  (PTR.store (local.get $at) (local.get $count))
-  (PTR.eqz (local.get $count)))
-(func $"@release.env" (param $env PTR)
+  ({p}.store (local.get $at) ({p}.load (local.get $list)))
+  ({p}.store (local.get $list) (local.get $at)))
+(func $"@retain" (param $at {p})
+  (if ({p}.eqz (local.get $at)) (then (return)))
+  (if ({p}.lt_s ({p}.load (local.get $at)) ({p}.const 0)) (then (return)))
+  ({p}.store (local.get $at) ({p}.add ({p}.load (local.get $at)) ({p}.const 1))))
+(func $"@last" (param $at {p}) (result i32)
+  (local $count {p})
+  (if ({p}.eqz (local.get $at)) (then (return (i32.const 0))))
+  (local.set $count ({p}.load (local.get $at)))
+  (if ({p}.lt_s (local.get $count) ({p}.const 0)) (then (return (i32.const 0))))
+  (if ({p}.eqz (local.get $count)) (then (unreachable)))
+  (local.set $count ({p}.sub (local.get $count) ({p}.const 1)))
+  ({p}.store (local.get $at) (local.get $count))
+  ({p}.eqz (local.get $count)))
+(func $"@release.env" (param $env {p})
   (if (call $"@last" (local.get $env))
     (then
-      (return_call_indirect (param PTR)
+      (return_call_indirect (param {p})
         (local.get $env)
-        (i32.load offset=WORD (local.get $env))))))
-(func $"@alloc_bytes" (export "snail_alloc_bytes") (param $length PTR) (result PTR)
-  (local $box PTR)
+        (i32.load offset={word} (local.get $env))))))
+(func $"@alloc_bytes" (export "snail_alloc_bytes") (param $length {p}) (result {p})
+  (local $box {p})
   (local.set $box
-    (call $"@alloc" (PTR.add (local.get $length) (PTR.const 16))))
-  (PTR.store (local.get $box) (PTR.const 1))
-  (PTR.store offset=WORD (local.get $box) (local.get $length))
+    (call $"@alloc" ({p}.add (local.get $length) ({p}.const {header}))))
+  ({p}.store (local.get $box) ({p}.const 1))
+  ({p}.store offset={word} (local.get $box) (local.get $length))
   (local.get $box))
 (func (export "snail_live_blocks") (result i32)
   (global.get $"@live"))"""
 
 
 def emit_import(function: lir.Function) -> str:
-    """Import an extern. A Unit result is the i32 a JS `undefined` converts to: 0."""
+    """Import an extern by the name the runtime knows it by."""
     assert function.link_name is not None
     return (
         f'(import "snail_runtime" {quoted(function.link_name)} '
@@ -226,46 +228,25 @@ def emit_import(function: lir.Function) -> str:
     )
 
 
-@dataclass
+@dataclass(frozen=True)
 class Context:
     """What an expression's place in its function decides: the pointer type,
-    where the stack ends, the function's frame, and the locals that printing
-    it has needed so far."""
+    where the stack ends, and the function's frame."""
 
     pointer: lir.ValType
     limit: int
     frame: int
-    temporaries: list[tuple[str, lir.Type]] = field(
-        default_factory=lambda: list[tuple[str, lir.Type]]()
-    )
-
-    def temporary(self, type_: lir.Type) -> str:
-        name = f"@tail.{len(self.temporaries)}"
-        self.temporaries.append((name, type_))
-        return name
-
-    def base(self) -> str:
-        return f"(local.get {BASE})" if self.frame else f"(global.get {SP})"
-
-    def top(self) -> str:
-        if not self.frame:
-            return f"(global.get {SP})"
-        p = self.pointer
-        return f"({p}.add (local.get {BASE}) ({p}.const {self.frame}))"
 
 
 def emit_function(function: lir.Function, memory: Memory) -> str:
     assert function.body is not None
     context = Context(memory.pointer, memory.heap, function.frame)
-    scoped = Renaming({p.name for p in function.parameters}).rename(function.body, {})
-    body = instructions_for(scoped, True, context)
+    renaming = Renaming({p.name for p in function.parameters})
+    body = instructions_for(renaming.rename(function.body, {}), True, context)
+    locals_ = {n: t for n, t in renaming.bound.items() if not isinstance(t, lir.Empty)}
     if function.frame:
-        body = (*enter_frame(context), *body, *leave_frame(function.result))
-    locals_ = {
-        **{n: t for n, t in bound_locals(scoped) if not isinstance(t, lir.Empty)},
-        **dict(context.temporaries),
-        **frame_locals(function, memory.pointer),
-    }
+        body, held = framed(body, function.result, context)
+        locals_ |= held
     spelled = "".join(
         f"\n  (local {identifier(n)} {value_type(t)})" for n, t in locals_.items()
     )
@@ -287,20 +268,18 @@ def enter_frame(context: Context) -> tuple[str, ...]:
     )
 
 
-def leave_frame(result: lir.Type) -> tuple[str, ...]:
-    """Give the frame back, keeping the result that is on Wasm's stack."""
-    leave = f"(global.set {SP} (local.get {BASE}))"
+def framed(
+    body: tuple[str, ...],
+    result: lir.Type,
+    context: Context,
+) -> tuple[tuple[str, ...], dict[str, lir.Type]]:
+    """A body that takes a frame and gives it back, keeping the result that
+    is on Wasm's stack; and the locals that needs."""
+    base: dict[str, lir.Type] = {"@base": lir.Scalar(context.pointer)}
     if isinstance(result, lir.Empty):
-        return (leave,)
-    return '(local.set $"@result")', leave, '(local.get $"@result")'
-
-
-def frame_locals(function: lir.Function, pointer: lir.ValType) -> dict[str, lir.Type]:
-    if not function.frame:
-        return {}
-    if isinstance(function.result, lir.Empty):
-        return {"@base": lir.Scalar(pointer)}
-    return {"@base": lir.Scalar(pointer), "@result": function.result}
+        return (*enter_frame(context), *body, LEAVE_FRAME), base
+    kept = (f"(local.set {RESULT})", LEAVE_FRAME, f"(local.get {RESULT})")
+    return (*enter_frame(context), *body, *kept), {**base, "@result": result}
 
 
 @dataclass
@@ -309,10 +288,12 @@ class Renaming:
 
     A `let` binds its name in its body alone, so one function may bind a name
     twice, even at two types: `f(1)(2)` binds `closure@1:1` for each call. The
-    first binding of a name keeps it; a later one is numbered.
+    first binding of a name keeps it; a later one is numbered. `bound` is each
+    name bound, and its type.
     """
 
     taken: set[str]
+    bound: dict[str, lir.Type] = field(default_factory=dict[str, lir.Type])
 
     def fresh(self, name: str) -> str:
         count, candidate = 1, name
@@ -329,6 +310,7 @@ class Renaming:
             case lir.Let(name=name, value=value, body=inner):
                 value = self.rename(value, names)
                 bound = self.fresh(name)
+                self.bound[bound] = value.type
                 inside = self.rename(inner, {**names, name: bound})
                 return lir.Let(bound, value, inside)
             case _:
@@ -339,7 +321,6 @@ def signature(function: lir.Function) -> str:
     parameters = " ".join(
         f"(param {identifier(p.name)} {value_type(p.type)})"
         for p in function.parameters
-        if not isinstance(p.type, lir.Empty)
     )
     return f"{parameters}{result_clause(function.result)}"
 
@@ -377,94 +358,36 @@ def instructions_for(expr: lir.Expr, tail: bool, context: Context) -> tuple[str,
             )
         case lir.Call(into=into) | lir.CallIndirect(into=into) if into is not None:
             # The callee writes its result at `into`, which is the call's value.
-            made = call_instruction(expr, "call", (*expr.arguments, into), context)
+            made = call_instruction(expr, "call", context)
             return (made, *instructions_for(into, False, context))
-        case lir.Call() | lir.CallIndirect() if tail and (context.frame or expr.homes):
-            return tail_call(expr, context)
+        case lir.Call() | lir.CallIndirect() if tail and context.frame:
+            return framed_tail_call(expr, context)
         case _:
             return (one_instruction(expr, tail, context),)
 
 
-def tail_call(expr: lir.Call | lir.CallIndirect, context: Context) -> tuple[str, ...]:
-    """Give up the frame, then `return_call`.
-
-    Arguments are computed first, while the frame they may read is whole. A
-    memory argument is the address of a value that may be in this frame, so
-    each is copied past the frame, and from there down into the room the
-    callee's frame keeps for it, whose address is passed instead. An argument
-    that is this function's own parameter for the same room stays where it is.
-    """
-    before, held = held_operands(expr, context)
-    passed = held[:-1] if isinstance(expr, lir.CallIndirect) else held
-    moves, spelled = moved_to_homes(expr, passed, context)
-    leave = (f"(global.set {SP} (local.get {BASE}))",) if context.frame else ()
-    if isinstance(expr, lir.CallIndirect):
-        expr = replace(expr, index=held[-1])
-    made = call_instruction(expr, "return_call", passed, context, spelled)
-    return (*before, *moves, *leave, made)
-
-
-def held_operands(
-    expr: lir.Call | lir.CallIndirect, context: Context
-) -> tuple[tuple[str, ...], tuple[lir.Expr, ...]]:
-    """A call's arguments, and the index of one through the table, each
-    computed into a local unless nothing could change it: what computes them,
-    and what then reads them. One of size zero is only computed."""
+def framed_tail_call(
+    expr: lir.Call | lir.CallIndirect,
+    context: Context,
+) -> tuple[str, ...]:
+    """Give the frame up, then call. Lowering has worked out every operand
+    before, so none reads the frame or calls what would take its place."""
     index = (expr.index,) if isinstance(expr, lir.CallIndirect) else ()
-    before: list[str] = []
-    held: list[lir.Expr] = []
-    for argument in (*expr.arguments, *index):
-        if isinstance(argument.type, lir.Empty):
-            before.extend(run_for_effects(argument, context))
-        elif isinstance(argument, lir.Local | lir.Const):
-            held.append(argument)
-        else:
-            name = context.temporary(argument.type)
-            before.append(
-                f"(local.set {identifier(name)} {operand(argument, context)})"
-            )
-            held.append(lir.Local(name, argument.type))
-    return tuple(before), tuple(held)
-
-
-def moved_to_homes(
-    expr: lir.Call | lir.CallIndirect, passed: tuple[lir.Expr, ...], context: Context
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Move each memory argument to its home in the callee's frame: the
-    copies, and the arguments as they are then passed. Every one is copied
-    out past the frame before any is copied down, so none is overwritten
-    before it is read."""
-    p = context.pointer
-    spelled = tuple(operand(a, context) for a in passed)
-    stored = [i for i, a in enumerate(expr.arguments) if not is_empty(a)]
-    moving = tuple((stored.index(h.argument), h) for h in expr.homes if not h.kept)
-    aside = {at: address_plus(context.top(), home.offset, p) for at, home in moving}
-    rooms = {at: address_plus(context.base(), home.offset, p) for at, home in moving}
-    out = tuple(
-        f"(memory.copy {aside[at]} {spelled[at]} ({p}.const {home.size}))"
-        for at, home in moving
+    assert all(
+        isinstance(o, lir.Local | lir.Const | lir.Frame | lir.Nothing)
+        for o in (*expr.arguments, *index)
     )
-    down = tuple(
-        f"(memory.copy {rooms[at]} {aside[at]} ({p}.const {home.size}))"
-        for at, home in moving
-    )
-    return (*out, *down), tuple(rooms.get(i, s) for i, s in enumerate(spelled))
-
-
-def is_empty(expr: lir.Expr) -> bool:
-    return isinstance(expr.type, lir.Empty)
+    return LEAVE_FRAME, one_instruction(expr, True, context)
 
 
 def call_instruction(
     expr: lir.Call | lir.CallIndirect,
     how: str,
-    arguments: tuple[lir.Expr, ...],
     context: Context,
-    given: tuple[str, ...] | None = None,
 ) -> str:
-    """A call instruction; a call through the table spells its type in line.
-    `given` are the arguments already spelled, when the caller changed some."""
-    spelled = operands(arguments, context) if given is None else " ".join(given)
+    """A call instruction; a call through the table spells its type in line."""
+    arguments = expr.arguments if expr.into is None else (*expr.arguments, expr.into)
+    spelled = operands(arguments, context)
     if isinstance(expr, lir.Call):
         return f"({how} {identifier(expr.function)} {spelled})"
     taken = " ".join(
@@ -489,8 +412,6 @@ def operand(expr: lir.Expr, context: Context) -> str:
     instructions = instructions_for(expr, False, context)
     if len(instructions) == 1:
         return instructions[0]
-    if not instructions:
-        return "(nop)"
     return f"(block{result_clause(expr.type)}\n{indented(instructions)})"
 
 
@@ -511,7 +432,7 @@ def one_instruction(expr: lir.Expr, tail: bool, context: Context) -> str:
             return template.format(*(operand(v, context) for v in values))
         case lir.Call() | lir.CallIndirect():
             how = "return_call" if tail else "call"
-            return call_instruction(expr, how, expr.arguments, context)
+            return call_instruction(expr, how, context)
         case lir.FunctionIndex(index=index):
             return f"(i32.const {index})"
         case lir.Load(address=address, offset=offset):
@@ -520,13 +441,18 @@ def one_instruction(expr: lir.Expr, tail: bool, context: Context) -> str:
             return store_instruction(expr, context)
         case lir.Copy(target=target, source=source, size=size):
             to, from_ = operand(target, context), operand(source, context)
-            return f"(memory.copy {to} {from_} ({p}.const {size}))"
+            count = (
+                f"({p}.const {size})"
+                if isinstance(size, int)
+                else operand(size, context)
+            )
+            return f"(memory.copy {to} {from_} {count})"
         case lir.Frame(offset=offset):
             return address_plus(f"(local.get {BASE})", offset, p)
         case lir.Unreachable():
             return "(unreachable)"
         case lir.Let() | lir.Seq():
-            return operand(expr, context)
+            raise AssertionError("instructions_for runs these in line")
 
 
 def if_instruction(expr: lir.If, tail: bool, context: Context) -> str:
@@ -562,27 +488,6 @@ def address_plus(address: str, offset: int, pointer: lir.ValType) -> str:
     return (
         f"({pointer}.add {address} ({pointer}.const {offset}))" if offset else address
     )
-
-
-def bound_locals(expr: lir.Expr) -> Iterator[tuple[str, lir.Type]]:
-    """Every local a body binds, with its type."""
-    if isinstance(expr, lir.Let):
-        yield expr.name, expr.value.type
-    for child in subexpressions(expr):
-        yield from bound_locals(child)
-
-
-def subexpressions(expr: lir.Expr) -> tuple[lir.Expr, ...]:
-    """The expressions directly inside one."""
-    found: list[lir.Expr] = []
-    for f in dataclasses.fields(expr):
-        value = cast(object, getattr(expr, f.name))
-        if isinstance(value, lir.EXPRESSIONS):
-            found.append(value)
-        elif isinstance(value, tuple):
-            items = cast(tuple[object, ...], value)
-            found.extend(i for i in items if isinstance(i, lir.EXPRESSIONS))
-    return tuple(found)
 
 
 #
@@ -623,7 +528,3 @@ def operands(exprs: tuple[lir.Expr, ...], context: Context) -> str:
 def indented(lines: tuple[str, ...], depth: int = 1) -> str:
     prefix = "  " * depth
     return "\n".join(prefix + line.replace("\n", "\n" + prefix) for line in lines)
-
-
-def round_up(value: int, to: int) -> int:
-    return (value + to - 1) // to * to

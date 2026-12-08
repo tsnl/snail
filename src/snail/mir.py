@@ -2,7 +2,7 @@
 of Perceus (Reinking, Xie, de Moura and Leijen, 2021), written into the tree.
 
 A value has one owner at a time: a variable, or the name `Own` gives a value
-where a call makes it. An expression reads its operands or takes them. What
+where the function makes it. An expression reads its operands or takes them. What
 takes a value owns it from then on: a new value takes its parts, a method the
 arguments it is not lent, a variable what it is bound to, and the caller the
 result. A value that stays whose it was is taken as a `Dup` of it, which
@@ -68,9 +68,10 @@ def format_mir(program: Program) -> str:
 
 @dataclass(frozen=True)
 class Program:
-    """Every method, by its definition and by which of its arguments it is
-    lent, and every const's value by its declaration."""
+    """Every method `main` reaches, by its definition and by which of its
+    arguments it is lent, and every const's value by its declaration."""
 
+    main: Method
     functions: Mapping[tuple[ast.Def, tuple[bool, ...]], Function]
     constants: Mapping[ast.Constant, Expr]
 
@@ -107,7 +108,7 @@ class Expr(Node):
 
 @dataclass(frozen=True, kw_only=True)
 class Literal(Expr):
-    """A Bool, a number or a text; `()` has no value. It is nobody's: whoever
+    """A bool, a number or a string; `()` has no value. It is nobody's: whoever
     takes it has it."""
 
     value: bool | int | float | str | None
@@ -172,8 +173,9 @@ class Unreachable(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class Own(Expr):
-    """A value the call just made, which it owns as `name` from here on,
-    until something takes it."""
+    """A value the function just made, which it owns as `name` from here
+    on, until something takes it. One taken where it is made needs no
+    name."""
 
     name: str
     value: Expr

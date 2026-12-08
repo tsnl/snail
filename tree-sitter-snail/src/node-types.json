@@ -1,81 +1,5 @@
 [
   {
-    "type": "type",
-    "named": true,
-    "subtypes": [
-      {
-        "type": "box_type",
-        "named": true
-      },
-      {
-        "type": "fn_type",
-        "named": true
-      },
-      {
-        "type": "id_type",
-        "named": true
-      },
-      {
-        "type": "primitive_type",
-        "named": true
-      },
-      {
-        "type": "record_type",
-        "named": true
-      }
-    ]
-  },
-  {
-    "type": "abstract_def",
-    "named": true,
-    "fields": {
-      "formals": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "formal_list",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "lid",
-            "named": true
-          }
-        ]
-      },
-      "params": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "plain_param_list",
-            "named": true
-          },
-          {
-            "type": "self_param_list",
-            "named": true
-          }
-        ]
-      },
-      "return_type": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
     "type": "argument_list",
     "named": true,
     "fields": {
@@ -92,6 +16,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -100,15 +28,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -120,11 +40,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -144,19 +76,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -168,15 +96,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -214,6 +146,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -222,15 +158,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -242,11 +170,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -266,19 +206,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -290,15 +226,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -314,32 +254,6 @@
           {
             "type": ",",
             "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "attribute",
-    "named": true,
-    "fields": {
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      },
-      "trait": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "tid",
-            "named": true
           }
         ]
       }
@@ -362,6 +276,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -370,15 +288,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -390,11 +300,27 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
             "named": true
           },
           {
@@ -406,11 +332,15 @@
             "named": true
           },
           {
-            "type": "lid_expr",
+            "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -422,11 +352,19 @@
             "named": true
           },
           {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -526,6 +464,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -534,15 +476,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -554,11 +488,27 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
             "named": true
           },
           {
@@ -570,11 +520,15 @@
             "named": true
           },
           {
-            "type": "lid_expr",
+            "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -586,11 +540,301 @@
             "named": true
           },
           {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "binder",
+    "named": true,
+    "fields": {
+      "bound": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "binders",
+    "named": true,
+    "fields": {
+      "binder": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "binder",
+            "named": true
+          }
+        ]
+      },
+      "trailing_comma": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": ",",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "block",
+    "named": true,
+    "fields": {
+      "statement": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "expr_statement",
+            "named": true
+          },
+          {
+            "type": "let_statement",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "binary_expr",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "lambda_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -616,22 +860,6 @@
           {
             "type": "true",
             "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "box_type",
-    "named": true,
-    "fields": {
-      "element": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type",
-            "named": true
           }
         ]
       }
@@ -664,65 +892,15 @@
             "named": true
           },
           {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "method_call_expr",
             "named": true
           },
           {
-            "type": "paren_expr",
+            "type": "name_expr",
             "named": true
           },
           {
-            "type": "static_method_call_expr",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "case_expr",
-    "named": true,
-    "fields": {
-      "case": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "tid",
-            "named": true
-          }
-        ]
-      },
-      "field": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "record_field",
-            "named": true
-          }
-        ]
-      },
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      },
-      "type": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "id_type",
+            "type": "paren_expr",
             "named": true
           }
         ]
@@ -738,7 +916,7 @@
         "required": true,
         "types": [
           {
-            "type": "tid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -765,162 +943,10 @@
       },
       "type": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
-            "type": "tid",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "const",
-    "named": true,
-    "fields": {
-      "value": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "int_literal",
-            "named": true
-          },
-          {
-            "type": "lid",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "constant",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "lid",
-            "named": true
-          }
-        ]
-      },
-      "type": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type",
-            "named": true
-          }
-        ]
-      },
-      "value": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "binary_expr",
-            "named": true
-          },
-          {
-            "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "case_expr",
-            "named": true
-          },
-          {
-            "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
-            "named": true
-          },
-          {
-            "type": "deref_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
-            "type": "float_expr",
-            "named": true
-          },
-          {
-            "type": "fmt_expr",
-            "named": true
-          },
-          {
-            "type": "if_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
-            "named": true
-          },
-          {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "match_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
-            "named": true
-          },
-          {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
-            "named": true
-          },
-          {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
-          },
-          {
-            "type": "string_expr",
-            "named": true
-          },
-          {
-            "type": "unary_expr",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -956,61 +982,7 @@
         "required": true,
         "types": [
           {
-            "type": "id_type",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "conversion_expr",
-    "named": true,
-    "fields": {
-      "type": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "primitive_type",
-            "named": true
-          }
-        ]
-      },
-      "value": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "binary_expr",
-            "named": true
-          },
-          {
-            "type": "bool_expr",
-            "named": true
-          },
-          {
             "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "case_expr",
-            "named": true
-          },
-          {
-            "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
-            "named": true
-          },
-          {
-            "type": "deref_expr",
             "named": true
           },
           {
@@ -1018,67 +990,7 @@
             "named": true
           },
           {
-            "type": "float_expr",
-            "named": true
-          },
-          {
-            "type": "fmt_expr",
-            "named": true
-          },
-          {
-            "type": "if_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
-            "named": true
-          },
-          {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "match_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
-            "named": true
-          },
-          {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
-            "named": true
-          },
-          {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
-          },
-          {
-            "type": "string_expr",
-            "named": true
-          },
-          {
-            "type": "unary_expr",
+            "type": "name_expr",
             "named": true
           }
         ]
@@ -1089,9 +1001,19 @@
     "type": "def",
     "named": true,
     "fields": {
+      "binders": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "binders",
+            "named": true
+          }
+        ]
+      },
       "body": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "array_expr",
@@ -1099,6 +1021,10 @@
           },
           {
             "type": "binary_expr",
+            "named": true
+          },
+          {
+            "type": "block",
             "named": true
           },
           {
@@ -1110,15 +1036,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -1130,11 +1048,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -1154,19 +1084,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -1178,11 +1104,7 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
@@ -1190,17 +1112,15 @@
             "named": true
           },
           {
-            "type": "unary_expr",
+            "type": "struct_expr",
             "named": true
-          }
-        ]
-      },
-      "formals": {
-        "multiple": false,
-        "required": false,
-        "types": [
+          },
           {
-            "type": "formal_list",
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
@@ -1210,14 +1130,14 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
       },
       "params": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "plain_param_list",
@@ -1229,12 +1149,108 @@
           }
         ]
       },
-      "return_type": {
+      "type": {
         "multiple": false,
         "required": false,
         "types": [
           {
-            "type": "type",
+            "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
@@ -1254,6 +1270,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -1262,15 +1282,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -1282,11 +1294,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "if_expr",
             "named": true
           },
           {
@@ -1298,11 +1322,15 @@
             "named": true
           },
           {
-            "type": "lid_expr",
+            "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -1314,11 +1342,19 @@
             "named": true
           },
           {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           }
         ]
@@ -1334,7 +1370,7 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -1348,6 +1384,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -1356,15 +1396,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -1376,11 +1408,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "if_expr",
             "named": true
           },
           {
@@ -1392,11 +1436,15 @@
             "named": true
           },
           {
-            "type": "lid_expr",
+            "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -1408,67 +1456,19 @@
             "named": true
           },
           {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
             "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "enum",
-    "named": true,
-    "fields": {
-      "attribute": {
-        "multiple": true,
-        "required": false,
-        "types": [
+          },
           {
-            "type": "attribute",
+            "type": "struct_expr",
             "named": true
-          }
-        ]
-      },
-      "case": {
-        "multiple": true,
-        "required": true,
-        "types": [
+          },
           {
-            "type": "enum_case",
-            "named": true
-          }
-        ]
-      },
-      "formals": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "formal_list",
-            "named": true
-          }
-        ]
-      },
-      "leading_bar": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "|",
-            "named": false
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "tid",
+            "type": "trait_expr",
             "named": true
           }
         ]
@@ -1484,7 +1484,7 @@
         "required": false,
         "types": [
           {
-            "type": "field_decl",
+            "type": "param",
             "named": true
           }
         ]
@@ -1494,7 +1494,69 @@
         "required": true,
         "types": [
           {
-            "type": "tid",
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "trailing_comma": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": ",",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "enum_expr",
+    "named": true,
+    "fields": {
+      "case": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "enum_case",
+            "named": true
+          }
+        ]
+      },
+      "trailing_comma": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": ",",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "expected_case_expr",
+    "named": true,
+    "fields": {
+      "case": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "field": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "record_field",
             "named": true
           }
         ]
@@ -1520,11 +1582,7 @@
         "required": false,
         "types": [
           {
-            "type": "lid",
-            "named": true
-          },
-          {
-            "type": "tid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -1542,19 +1600,129 @@
     }
   },
   {
-    "type": "extern_def",
+    "type": "expr_statement",
     "named": true,
     "fields": {
-      "formals": {
+      "expr": {
         "multiple": false,
-        "required": false,
+        "required": true,
         "types": [
           {
-            "type": "formal_list",
+            "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "binary_expr",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "lambda_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
-      },
+      }
+    }
+  },
+  {
+    "type": "extern_def",
+    "named": true,
+    "fields": {
       "link_name": {
         "multiple": false,
         "required": true,
@@ -1570,7 +1738,7 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -1589,28 +1757,108 @@
           }
         ]
       },
-      "return_type": {
+      "type": {
         "multiple": false,
         "required": false,
         "types": [
           {
-            "type": "type",
+            "type": "array_expr",
             "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "field_decl",
-    "named": true,
-    "fields": {
-      "declaration": {
-        "multiple": false,
-        "required": true,
-        "types": [
+          },
           {
-            "type": "param",
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
@@ -1626,7 +1874,7 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -1676,6 +1924,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -1684,15 +1936,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -1704,11 +1948,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -1728,19 +1984,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -1752,15 +2004,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -1800,139 +2056,15 @@
         "required": false,
         "types": [
           {
-            "type": "type",
-            "named": true
-          }
-        ]
-      },
-      "result": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type",
-            "named": true
-          }
-        ]
-      },
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "formal",
-    "named": true,
-    "fields": {
-      "bound": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "type",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "lid",
-            "named": true
-          },
-          {
-            "type": "tid",
-            "named": true
-          }
-        ]
-      },
-      "type": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "formal_list",
-    "named": true,
-    "fields": {
-      "formal": {
-        "multiple": true,
-        "required": true,
-        "types": [
-          {
-            "type": "formal",
-            "named": true
-          }
-        ]
-      },
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "id_type",
-    "named": true,
-    "fields": {
-      "arguments": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type_argument_list",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "tid",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "if_expr",
-    "named": true,
-    "fields": {
-      "alternative": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
             "type": "array_expr",
             "named": true
           },
           {
             "type": "binary_expr",
+            "named": true
+          },
+          {
+            "type": "block",
             "named": true
           },
           {
@@ -1944,15 +2076,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -1964,11 +2088,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -1988,19 +2124,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -2012,11 +2144,7 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
@@ -2024,7 +2152,151 @@
             "named": true
           },
           {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
             "type": "unary_expr",
+            "named": true
+          }
+        ]
+      },
+      "result": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
+            "named": true
+          }
+        ]
+      },
+      "trailing_comma": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": ",",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "if_expr",
+    "named": true,
+    "fields": {
+      "alternative": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "if_expr",
             "named": true
           }
         ]
@@ -2042,6 +2314,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -2050,15 +2326,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -2070,11 +2338,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -2094,19 +2374,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -2118,15 +2394,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -2140,103 +2420,7 @@
         "required": true,
         "types": [
           {
-            "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "binary_expr",
-            "named": true
-          },
-          {
-            "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "case_expr",
-            "named": true
-          },
-          {
-            "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
-            "named": true
-          },
-          {
-            "type": "deref_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
-            "type": "float_expr",
-            "named": true
-          },
-          {
-            "type": "fmt_expr",
-            "named": true
-          },
-          {
-            "type": "if_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
-            "named": true
-          },
-          {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "match_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
-            "named": true
-          },
-          {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
-            "named": true
-          },
-          {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
-          },
-          {
-            "type": "string_expr",
-            "named": true
-          },
-          {
-            "type": "unary_expr",
+            "type": "block",
             "named": true
           }
         ]
@@ -2247,7 +2431,17 @@
     "type": "impl",
     "named": true,
     "fields": {
-      "def_list": {
+      "binders": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "binders",
+            "named": true
+          }
+        ]
+      },
+      "member": {
         "multiple": true,
         "required": false,
         "types": [
@@ -2261,22 +2455,28 @@
           }
         ]
       },
-      "formals": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "formal_list",
-            "named": true
-          }
-        ]
-      },
       "trait": {
         "multiple": false,
         "required": false,
         "types": [
           {
-            "type": "type",
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
@@ -2286,7 +2486,23 @@
         "required": true,
         "types": [
           {
-            "type": "type",
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
@@ -2328,11 +2544,7 @@
         "required": false,
         "types": [
           {
-            "type": "lid",
-            "named": true
-          },
-          {
-            "type": "tid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -2366,6 +2578,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -2374,15 +2590,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -2391,6 +2599,124 @@
           },
           {
             "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "lambda_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
+            "named": true
+          }
+        ]
+      },
+      "receiver": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
             "named": true
           },
           {
@@ -2414,18 +2740,6 @@
             "named": true
           },
           {
-            "type": "lambda_expr",
-            "named": true
-          },
-          {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
@@ -2434,89 +2748,7 @@
             "named": true
           },
           {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
-            "named": true
-          },
-          {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
-          },
-          {
-            "type": "string_expr",
-            "named": true
-          },
-          {
-            "type": "unary_expr",
-            "named": true
-          }
-        ]
-      },
-      "receiver": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "case_expr",
-            "named": true
-          },
-          {
-            "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
-            "named": true
-          },
-          {
-            "type": "deref_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
-            "type": "float_expr",
-            "named": true
-          },
-          {
-            "type": "fmt_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
+            "type": "name_expr",
             "named": true
           },
           {
@@ -2528,11 +2760,19 @@
             "named": true
           },
           {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           }
         ]
@@ -2572,6 +2812,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -2580,15 +2824,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -2600,11 +2836,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -2624,19 +2872,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -2648,15 +2892,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -2696,7 +2944,7 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -2706,27 +2954,11 @@
         "required": false,
         "types": [
           {
-            "type": "type",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "let_expr",
-    "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
             "type": "array_expr",
             "named": true
           },
           {
-            "type": "binary_expr",
+            "type": "block",
             "named": true
           },
           {
@@ -2738,15 +2970,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -2758,11 +2982,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -2778,23 +3014,15 @@
             "named": true
           },
           {
-            "type": "lambda_expr",
-            "named": true
-          },
-          {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -2806,11 +3034,7 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
@@ -2818,11 +3042,25 @@
             "named": true
           },
           {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
             "type": "unary_expr",
             "named": true
           }
         ]
-      },
+      }
+    }
+  },
+  {
+    "type": "let_statement",
+    "named": true,
+    "fields": {
       "init": {
         "multiple": false,
         "required": true,
@@ -2836,6 +3074,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -2844,15 +3086,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -2864,11 +3098,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -2888,19 +3134,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -2912,15 +3154,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -2944,28 +3190,104 @@
         "required": false,
         "types": [
           {
-            "type": "type",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "lid_expr",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "lid",
+            "type": "array_expr",
             "named": true
           },
           {
-            "type": "self",
-            "named": false
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
+            "named": true
           }
         ]
       }
@@ -3030,6 +3352,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -3038,15 +3364,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -3058,11 +3376,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -3082,15 +3412,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
+            "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -3102,15 +3432,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -3137,7 +3471,7 @@
     "fields": {
       "arm": {
         "multiple": true,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "match_arm",
@@ -3145,12 +3479,12 @@
           }
         ]
       },
-      "leading_bar": {
+      "trailing_comma": {
         "multiple": false,
         "required": false,
         "types": [
           {
-            "type": "|",
+            "type": ",",
             "named": false
           }
         ]
@@ -3168,6 +3502,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -3176,15 +3514,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -3196,11 +3526,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -3220,19 +3562,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -3244,15 +3582,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -3282,7 +3624,7 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -3296,6 +3638,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -3304,15 +3650,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -3324,11 +3662,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "if_expr",
             "named": true
           },
           {
@@ -3340,11 +3690,15 @@
             "named": true
           },
           {
-            "type": "lid_expr",
+            "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -3356,21 +3710,19 @@
             "named": true
           },
           {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
             "named": true
-          }
-        ]
-      },
-      "type_arguments": {
-        "multiple": false,
-        "required": false,
-        "types": [
+          },
           {
-            "type": "type_argument_list",
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           }
         ]
@@ -3387,23 +3739,15 @@
         "required": false,
         "types": [
           {
-            "type": "constant",
+            "type": "def",
             "named": true
           },
           {
-            "type": "enum",
+            "type": "extern_def",
             "named": true
           },
           {
             "type": "impl",
-            "named": true
-          },
-          {
-            "type": "struct",
-            "named": true
-          },
-          {
-            "type": "trait",
             "named": true
           }
         ]
@@ -3439,10 +3783,30 @@
       "required": true,
       "types": [
         {
-          "type": "lid",
+          "type": "identifier",
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "name_expr",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "self",
+            "named": false
+          }
+        ]
+      }
     }
   },
   {
@@ -3454,7 +3818,7 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -3464,7 +3828,103 @@
         "required": true,
         "types": [
           {
-            "type": "type",
+            "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "bool_expr",
+            "named": true
+          },
+          {
+            "type": "call_expr",
+            "named": true
+          },
+          {
+            "type": "construction_expr",
+            "named": true
+          },
+          {
+            "type": "deref_expr",
+            "named": true
+          },
+          {
+            "type": "dot_expr",
+            "named": true
+          },
+          {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
+            "type": "float_expr",
+            "named": true
+          },
+          {
+            "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
+            "named": true
+          },
+          {
+            "type": "index_expr",
+            "named": true
+          },
+          {
+            "type": "int_expr",
+            "named": true
+          },
+          {
+            "type": "match_expr",
+            "named": true
+          },
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
@@ -3488,6 +3948,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -3496,15 +3960,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -3516,11 +3972,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -3540,19 +4008,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -3564,15 +4028,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -3600,15 +4068,11 @@
           "named": true
         },
         {
-          "type": "lid",
+          "type": "identifier",
           "named": true
         },
         {
           "type": "literal_pattern",
-          "named": true
-        },
-        {
-          "type": "record_pattern",
           "named": true
         },
         {
@@ -3622,6 +4086,16 @@
     "type": "plain_param_list",
     "named": true,
     "fields": {
+      "param": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "param",
+            "named": true
+          }
+        ]
+      },
       "trailing_comma": {
         "multiple": false,
         "required": false,
@@ -3632,27 +4106,22 @@
           }
         ]
       }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "param",
-          "named": true
-        }
-      ]
     }
-  },
-  {
-    "type": "primitive_type",
-    "named": true,
-    "fields": {}
   },
   {
     "type": "record_expr",
     "named": true,
     "fields": {
+      "field": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "record_field",
+            "named": true
+          }
+        ]
+      },
       "trailing_comma": {
         "multiple": false,
         "required": false,
@@ -3663,16 +4132,6 @@
           }
         ]
       }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "record_field",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -3684,7 +4143,7 @@
         "required": true,
         "types": [
           {
-            "type": "lid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -3702,6 +4161,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -3710,15 +4173,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -3730,11 +4185,23 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
             "named": true
           },
           {
@@ -3754,19 +4221,15 @@
             "named": true
           },
           {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
             "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -3778,15 +4241,19 @@
             "named": true
           },
           {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -3798,15 +4265,15 @@
     }
   },
   {
-    "type": "record_pattern",
+    "type": "record_type",
     "named": true,
     "fields": {
       "field": {
         "multiple": true,
-        "required": false,
+        "required": true,
         "types": [
           {
-            "type": "field_pattern",
+            "type": "param",
             "named": true
           }
         ]
@@ -3824,35 +4291,19 @@
     }
   },
   {
-    "type": "record_type",
-    "named": true,
-    "fields": {
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "param",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
     "type": "self_param_list",
     "named": true,
     "fields": {
+      "param": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "param",
+            "named": true
+          }
+        ]
+      },
       "self": {
         "multiple": false,
         "required": true,
@@ -3870,274 +4321,6 @@
           {
             "type": ",",
             "named": false
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "param",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "sequence_expr",
-    "named": true,
-    "fields": {
-      "left": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "binary_expr",
-            "named": true
-          },
-          {
-            "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "case_expr",
-            "named": true
-          },
-          {
-            "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
-            "named": true
-          },
-          {
-            "type": "deref_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
-            "type": "float_expr",
-            "named": true
-          },
-          {
-            "type": "fmt_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
-            "named": true
-          },
-          {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
-            "named": true
-          },
-          {
-            "type": "sequence_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
-          },
-          {
-            "type": "string_expr",
-            "named": true
-          },
-          {
-            "type": "unary_expr",
-            "named": true
-          }
-        ]
-      },
-      "operator": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": ";",
-            "named": false
-          }
-        ]
-      },
-      "right": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "binary_expr",
-            "named": true
-          },
-          {
-            "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "case_expr",
-            "named": true
-          },
-          {
-            "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
-            "named": true
-          },
-          {
-            "type": "deref_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
-            "type": "float_expr",
-            "named": true
-          },
-          {
-            "type": "fmt_expr",
-            "named": true
-          },
-          {
-            "type": "if_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
-            "named": true
-          },
-          {
-            "type": "let_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "match_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
-            "named": true
-          },
-          {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
-          },
-          {
-            "type": "string_expr",
-            "named": true
-          },
-          {
-            "type": "unary_expr",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "static_method_call_expr",
-    "named": true,
-    "fields": {
-      "arguments": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "argument_list",
-            "named": true
-          }
-        ]
-      },
-      "method": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "lid",
-            "named": true
-          }
-        ]
-      },
-      "receiver": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "id_type",
-            "named": true
-          },
-          {
-            "type": "primitive_type",
-            "named": true
-          }
-        ]
-      },
-      "type_arguments": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type_argument_list",
-            "named": true
           }
         ]
       }
@@ -4160,45 +4343,15 @@
     }
   },
   {
-    "type": "struct",
+    "type": "struct_expr",
     "named": true,
     "fields": {
-      "attribute": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "attribute",
-            "named": true
-          }
-        ]
-      },
       "field": {
         "multiple": true,
         "required": false,
         "types": [
           {
-            "type": "field_decl",
-            "named": true
-          }
-        ]
-      },
-      "formals": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "formal_list",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "tid",
+            "type": "param",
             "named": true
           }
         ]
@@ -4241,10 +4394,10 @@
       },
       "type": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
-            "type": "tid",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -4252,29 +4405,15 @@
     }
   },
   {
-    "type": "trait",
+    "type": "trait_expr",
     "named": true,
     "fields": {
-      "body": {
+      "member": {
         "multiple": true,
         "required": false,
         "types": [
           {
-            "type": "abstract_def",
-            "named": true
-          },
-          {
             "type": "def",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "tid",
             "named": true
           }
         ]
@@ -4284,37 +4423,23 @@
         "required": false,
         "types": [
           {
-            "type": "type",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "type_argument_list",
-    "named": true,
-    "fields": {
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      },
-      "type": {
-        "multiple": true,
-        "required": true,
-        "types": [
-          {
-            "type": "const",
+            "type": "call_expr",
             "named": true
           },
           {
-            "type": "type",
+            "type": "name_expr",
+            "named": true
+          },
+          {
+            "type": "paren_expr",
+            "named": true
+          },
+          {
+            "type": "record_type",
+            "named": true
+          },
+          {
+            "type": "unary_expr",
             "named": true
           }
         ]
@@ -4334,6 +4459,10 @@
             "named": true
           },
           {
+            "type": "block",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -4342,15 +4471,7 @@
             "named": true
           },
           {
-            "type": "case_expr",
-            "named": true
-          },
-          {
             "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
             "named": true
           },
           {
@@ -4362,11 +4483,27 @@
             "named": true
           },
           {
+            "type": "enum_expr",
+            "named": true
+          },
+          {
+            "type": "expected_case_expr",
+            "named": true
+          },
+          {
             "type": "float_expr",
             "named": true
           },
           {
             "type": "fmt_expr",
+            "named": true
+          },
+          {
+            "type": "fn_type",
+            "named": true
+          },
+          {
+            "type": "if_expr",
             "named": true
           },
           {
@@ -4378,11 +4515,15 @@
             "named": true
           },
           {
-            "type": "lid_expr",
+            "type": "match_expr",
             "named": true
           },
           {
             "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "name_expr",
             "named": true
           },
           {
@@ -4394,11 +4535,19 @@
             "named": true
           },
           {
-            "type": "static_method_call_expr",
+            "type": "record_type",
             "named": true
           },
           {
             "type": "string_expr",
+            "named": true
+          },
+          {
+            "type": "struct_expr",
+            "named": true
+          },
+          {
+            "type": "trait_expr",
             "named": true
           },
           {
@@ -4492,7 +4641,7 @@
     "named": false
   },
   {
-    "type": "::",
+    "type": ":=",
     "named": false
   },
   {
@@ -4520,6 +4669,10 @@
     "named": false
   },
   {
+    "type": "=>",
+    "named": false
+  },
+  {
     "type": ">",
     "named": false
   },
@@ -4532,63 +4685,7 @@
     "named": false
   },
   {
-    "type": "Bool",
-    "named": false
-  },
-  {
-    "type": "Float32",
-    "named": false
-  },
-  {
-    "type": "Float64",
-    "named": false
-  },
-  {
     "type": "Fn",
-    "named": false
-  },
-  {
-    "type": "Int16",
-    "named": false
-  },
-  {
-    "type": "Int32",
-    "named": false
-  },
-  {
-    "type": "Int64",
-    "named": false
-  },
-  {
-    "type": "Int8",
-    "named": false
-  },
-  {
-    "type": "Text",
-    "named": false
-  },
-  {
-    "type": "UInt16",
-    "named": false
-  },
-  {
-    "type": "UInt32",
-    "named": false
-  },
-  {
-    "type": "UInt64",
-    "named": false
-  },
-  {
-    "type": "UInt8",
-    "named": false
-  },
-  {
-    "type": "USize",
-    "named": false
-  },
-  {
-    "type": "Unit",
     "named": false
   },
   {
@@ -4613,15 +4710,7 @@
     "extra": true
   },
   {
-    "type": "const",
-    "named": false
-  },
-  {
     "type": "def",
-    "named": false
-  },
-  {
-    "type": "derive",
     "named": false
   },
   {
@@ -4665,6 +4754,10 @@
     "named": true
   },
   {
+    "type": "identifier",
+    "named": true
+  },
+  {
     "type": "if",
     "named": false
   },
@@ -4677,20 +4770,12 @@
     "named": false
   },
   {
-    "type": "in",
-    "named": false
-  },
-  {
     "type": "int_literal",
     "named": true
   },
   {
     "type": "let",
     "named": false
-  },
-  {
-    "type": "lid",
-    "named": true
   },
   {
     "type": "match",
@@ -4713,23 +4798,11 @@
     "named": false
   },
   {
-    "type": "then",
-    "named": false
-  },
-  {
-    "type": "tid",
-    "named": true
-  },
-  {
     "type": "trait",
     "named": false
   },
   {
     "type": "true",
-    "named": false
-  },
-  {
-    "type": "with",
     "named": false
   },
   {

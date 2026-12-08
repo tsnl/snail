@@ -1,6 +1,6 @@
 """What the compiler tells its user, and where in the source it is about:
-locations shared by the AST and diagnostics, and the stream they are written
-to."""
+locations shared by the AST and diagnostics, the located error the compiler
+raises, and the stream they are written to."""
 
 import builtins
 import os
@@ -13,11 +13,10 @@ __all__ = [
     "Cursor",
     "DiagnosticId",
     "ErrorId",
-    "FeedbackKind",
-    "InfoId",
     "Loc",
     "Module",
     "Span",
+    "UserError",
     "print",
 ]
 
@@ -26,8 +25,6 @@ __all__ = [
 # Public API
 #
 
-
-type FeedbackKind = Literal["note", "info", "warning", "error"]
 
 type DiagnosticId = ErrorId | InfoId
 
@@ -46,20 +43,27 @@ def print(message: str, *, id: DiagnosticId, loc: Loc | None = None) -> None:
 
 
 @dataclass(frozen=True)
+class UserError(Exception):
+    """A located error, identified by a stable ID that tests and tools match on."""
+
+    loc: Loc
+    id: ErrorId
+    message: str
+
+
+@dataclass(frozen=True)
 class Loc:
     module: Module
     span: Span
 
     def __repr__(self) -> str:
-        """Where the span is, from the working directory, in one-based
-        display coordinates: path:line:column-line:column."""
-        beg, end = self.span.beg, self.span.end
-        path = os.path.relpath(self.module.path)
-        return f"{path}:{beg.line + 1}:{beg.column + 1}-{end.line + 1}:{end.column + 1}"
+        """Where the span is, from the working directory:
+        path:line:column-line:column."""
+        return f"{os.path.relpath(self.module.path)}:{self.span.beg}-{self.span.end}"
 
     def as_link(self) -> str:
-        """Return path:line:column, using one-based display coordinates."""
-        return f"{self.module.path}:{self.span.beg.line + 1}:{self.span.beg.column + 1}"
+        """path:line:column."""
+        return f"{self.module.path}:{self.span.beg}"
 
 
 #
@@ -77,6 +81,7 @@ ErrorId = Literal[
     "duplicate-name",
     "extern-signature",
     "field-mismatch",
+    "inferred-result",
     "infinite-size",
     "invalid-conversion",
     "invalid-entry",
@@ -96,11 +101,12 @@ ErrorId = Literal[
     "not-a-closure",
     "not-a-struct",
     "not-a-trait",
+    "not-a-type",
+    "not-a-value",
     "not-a-trait-method",
     "not-an-array",
     "not-an-enum",
     "not-constant",
-    "not-derivable",
     "not-pod",
     "orphan-impl",
     "overlapping-impls",
@@ -115,7 +121,6 @@ ErrorId = Literal[
     "trait-as-type",
     "type-argument-count",
     "type-mismatch",
-    "unbounded-type-parameter",
     "unconstrained-type-parameter",
     "undefined-operator",
     "unreachable-arm",
@@ -130,6 +135,8 @@ def ids_of(ids: object) -> tuple[str, ...]:
     return cast(tuple[str, ...], get_args(ids))
 
 
+type FeedbackKind = Literal["info", "error"]
+
 KINDS: dict[str, FeedbackKind] = {
     **dict.fromkeys(ids_of(ErrorId), "error"),
     **dict.fromkeys(ids_of(InfoId), "info"),
@@ -141,7 +148,7 @@ KINDS: dict[str, FeedbackKind] = {
 #
 
 # Bold, in the ANSI color of each kind.
-COLORS: dict[FeedbackKind, int] = {"note": 36, "info": 34, "warning": 33, "error": 31}
+COLORS: dict[FeedbackKind, int] = {"info": 34, "error": 31}
 
 
 def in_color() -> bool:
@@ -164,11 +171,14 @@ class Span:
 
 @dataclass(frozen=True)
 class Cursor:
-    """Zero-based UTF-8 byte offset, line, and byte column."""
+    """Zero-based line, and UTF-8 byte column."""
 
-    offset: int
     line: int
     column: int
+
+    def __str__(self) -> str:
+        """One-based, as an editor shows it: line:column."""
+        return f"{self.line + 1}:{self.column + 1}"
 
 
 @dataclass(frozen=True)

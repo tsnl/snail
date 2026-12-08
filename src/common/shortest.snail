@@ -8,89 +8,88 @@
 # multiple of `10^(k + 1)`. So the float and the two ends of the interval are
 # scaled by `10^-k`, one 128-bit multiplication each, and the answer is the
 # shorter multiple when there is one, or else the nearer of the two around
-# the float. One routine serves both widths: a Float32 is a float with a
+# the float. One routine serves both widths: an f32 is a float with a
 # shorter mantissa and a wider interval.
 
-export { Shortest, Decimal }
+export { shortest, Decimal }
 import {
     common.powers { tens }
 }
 
 # A number in decimal: `digits × 10^exponent`.
-struct Decimal { digits: UInt64, exponent: Int32 }
+def Decimal := struct { digits: u64, exponent: i32 };
 
-struct Shortest
+# The decimal of the fewest digits that reads back as a float, and of
+# those the nearest to it. The float is given as its mantissa and
+# exponent fields, with how many bits its mantissa has and what its
+# exponent is biased by: 52 and 1023 for an f64, 23 and 127 for an
+# f32. It is finite and not zero.
+def shortest(mantissa: u64, exponent: i32, width: i32, bias: i32): Decimal = {
+    let c = if (exponent == 0) { mantissa } else { mantissa | (1 << u64(width)) };
+    let q = (if (exponent == 0) { 1 } else { exponent }) - bias - width;
+    # The float below is half as far away when this one is a power of two,
+    # and the gap to it is three quarters of `2^q`.
+    let near = mantissa == 0 and exponent > 1;
+    # `10^k` is the power of ten just below the gap: `k` is the whole part
+    # of `log10(2^q)`, and `h` makes up what `10^-k` is short of `2^-q`.
+    let k = (q * 1262611 - (if (near) { 524031 } else { 0 })) >> 22;
+    let h = u64(q + (-k * 1741647 >> 19) + 1);
+    let ten = tens[usize(292 - k)];
+    # Four times the float and the ends of its interval, so that all three
+    # are whole. An end is in the interval only for an even mantissa.
+    let odd = c & 1;
+    let below = (4 * c - (if (near) { 1 } else { 2 })) << h;
+    let above = (4 * c + 2) << h;
+    pick(
+        scale((4 * c) << h, ten[0], ten[1]),
+        scale(below, ten[0], ten[1]) + odd,
+        scale(above, ten[0], ten[1]) - odd,
+        k,
+    )
+};
 
-impl Shortest =
-    # The decimal of the fewest digits that reads back as a float, and of
-    # those the nearest to it. The float is given as its mantissa and
-    # exponent fields, with how many bits its mantissa has and what its
-    # exponent is biased by: 52 and 1023 for a Float64, 23 and 127 for a
-    # Float32. It is finite and not zero.
-    def of(mantissa: UInt64, exponent: Int32, width: Int32, bias: Int32) -> Decimal =
-        let c = if exponent == 0 then mantissa else mantissa | (1 << UInt64(width)) in
-        let q = (if exponent == 0 then 1 else exponent) - bias - width in
-        # The float below is half as far away when this one is a power of two,
-        # and the gap to it is three quarters of `2^q`.
-        let near = mantissa == 0 and exponent > 1 in
-        # `10^k` is the power of ten just below the gap: `k` is the whole part
-        # of `log10(2^q)`, and `h` makes up what `10^-k` is short of `2^-q`.
-        let k = (q * 1262611 - (if near then 524031 else 0)) >> 22 in
-        let h = UInt64(q + ((0 - k) * 1741647 >> 19) + 1) in
-        let ten = tens[USize(292 - k)] in
-        # Four times the float and the ends of its interval, so that all three
-        # are whole. An end is in the interval only for an even mantissa.
-        let odd: UInt64 = if c & 1 == 0 then 0 else 1 in
-        let below = (4 * c - (if near then 1 else 2)) << h in
-        let above = (4 * c + 2) << h in
-        Shortest.pick(
-            Shortest.scale((4 * c) << h, ten[0], ten[1]),
-            Shortest.scale(below, ten[0], ten[1]) + odd,
-            Shortest.scale(above, ten[0], ten[1]) - odd,
-            k,
-        )
+# The answer among the multiples of `10^k` and `10^(k + 1)`, given four
+# times the float and the ends of its interval, each over `10^k`.
+def pick(value: u64, below: u64, above: u64, k: i32): Decimal = {
+    let s = value / 4;
+    # The multiples of `10^(k + 1)` on each side of the float: at most
+    # one is in the interval, and it is shorter than any multiple of `10^k`.
+    let tenth = s / 10;
+    let under = below <= 40 * tenth;
+    let over = 40 * tenth + 40 <= above;
+    if (s >= 10 and under != over) { strip(if (over) { tenth + 1 } else { tenth }, k + 1) } else {
+        # The multiples of `10^k` on each side: the one in the interval,
+        # or of two the nearer, and of two as near the even one.
+        let down = below <= 4 * s;
+        let up = 4 * s + 4 <= above;
+        let middle = 4 * s + 2;
+        let nearer = value > middle or (value == middle and s & 1 == 1);
+        let more = if (down != up) { up } else { nearer };
+        strip(if (more) { s + 1 } else { s }, k)
+    }
+};
 
-    # The answer among the multiples of `10^k` and `10^(k + 1)`, given four
-    # times the float and the ends of its interval, each over `10^k`.
-    def pick(value: UInt64, below: UInt64, above: UInt64, k: Int32) -> Decimal =
-        let s = value / 4 in
-        # The multiples of `10^(k + 1)` on each side of the float: at most
-        # one is in the interval, and it is shorter than any multiple of `10^k`.
-        let tenth = s / 10 in
-        let under = below <= 40 * tenth in
-        let over = 40 * tenth + 40 <= above in
-        if s >= 10 and under != over then Shortest.strip(if over then tenth + 1 else tenth, k + 1)
-        else
-            # The multiples of `10^k` on each side: the one in the interval,
-            # or of two the nearer, and of two as near the even one.
-            let down = below <= 4 * s in
-            let up = 4 * s + 4 <= above in
-            let middle = 4 * s + 2 in
-            let nearer = value > middle or (value == middle and s & 1 == 1) in
-            let more = if down != up then up else nearer in
-            Shortest.strip(if more then s + 1 else s, k)
+# A decimal without the zeros its digits end in.
+def strip(digits: u64, exponent: i32): Decimal = if (digits % 10 == 0) { strip(digits / 10, exponent + 1) } else { Decimal { digits = digits, exponent = exponent } };
 
-    # A decimal without the zeros its digits end in.
-    def strip(digits: UInt64, exponent: Int32) -> Decimal =
-        if digits % 10 == 0 then Shortest.strip(digits / 10, exponent + 1)
-        else Decimal { digits = digits, exponent = exponent }
+# `m × ten / 2^128` for a `ten` of 128 bits given as its halves, rounded
+# to odd: the last bit says whether anything was rounded away, so that a
+# comparison of the result is a comparison of the exact product.
+def scale(m: u64, low: u64, high: u64): u64 = {
+    let carried = high_half(m, low);
+    let sum = carried + m * high;
+    let top = high_half(m, high) + (if (sum < carried) { 1 } else { 0 });
+    top | (if (sum > 1) { 1 } else { 0 })
+};
 
-    # `m × ten / 2^128` for a `ten` of 128 bits given as its halves, rounded
-    # to odd: the last bit says whether anything was rounded away, so that a
-    # comparison of the result is a comparison of the exact product.
-    def scale(m: UInt64, low: UInt64, high: UInt64) -> UInt64 =
-        let carried = Shortest.high(m, low) in
-        let sum = carried + m * high in
-        let top = Shortest.high(m, high) + (if sum < carried then 1 else 0) in
-        top | (if sum > 1 then 1 else 0)
-
-    # The high 64 bits of the 128-bit product of two numbers, from the four
-    # products of their halves.
-    def high(a: UInt64, b: UInt64) -> UInt64 =
-        let a0 = a & 4294967295 in
-        let a1 = a >> 32 in
-        let b0 = b & 4294967295 in
-        let b1 = b >> 32 in
-        let cross = a0 * b1 in
-        let middle = a1 * b0 + (a0 * b0 >> 32) + (cross & 4294967295) in
-        a1 * b1 + (middle >> 32) + (cross >> 32)
+# The high 64 bits of the 128-bit product of two numbers, from the four
+# products of their halves.
+def high_half(a: u64, b: u64): u64 = {
+    let a0 = a & 4294967295;
+    let a1 = a >> 32;
+    let b0 = b & 4294967295;
+    let b1 = b >> 32;
+    let cross = a0 * b1;
+    let middle = a1 * b0 + (a0 * b0 >> 32) + (cross & 4294967295);
+    a1 * b1 + (middle >> 32) + (cross >> 32)
+};

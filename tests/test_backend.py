@@ -24,19 +24,18 @@ from snail import (
     hir,
     lir,
     mir,
-    vocab,
 )
-from snail.compiler import Compiler, Session, SessionConfig
-from snail.excepts import UserError
-from snail.parser import ParseError
+from snail.compiler import Arch, Config, Stages, build, compile_program
+from snail.feedback import UserError
+from snail.parser import Parser
 
-__all__ = ["BackendTests"]
+__all__ = ["HAS_TOOLS", "BackendTests", "main_program", "run"]
 
 
-WASM_AS = shutil.which("wasm-as")
+WASM_OPT = shutil.which("wasm-opt")
 NODE = shutil.which("node")
-HAS_TOOLS = all(shutil.which(name) for name in ("wasm-as", "wasm-opt", "node"))
-ARCHES: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
+HAS_TOOLS = WASM_OPT is not None and NODE is not None
+ARCHES: tuple[Arch, ...] = ("wasm32", "wasm64")
 
 #
 # Compiler and integration tests
@@ -45,8 +44,6 @@ ARCHES: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
 
 class BackendTests(unittest.TestCase):
     def test_browser_runner(self) -> None:
-        loc = compile_text("struct Main impl Main = def main() = ()").loc
-        bundle = dist.Bundle(Path("build/main.wasm"), Path("build/main.html"))
         serve = Mock(side_effect=KeyboardInterrupt)
         instance = SimpleNamespace(server_port=12345, serve_forever=serve)
         with (
@@ -56,61 +53,96 @@ class BackendTests(unittest.TestCase):
             patch.object(dist.webbrowser, "open") as open_browser,
             patch("builtins.print"),
         ):
-            self.assertEqual(dist.execute(bundle, loc), 0)
+            self.assertEqual(dist.execute(Path("build/main"), "browser"), 0)
             server.assert_called_once()
             open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
             serve.assert_called_once()
 
     def test_static_calls_and_extern_signatures(self) -> None:
-        session = compile_text(
-            'struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "print" struct Main impl Main = def main() = Print.print_utf8("hello".utf8())'
+        stages = compile_text(
+            textwrap.dedent("""\
+                def Print := struct {};
+                impl Print {
+                    extern def print_utf8(text: Span(u8)) from "print";
+                }
+                def main(): unit = Print.print_utf8("hello".utf8());
+                """)
         )
-        _, print_impl, _, main_impl = session.parsed[0].definitions
+        _, print_impl = stages.parsed[0].definitions
+        (main,) = stages.parsed[0].functions
         assert isinstance(print_impl, ast.Impl)
-        assert isinstance(main_impl, ast.Impl)
-        self.assertEqual(print_impl.def_list[0].link_name, "print")
-        self.assertIsNone(print_impl.def_list[0].body)
-        self.assertIsInstance(main_impl.def_list[0].body, ast.StaticMethodCallExpr)
-        extern = next(
-            f for f in session.executable.functions if f.link_name is not None
-        )
+        self.assertEqual(print_impl.members[0].link_name, "print")
+        self.assertIsNone(print_impl.members[0].body)
+        # A type's method is called on the type's name.
+        call = main.body
+        assert isinstance(call, ast.MethodCallExpr)
+        assert isinstance(call.receiver, ast.NameExpr)
+        self.assertEqual(call.receiver.name, "Print")
+        extern = next(f for f in stages.executable.functions if f.link_name is not None)
+        self.assertEqual(extern.name, "main.Print.print_utf8")
         self.assertEqual(extern.result, lir.Empty())
         # A struct holds fields alone, and a trait declares no imports.
         for text in (
-            'struct A { extern def f() from "f" }',
-            'trait T = extern def f() from "f"',
-            'struct A impl A = extern def f(x) from "f"',
-            'struct A impl A = extern f(x: Int32) from "f"',
-            "struct A impl A = def f() = A.field",
-            "extern Print = print(text: Text)",
-        ):
-            with self.subTest(text=text), self.assertRaises(ParseError):
-                compile_text(text)
-        # The host supplies one function for an import, not one per type.
-        for text in (
-            'struct A impl A = extern def f<T: Any>(x: T) from "f"',
-            'struct A<T: Any> { x: T } for<T: Any> impl A<T> = extern def f() from "f"',
+            'def A := struct { extern def f() from "f" };',
+            'def T := trait { extern def f() from "f"; };',
+            'def A := struct {}; impl A { extern def f(x) from "f"; }',
+            'def A := struct {}; impl A { extern f(x: i32) from "f"; }',
+            "extern Print = print(text: string)",
         ):
             with self.subTest(text=text), self.assertRaises(UserError) as raised:
-                compile_text(text + " struct Main impl Main = def main() = ()")
-            self.assertEqual(raised.exception.id, "extern-signature")
+                compile_text(text)
+            self.assertEqual(raised.exception.id, "invalid-syntax")
+        # A type's member that is read, not called, is an enum's case.
+        with self.assertRaises(UserError) as raised:
+            compile_text("def A := struct {};\ndef main(): unit = A.field;")
+        self.assertEqual(raised.exception.id, "not-an-enum")
+        # The host supplies one function for an import, not one per type: an
+        # extern def takes no type parameters, and neither does its impl.
+        with self.assertRaises(UserError) as raised:
+            compile_text(
+                textwrap.dedent("""\
+                    def A := struct {};
+                    impl A {
+                        for[T: Type]
+                        extern def f(x: T) from "f";
+                    }
+                    """)
+            )
+        self.assertEqual(raised.exception.id, "invalid-syntax")
+        with self.assertRaises(UserError) as raised:
+            compile_text(
+                textwrap.dedent("""\
+                    def A(T: Type) := struct { x: T };
+                    for[T: Type]
+                    impl A(T) {
+                        extern def f() from "f";
+                    }
+                    def main(): unit = ();
+                    """)
+            )
+        self.assertEqual(raised.exception.id, "extern-signature")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_an_extern_def_is_a_method(self) -> None:
         # It may take `self`, sit beside defined methods, and satisfy a trait.
         declarations = textwrap.dedent("""\
-            trait Sink =
-                def write(self, text: Text)
-                def line(self, text: Text) = self.write(fmt("{}\\n", text))
-            struct Console { tag: Int32 }
-            impl Console: Sink =
-                extern def write(self, text: Text) from "snail_runtime__write_to"
-            struct Null
-            impl Null: Sink =
-                extern def write(self, text: Text) from "snail_runtime__print_utf8"
-            struct G
-            impl G =
-                def twice<S: Sink>(sink: S, text: Text) = sink.line(text); sink.line(text)
+            def Sink := trait {
+                def write(self, text: string): unit;
+                def line(self, text: string): unit = self.write(fmt("{}\\n", text));
+            };
+            def Console := struct { tag: i32 };
+            impl Console: Sink {
+                extern def write(self, text: string) from "snail_runtime__write_to";
+            }
+            def Null := struct {};
+            impl Null: Sink {
+                extern def write(self, text: string) from "snail_runtime__print_utf8";
+            }
+            def G := struct {};
+            impl G {
+                for[S: Sink]
+                def twice(sink: S, text: string): unit = { sink.line(text); sink.line(text) };
+            }
             """)
         text = main_program('G.twice(Null {}, "to a trait")', declarations)
         self.assertEqual(run(text), "to a trait\nto a trait\n")
@@ -124,291 +156,329 @@ class BackendTests(unittest.TestCase):
         )
         failures = {
             # An extern def is held to the trait's signature like any method.
-            'trait Tr =\n    def f(self) -> Int32\nstruct S\nimpl S: Tr =\n    extern def f(self) -> Text from "f"': "signature-mismatch",
-            'trait Tr =\n    def f(self) -> Int32 = 1\nstruct S\nimpl S: Tr =\n    extern def f(self) -> Int32 from "f"': "override",
+            'def Tr := trait {\n    def f(self): i32;\n};\ndef S := struct {};\nimpl S: Tr {\n    extern def f(self): string from "f";\n}': "signature-mismatch",
+            'def Tr := trait {\n    def f(self): i32 = 1;\n};\ndef S := struct {};\nimpl S: Tr {\n    extern def f(self): i32 from "f";\n}': "override",
         }
         for extra, id_ in failures.items():
             with self.subTest(extra=extra):
                 with self.assertRaises(UserError) as raised:
-                    compile_text(main_program('Print.print("x")', extra))
+                    compile_text(main_program('print("x")', extra))
                 self.assertEqual(raised.exception.id, id_)
 
     def test_only_reachable_specializations_are_lowered(self) -> None:
-        session = compile_text(
+        stages = compile_text(
             textwrap.dedent("""\
-            struct Main
-            impl Main =
-                def main() -> Int32 = Identity.id(1) + Identity.id(2)
-                def unused() -> Text = Identity.id("never lowered")
-            struct Identity
-            impl Identity =
-                def id<T: Any>(value: T) -> T = value
+            def main(): i32 = id(1) + id(2);
+            def unused(): string = id("never lowered");
+            for[T: Type]
+            def id(value: T): T = value;
             """)
         )
         self.assertEqual(
-            [f.name for f in session.executable.functions],
-            ["main.Main.main", "main.Identity.id<Int32>"],
+            [f.name for f in stages.executable.functions],
+            ["main.main", "main.id<i32>"],
         )
-        text = lir.format_lir(session.executable)
-        self.assertIn("(call main.Identity.id<Int32> 1)", text)
-        self.assertIn('(func $"main.Identity.id<Int32>"', session.wat)
+        text = lir.format_lir(stages.executable)
+        self.assertIn("(call main.id<i32> 1)", text)
+        self.assertIn('(func $"main.id<i32>"', stages.wat)
 
     def test_rule_diagnostics(self) -> None:
         cases = (
             (
-                "struct Main impl Main = def main(self) = ()",
+                "def Main := struct {}; impl Main { def main(): unit = (); }",
                 "invalid-entry",
             ),
             (
-                "struct Main impl Main = def main(x: Int32) = ()",
+                "def main(x: i32): unit = ();",
                 "invalid-entry",
             ),
             (
-                "struct Main<T: Any> { value: T } for<T: Any> impl Main<T> = def main() = ()",
+                "for[T: Type] def main(): unit = ();",
                 "invalid-entry",
             ),
             (
-                "struct Main impl Main = def main() = 1.5 & 2.5",
+                'extern def main(): unit from "m";',
+                "invalid-entry",
+            ),
+            (
+                "def main(): unit = { let x = 1.5 & 2.5; () };",
                 "undefined-operator",
             ),
             (
-                "struct Main impl Main = def main() = -true",
+                "def main(): unit = { let x = -true; () };",
                 "undefined-operator",
             ),
             (
-                'struct Main impl Main = def main() = "a" + "b"',
+                'def main(): unit = { let x = "a" + "b"; () };',
                 "undefined-operator",
             ),
             (
-                "struct Main impl Main = def main() = Int32(true)",
+                "def main(): unit = { let x = i32(true); () };",
                 "invalid-conversion",
             ),
             (
-                "struct Main impl Main = def main() = let x: UInt8 = 256 in ()",
+                "def main(): unit = { let x: u8 = 256; () };",
                 "literal-out-of-range",
             ),
             (
-                "struct Main impl Main = def main() = let x = [1].span() in let y = x[Int32(0)] in ()",
+                "def main(): unit = { let x = [1].span(); let y = x[i32(0)]; () };",
                 "type-mismatch",
             ),
             (
-                "struct Main impl Main = def main() = []",
+                "def main(): unit = { let x = []; () };",
                 "missing-annotation",
             ),
             (
-                "struct Main impl Main = def main() = let x = if true then 1 else false in ()",
+                "def main(): unit = { let x = if (true) { 1 } else { false }; () };",
                 "type-mismatch",
             ),
             (
-                "trait I = def f(self) -> Int32 def g(self) -> Int32 = 1 "
-                "struct S impl S: I = def f(self) -> Int32 = 2 def g(self) -> Int32 = 3",
+                "def I := trait { def f(self): i32; def g(self): i32 = 1; }; def S := struct {}; impl S: I { def f(self): i32 = 2; def g(self): i32 = 3; }",
                 "override",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S impl S: I",
+                "def I := trait { def f(self): i32; }; def S := struct {}; impl S: I {}",
                 "missing-implementation",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S impl S: I = def h(self) = ()",
+                "def I := trait { def f(self): i32; }; def S := struct {}; impl S: I { def h(self): unit = (); }",
                 "not-a-trait-method",
             ),
-            ("struct S impl S: Int32", "not-a-trait"),
+            ("def S := struct {}; impl S: i32 {}", "not-a-trait"),
             (
-                "struct Main impl Main = def main() = let a: Span<Int32> = [1, 2] in ()",
+                "def main(): unit = { let a: Span(i32) = [1, 2]; () };",
                 "type-mismatch",
             ),
             (
-                "struct Box<T> { value: T }",
-                "unbounded-type-parameter",
+                "def Box(T) := struct { value: T };",
+                "invalid-syntax",
             ),
             # Bounds hold wherever a type is written, used or not.
             (
-                "trait Shape = def area(self) -> Int32 struct Inner<U: Shape> { u: U } struct Box<T: Any> { inner: Inner<T> }",
+                "def Shape := trait { def area(self): i32; }; def Inner(U: Shape) := struct { u: U }; def Box(T: Type) := struct { inner: Inner(T) };",
                 "unsatisfied-bound",
             ),
             (
-                "trait Shape = def area(self) -> Int32 struct Inner<U: Shape> { u: U } enum E<T: Any> = A { value: Inner<T> }",
+                "def Shape := trait { def area(self): i32; }; def Inner(U: Shape) := struct { u: U }; def E(T: Type) := enum { A { value: Inner(T) } };",
                 "unsatisfied-bound",
             ),
             (
-                "trait Shape = def area(self) -> Int32 struct Inner<U: Shape> { u: U } struct S impl S = def f(x: Inner<Int32>) = ()",
+                "def Shape := trait { def area(self): i32; }; def Inner(U: Shape) := struct { u: U }; def S := struct {}; impl S { def f(x: Inner(i32)): unit = (); }",
                 "unsatisfied-bound",
             ),
             (
-                "trait Shape = def area(self) -> Int32 struct Inner<U: Shape> { u: U } for<T: Any> impl Inner<T> = def f(self) = ()",
+                "def Shape := trait { def area(self): i32; }; def Inner(U: Shape) := struct { u: U }; for[T: Type] impl Inner(T) { def f(self): unit = (); }",
                 "unsatisfied-bound",
             ),
             (
-                "trait Shape = def area(self) -> Int32 struct Inner<U: Shape> { u: U } trait K = def f(self) -> Inner<Bool>",
+                "def Shape := trait { def area(self): i32; }; def Inner(U: Shape) := struct { u: U }; def K := trait { def f(self): Inner(bool); };",
                 "unsatisfied-bound",
             ),
-            ("struct S derive(Show)", "not-derivable"),
+            # A field's bounds hold by the impls that settle: F holds a
+            # closure, so it has no automatic Eq.
             (
-                "struct S struct Main impl Main = def main() = let b = S {} == S {} in ()",
+                "def NeedsEq(T: Eq) := struct { x: T }; def F := struct { f: Fn(i32) -> i32 }; def G := struct { n: NeedsEq(F) };",
+                "unsatisfied-bound",
+            ),
+            (
+                "def S := struct { f: Fn(i32) -> i32 }; def same(a: S, b: S): bool = a == b;",
+                "undefined-operator",
+            ),
+            # `a == b` is `a.eq(b)`, so its `eq` takes a receiver.
+            (
+                "def S := struct { x: i32 }; impl S { def eq(other: S): bool = true; } def same(a: S, b: S): bool = a == b;",
+                "receiver-mismatch",
+            ),
+            # `a == b` is a bool, whatever `eq` it calls.
+            (
+                "def P := struct { x: i32 }; impl P { def eq(self, other: Self): i32 = 7; } def f(a: P, b: P): i32 = a == b;",
+                "type-mismatch",
+            ),
+            (
+                "def main(): unit = { let r = {a = 1} == {a = 1}; () };",
                 "undefined-operator",
             ),
             (
-                "struct Main impl Main = def main() = let r = {a = 1} == {a = 1} in ()",
+                "for[T: Type] def same(a: T, b: T): bool = a == b; def main(): unit = { let b = same(1, 1); () };",
                 "undefined-operator",
             ),
+            ("def S := struct {}; impl S: Eq {}", "unsatisfied-bound"),
+            ("def E := trait: Missing {};", "missing-symbol"),
             (
-                "struct Main impl Main = def same<T: Any>(a: T, b: T) -> Bool = a == b "
-                "def main() = let b = Main.same(1, 1) in ()",
-                "undefined-operator",
-            ),
-            (
-                "struct S derive(Eq) struct Main impl Main = def main() = let b = S {} == S {} in ()",
-                "unsatisfied-bound",
-            ),
-            ("trait E: Missing", "missing-symbol"),
-            (
-                "trait P = def p(self) -> Int32 trait E: P struct S impl S: E "
-                "struct Main impl Main = def g<T: E>(x: T) = () def main() = Main.g(S {})",
+                "def P := trait { def p(self): i32; }; def E := trait: P {}; def S := struct {}; impl S: E {} for[T: E] def g(x: T): unit = (); def main(): unit = g(S {});",
                 "unsatisfied-bound",
             ),
             (
-                "trait A = def a(self) -> Int32 trait B = def b(self) -> Int32 for<T: B> impl T: A = def a(self) -> Int32 = self.b() for<T: A> impl T: B = def b(self) -> Int32 = self.a() struct Main impl Main = def main() = let x = 1.a() in ()",
+                "def A := trait { def a(self): i32; }; def B := trait { def b(self): i32; }; for[T: B] impl T: A { def a(self): i32 = self.b(); } for[T: A] impl T: B { def b(self): i32 = self.a(); } def main(): unit = { let x = 1.a(); () };",
                 "bound-cycle",
             ),
             (
-                "struct Main impl Main = def main() = let a: Arr<Int32, 2> = [1, 2, 3] in ()",
+                "def main(): unit = { let a: Arr(i32, 2) = [1, 2, 3]; () };",
                 "type-mismatch",
             ),
             (
-                "struct Main impl Main = def main() = let a = [1].span() in let b: Arr<Int32, 1> = a in ()",
+                "def main(): unit = { let a = [1].span(); let b: Arr(i32, 1) = a; () };",
                 "type-mismatch",
             ),
             (
-                "struct S for<T: Any> impl S",
+                "def S := struct {}; for[T: Type] impl S {}",
                 "unconstrained-type-parameter",
             ),
-            ("struct S<T: Int32> { x: T }", "not-a-trait"),
+            ("def S(T: i32) := struct { x: T };", "type-mismatch"),
             (
-                "trait I = def f(self) -> Int32 struct S impl S: I = def f(self) = () "
-                "struct Main impl Main = def main() = let x = S {}.f() in ()",
+                "def I := trait { def f(self): i32; }; def S := struct {}; impl S: I { def f(self): unit = (); } def main(): unit = { let x = S {}.f(); () };",
                 "signature-mismatch",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S "
-                "impl S: I = def f(self) -> Int32 = 1 for<T: Any> impl T: I = def f(self) -> Int32 = 2 "
-                "struct Main impl Main = def main() = let x = S {}.f() in ()",
+                "def I := trait { def f(self): i32; }; def S := struct {}; impl S: I { def f(self): i32 = 1; } for[T: Type] impl T: I { def f(self): i32 = 2; } def main(): unit = { let x = S {}.f(); () };",
                 "overlapping-impls",
             ),
             (
                 # Blanket impls that share only some types meet at a call.
-                "trait A trait B trait I = def f(self) -> Int32 struct S "
-                "impl S: A impl S: B "
-                "for<T: A> impl T: I = def f(self) -> Int32 = 1 for<T: B> impl T: I = def f(self) -> Int32 = 2 "
-                "struct Main impl Main = def main() = let x = S {}.f() in ()",
+                "def A := trait {}; def B := trait {}; def I := trait { def f(self): i32; }; def S := struct {}; impl S: A {} impl S: B {} for[T: A] impl T: I { def f(self): i32 = 1; } for[T: B] impl T: I { def f(self): i32 = 2; } def main(): unit = { let x = S {}.f(); () };",
                 "ambiguous-method",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S struct Main "
-                "impl Main = def g<T: I>(x: T) = () def main() = Main.g(S {})",
+                "def I := trait { def f(self): i32; }; def S := struct {}; for[T: I] def g(x: T): unit = (); def main(): unit = g(S {});",
                 "unsatisfied-bound",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S struct B<T: I> { x: T } "
-                "struct Main impl Main = def main() = let b = B { x = S {} } in ()",
+                "def I := trait { def f(self): i32; }; def S := struct {}; def B(T: I) := struct { x: T }; def main(): unit = { let b = B { x = S {} }; () };",
                 "unsatisfied-bound",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S "
-                "struct Main impl Main = def main() = let i: I = S {} in ()",
+                "def I := trait { def f(self): i32; }; def S := struct {}; def main(): unit = { let i: I = S {}; () };",
                 "trait-as-type",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def f(c: C) -> Int32 = match c with | C.A -> 1 "
-                "def main() = let x = Main.f(C.A) in ()",
+                "def C := enum { A, B { value: i32 } }; def f(c: C): i32 = match (c) { C.A => 1 }; def main(): unit = { let x = f(C.A); () };",
                 "non-exhaustive-match",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def f(c: C) -> Int32 = match c with | C.A -> 1 | C.B { value = 0 } -> 2 "
-                "def main() = let x = Main.f(C.A) in ()",
+                "def C := enum { A, B { value: i32 } }; def f(c: C): i32 = match (c) { C.A => 1, C.B { value = 0 } => 2 }; def main(): unit = { let x = f(C.A); () };",
                 "non-exhaustive-match",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let x = C.D in ()",
+                "def C := enum { A, B { value: i32 } }; def main(): unit = { let x = C.D; () };",
                 "missing-case",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let x = C.B in ()",
+                "def C := enum { A, B { value: i32 } }; def main(): unit = { let x = C.B; () };",
                 "field-mismatch",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let x = C.A == C.A in ()",
+                "def C := enum { A, B { f: Fn(i32) -> i32 } }; def main(): unit = { let x = C.A == C.A; () };",
                 "undefined-operator",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = match 1 with | C.A -> () | _ -> ()",
+                "def C := enum { A, B { value: i32 } }; def main(): unit = match (1) { C.A => (), _ => () };",
                 "pattern-mismatch",
             ),
             (
-                "enum L<T: Any> = E | N { value: T } struct Main impl Main = def main() = let x = L.E in ()",
+                "def L(T: Type) := enum { E, N { value: T } }; def main(): unit = { let x = L.E; () };",
+                "cannot-infer",
+            ),
+            # A local's name hides every other: a type's, a struct's, an enum's.
+            (
+                "def S := struct { x: i32 }; def main(): unit = { let S = 1; let s = S { x = 1 }; () };",
+                "not-a-struct",
+            ),
+            (
+                "def E := enum { A, B }; def main(): unit = { let E = 1; let e = E.A; () };",
+                "missing-field",
+            ),
+            # An argument of another shape than its parameter is no type
+            # the parameter's type parameters could stand for.
+            (
+                "def Pair(A: Type, B: Type) := struct { a: A, b: B }; def Other(A: Type, B: Type) := struct { a: A, b: B }; for[T: Type] def f(p: Pair(T, T)): T = p.a; def main(): unit = { let q = f(Other { a = 1, b = 2 }); () };",
+                "type-mismatch",
+            ),
+            (
+                "for[T: Type] def f(p: &T): unit = (); def main(): unit = f(1);",
+                "type-mismatch",
+            ),
+            # Any other difference is found once the type arguments are
+            # inferred and their bounds hold.
+            (
+                "for[T: Type] def f(x: i32): Arr(T, 0) = []; def main(): unit = { let a = f(true); () };",
                 "cannot-infer",
             ),
             (
-                "struct Main impl Main = def main() = let f = |x| x in ()",
+                "def I := trait { def f(self): i32; }; for[T: I] def g(x: T, y: i32): unit = (); def main(): unit = g(1, true);",
+                "unsatisfied-bound",
+            ),
+            (
+                "def I := trait { def f(self): i32; }; def S := struct {}; def B(T: I) := struct { x: T, y: i32 }; def main(): unit = { let b = B { x = S {}, y = true }; () };",
+                "unsatisfied-bound",
+            ),
+            # The type expected teaches the type arguments it can, though
+            # another part of it differs.
+            (
+                "def Pair(A: Type, B: Type) := struct { a: A, b: B }; for[T: Type] def mk(): Pair(T, i32) = mk(); def main(): unit = { let p: Pair(i64, i64) = mk(); () };",
+                "type-mismatch",
+            ),
+            (
+                "def main(): unit = { let f = |x| x; () };",
                 "missing-annotation",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let C.A = C.A in ()",
+                "def C := enum { A, B { value: i32 } }; def main(): unit = { let C.A = C.A; () };",
                 "refutable-pattern",
             ),
             (
-                "struct Main impl Main = def main() = let { a = 1 } = { a = 2 } in ()",
+                "def main(): unit = { let { a = 1 } = { a = 2 }; () };",
                 "refutable-pattern",
             ),
             (
-                "struct Main impl Main = def main() = let { a } = 1 in ()",
+                "def main(): unit = { let { a } = 1; () };",
                 "pattern-mismatch",
             ),
             (
-                "struct Main impl Main = def main() = let { z } = { a = 1 } in ()",
+                "def main(): unit = { let { z } = { a = 1 }; () };",
                 "missing-field",
             ),
             (
-                "struct Main impl Main = def main() = let x = 1 in let y = x(2) in ()",
+                "def main(): unit = { let x = 1; let y = x(2); () };",
                 "not-a-closure",
             ),
             (
-                "struct Main impl Main = def main() = let f = |x: Int32| x in let y = f() in ()",
+                "def main(): unit = { let f = |x: i32| x; let y = f(); () };",
                 "argument-count",
             ),
             (
-                "struct Main impl Main = def main() = let f: Fn(Int32) -> Bool = |x| x in ()",
+                "def main(): unit = { let f: Fn(i32) -> bool = |x| x; () };",
                 "type-mismatch",
             ),
             # A method reads a field through `self`: its name alone is unknown.
             (
-                "struct S { x: Int32 } impl S = def f(self) -> Int32 = x",
+                "def S := struct { x: i32 }; impl S { def f(self): i32 = x; }",
                 "missing-symbol",
             ),
             # A type parameter is opaque: it has its bounds' methods alone.
             (
-                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = self.x struct Main impl Main = "
-                "def g<T: I>(v: T) -> Int32 = v.x def main() = let y = Main.g(S { x = 1 }) in ()",
+                "def I := trait { def f(self): i32; }; def S := struct { x: i32 }; impl S: I { def f(self): i32 = self.x; } for[T: I] def g(v: T): i32 = v.x; def main(): unit = { let y = g(S { x = 1 }); () };",
                 "missing-field",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = self.x struct Main impl Main = "
-                "def g<T: I>(v: T) -> Int32 = v def main() = let y = Main.g(S { x = 1 }) in ()",
+                "def I := trait { def f(self): i32; }; def S := struct { x: i32 }; impl S: I { def f(self): i32 = self.x; } for[T: I] def g(v: T): i32 = v; def main(): unit = { let y = g(S { x = 1 }); () };",
                 "type-mismatch",
             ),
             (
-                "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = self.x struct Main impl Main = "
-                "def g<T: Any>(v: T) -> Int32 = v.f() def main() = let y = Main.g(S { x = 1 }) in ()",
+                "def I := trait { def f(self): i32; }; def S := struct { x: i32 }; impl S: I { def f(self): i32 = self.x; } for[T: Type] def g(v: T): i32 = v.f(); def main(): unit = { let y = g(S { x = 1 }); () };",
                 "missing-method",
             ),
             (
-                "struct Box<T: Any> { value: T } for<T: Any> impl Box<T> = def make<U: Any>() -> Int32 = 1 "
-                "struct Main impl Main = def main() = let b = Box<Int32>.make() in ()",
+                "def Box(T: Type) := struct { value: T }; for[T: Type] impl Box(T) { for[U: Type] def make(): i32 = 1; } def main(): unit = { let b = Box(i32).make(); () };",
                 "cannot-infer",
             ),
             (
-                "struct Box<T: Any> { value: T } "
-                "struct Main impl Main = def grow<T: Any>(x: T) = Main.grow(Box { value = x }) "
-                "def main() = Main.grow(1)",
+                "def Box(T: Type) := struct { value: T }; for[T: Type] def grow(x: T): unit = grow(Box { value = x }); def main(): unit = grow(1);",
+                "specialization-limit",
+            ),
+            (
+                "def Pair(T: Type) := struct { a: T, b: T }; "
+                "def Nest(T: Type) := enum { Leaf { v: T }, More { x: &Nest(Pair(T)) } }; "
+                "def main(): unit = { let n: Nest(i32) = Nest.Leaf { v = 1 }; () };",
                 "specialization-limit",
             ),
         )
@@ -422,72 +492,72 @@ class BackendTests(unittest.TestCase):
     def test_numeric_control_flow_and_recursion(self) -> None:
         cases = (
             (
-                "struct Main impl Main = def main() -> Int32 = 2 + 3 * 4",
+                "def main(): i32 = 2 + 3 * 4;",
                 "14",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x = 1 in (let x = 2 in x) + x",
+                "def main(): i32 = { let x = 1; { let x = 2; x } + x };",
                 "3",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x = 1 in (if false then let x = 2 in x else x) + x",
+                "def main(): i32 = { let x = 1; (if (false) { let x = 2; x } else { x }) + x };",
                 "2",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = if !(1.5 > 2.0) then 1 else 0",
+                "def main(): i32 = if (!(1.5 > 2.0)) { 1 } else { 0 };",
                 "1",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = if false then 7 else if true then 9 else 11",
+                "def main(): i32 = if (false) { 7 } else if (true) { 9 } else { 11 };",
                 "9",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = if false and (1 / 0 == 0) then 7 else 9",
+                "def main(): i32 = if (false and (1 / 0 == 0)) { 7 } else { 9 };",
                 "9",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = if true or (1 / 0 == 0) then 7 else 9",
+                "def main(): i32 = if (true or (1 / 0 == 0)) { 7 } else { 9 };",
                 "7",
             ),
             (
-                "struct Main impl Main = def fib(n: Int32) -> Int32 = if n <= 1 then n else Main.fib(n - 1) + Main.fib(n - 2) def main() -> Int32 = Main.fib(10)",
+                "def fib(n: i32): i32 = if (n <= 1) { n } else { fib(n - 1) + fib(n - 2) }; def main(): i32 = fib(10);",
                 "55",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x = if true then 4 else 5 in x * 2",
+                "def main(): i32 = { let x = if (true) { 4 } else { 5 }; x * 2 };",
                 "8",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = Int32(UInt8(300))",
+                "def main(): i32 = i32(u8(300));",
                 "44",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x: USize = 3 in Int32(x * 2 - 1)",
+                "def main(): i32 = { let x: usize = 3; i32(x * 2 - 1) };",
                 "5",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let b: UInt8 = 200 in Int32(b + 100)",
+                "def main(): i32 = { let b: u8 = 200; i32(b + 100) };",
                 "44",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = if 2 == USize(2) then 1 else 0",
+                "def main(): i32 = if (2 == usize(2)) { 1 } else { 0 };",
                 "1",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = Int32(Int8(200))",
+                "def main(): i32 = i32(i8(200));",
                 "-56",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = Int32(Float64(7) / 2.0)",
+                "def main(): i32 = i32(f64(7) / 2.0);",
                 "3",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = Int32(Int64(1) << Int64(40) >> Int64(38))",
+                "def main(): i32 = i32(i64(1) << i64(40) >> i64(38));",
                 "4",
             ),
             # Tail calls keep a deep loop from exhausting the stack.
             (
-                "struct Main impl Main = def loop(n: Int32, acc: Int32) -> Int32 = if n == 0 then acc else Main.loop(n - 1, acc + 1) def main() -> Int32 = Main.loop(1000000, 0)",
+                "def loop(n: i32, acc: i32): i32 = if (n == 0) { acc } else { loop(n - 1, acc + 1) }; def main(): i32 = loop(1000000, 0);",
                 "1000000",
             ),
         )
@@ -498,32 +568,34 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_zero_size_types_are_erased(self) -> None:
         program = textwrap.dedent("""\
-            struct Marker
-            struct Wrapped { marker: Marker, nothing: Unit }
-            struct Mixed { a: Unit, b: Int32, c: Marker, d: Int32 }
-            enum Maybe<T: Any> = None | Some { value: T }
-            impl Mixed =
-                def sum(self) -> Int32 = self.b + self.d
-            struct Main
-            impl Main =
-                def id<T: Any>(x: T) -> T = x
-                def count(xs: Span<Unit>) -> Int32 = Int32(xs.len())
-                def payload(m: Maybe<Unit>) -> Int32 =
-                    match m with
-                    | Maybe.Some { value = () } -> 7
-                    | Maybe.None -> 0
-                def main() -> Int32 =
-                    let u = () in
-                    let w = Wrapped { marker = Marker {}, nothing = Main.id(u) } in
-                    let m = Mixed { d = 4, c = w.marker, b = 3, a = w.nothing } in
-                    let units: Arr<Unit, 3> = [(), (), ()] in
-                    let none: Arr<Int32, 0> = [] in
-                    m.sum() * 1000 + Main.count(units.span()) * 100 + Main.payload(Maybe.Some { value = () }) * 10 + Int32(none.len())
+            def Marker := struct {};
+            def Wrapped := struct { marker: Marker, nothing: unit };
+            def Mixed := struct { a: unit, b: i32, c: Marker, d: i32 };
+            def Maybe(T: Type) := enum { None, Some { value: T } };
+            impl Mixed {
+                def sum(self): i32 = self.b + self.d;
+            }
+            for[T: Type]
+            def id(x: T): T = x;
+            def count(xs: Span(unit)): i32 = i32(xs.len());
+            def payload(m: Maybe(unit)): i32 =
+                match (m) {
+                    Maybe.Some { value = () } => 7,
+                    Maybe.None => 0,
+                };
+            def main(): i32 = {
+                let u = ();
+                let w = Wrapped { marker = Marker {}, nothing = id(u) };
+                let m = Mixed { d = 4, c = w.marker, b = 3, a = w.nothing };
+                let units: Arr(unit, 3) = [(), (), ()];
+                let none: Arr(i32, 0) = [];
+                m.sum() * 1000 + count(units.span()) * 100 + payload(Maybe.Some { value = () }) * 10 + i32(none.len())
+            };
             """)
-        session = compile_text(program)
-        self.assertEqual(execute(session), "7370")
+        stages = compile_text(program)
+        self.assertEqual(execute(stages), "7370")
         # In a Mixed, `d` sits right after `b`: `a` and `c` take no room.
-        wat = session.wat
+        wat = stages.wat
         total = next(
             f for f in wat.split("(func ") if f.startswith('$"main.Mixed.sum"')
         )
@@ -534,68 +606,65 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_closures(self) -> None:
         program = textwrap.dedent("""\
-            struct Point { x: Int32, y: Int32 }
-            impl Point =
-                def scaler(self) -> Fn(Int32) -> Int32 = |k| k * self.x + self.y
-            struct Main
-            impl Main =
-                def apply(f: Fn(Int32) -> Int32, x: Int32) -> Int32 = f(x)
-                def twice<T: Any>(f: Fn(T) -> T, x: T) -> T = f(f(x))
-                def compose(f: Fn(Int32) -> Int32, g: Fn(Int32) -> Int32) -> Fn(Int32) -> Int32 = |x| g(f(x))
-                def count(n: Int32, step: Fn(Int32) -> Int32) -> Int32 = if n == 0 then 0 else step(Main.count(n - 1, step))
-                def main() -> Int32 =
-                    let k = 3 in
-                    let add = |x: Int32| x + k in
-                    let unit = || () in
-                    let u = unit() in
-                    let both = Main.compose(add, |x| x * 10) in
-                    Main.apply(|y| y * 2, 5) * 100000 + add(1) * 10000 + both(1) * 100
-                        + Main.twice(add, 1) + Point { x = 2, y = 1 }.scaler()(4) * 1000000
+            def Point := struct { x: i32, y: i32 };
+            impl Point {
+                def scaler(self): Fn(i32) -> i32 = |k| k * self.x + self.y;
+            }
+            def apply(f: Fn(i32) -> i32, x: i32): i32 = f(x);
+            for[T: Type]
+            def twice(f: Fn(T) -> T, x: T): T = f(f(x));
+            def compose(f: Fn(i32) -> i32, g: Fn(i32) -> i32): Fn(i32) -> i32 = |x| g(f(x));
+            def count(n: i32, step: Fn(i32) -> i32): i32 = if (n == 0) { 0 } else { step(count(n - 1, step)) };
+            def main(): i32 = {
+                let k = 3;
+                let add = |x: i32| x + k;
+                let unit_ = || ();
+                let u = unit_();
+                let both = compose(add, |x| x * 10);
+                apply(|y| y * 2, 5) * 100000 + add(1) * 10000 + both(1) * 100
+                    + twice(add, 1) + Point { x = 2, y = 1 }.scaler()(4) * 1000000
+            };
             """)
         self.assertEqual(execute(compile_text(program)), "10044007")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
-    def test_equality_and_derive(self) -> None:
+    def test_equality_is_automatic(self) -> None:
         program = textwrap.dedent("""\
-            struct Point
-            { x: Int32
-            , y: Int32 }
-            derive(PartialEq, Eq)
+            def Point := struct
+            { x: i32
+            , y: i32 };
 
-            enum Shape =
-            | Circle { center: Point, radius: Float64 }
-            | Square { corner: Point, side: Int32 }
-            | Empty
-            derive(PartialEq)
+            def Shape := enum {
+                Circle { center: Point, radius: f64 },
+                Square { corner: Point, side: i32 },
+                Empty,
+            };
 
-            enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }
-            derive(PartialEq, Eq)
+            def List(T: Type) := enum { Nil, Cons { head: T, tail: &List(T) } };
 
-            struct Pair<A: Any, B: Any>
+            def Pair(A: Type, B: Type) := struct
             { left: A
-            , right: B }
-            derive(PartialEq, Eq)
+            , right: B };
 
-            struct Main
-
-            impl Main =
-                def same<T: PartialEq>(a: T, b: T) -> Bool = a == b
-                def bit(b: Bool, place: Int32) -> Int32 = if b then place else 0
-                def main() -> Int32 =
-                    let p = Point { x = 1, y = 2 } in
-                    let l = List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List<Int32>.Nil } } in
-                    Main.bit(p == Point { y = 2, x = 1 }, 1)
-                        + Main.bit(p != Point { x = 1, y = 3 }, 2)
-                        + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Circle { radius = 1.5, center = p }, 4)
-                        + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Square { corner = p, side = 1 }, 8)
-                        + Main.bit(l == List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List.Nil } }, 16)
-                        + Main.bit(l == List.Cons { head = 1, tail = &List.Nil }, 32)
-                        + Main.bit("héllo" == "héllo", 64)
-                        + Main.bit("a" != "b", 128)
-                        + Main.bit([1, 2, 3].span() == [1, 2, 3].span(), 256)
-                        + Main.bit(Main.same(Pair { left = p, right = "x" }, Pair { left = p, right = "x" }), 512)
-                        + Main.bit(() == (), 1024)
-                        + Main.bit(Shape.Empty == Shape.Empty, 2048)
+            for[T: PartialEq]
+            def same(a: T, b: T): bool = a == b;
+            def bit(b: bool, place: i32): i32 = if (b) { place } else { 0 };
+            def main(): i32 = {
+                let p = Point { x = 1, y = 2 };
+                let l = List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List(i32).Nil } };
+                bit(p == Point { y = 2, x = 1 }, 1)
+                    + bit(p != Point { x = 1, y = 3 }, 2)
+                    + bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Circle { radius = 1.5, center = p }, 4)
+                    + bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Square { corner = p, side = 1 }, 8)
+                    + bit(l == List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List.Nil } }, 16)
+                    + bit(l == List.Cons { head = 1, tail = &List.Nil }, 32)
+                    + bit("héllo" == "héllo", 64)
+                    + bit("a" != "b", 128)
+                    + bit([1, 2, 3].span() == [1, 2, 3].span(), 256)
+                    + bit(same(Pair { left = p, right = "x" }, Pair { left = p, right = "x" }), 512)
+                    + bit(() == (), 1024)
+                    + bit(Shape.Empty == Shape.Empty, 2048)
+            };
             """)
         # Each comparison that holds sets its bit; the 8 and 32 ones must not.
         self.assertEqual(execute(compile_text(program)), "4055")
@@ -603,38 +672,41 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_arrays_compare(self) -> None:
         declarations = textwrap.dedent("""\
-            struct P { x: Int32, name: Text }
-            derive(PartialEq, Eq)
+            def P := struct { x: i32, name: string };
 
-            struct Grid { cells: Arr<Int32, 4>, at: P }
-            derive(PartialEq)
+            def Grid := struct { cells: Arr(i32, 4), at: P };
 
-            struct Never
+            def Never := struct {};
 
-            impl Never: PartialEq =
-                def eq(self, other: Never) -> Bool = false
+            impl Never: PartialEq {
+                def eq(self, other: Never): bool = false;
+            }
 
-            struct Ask
+            def Hold := struct { f: Fn(i32) -> i32 };
 
-            impl Ask =
-                def same<T: PartialEq>(a: T, b: T) -> Bool = a == b
-                def differ<T: Eq>(a: T, b: T) -> Bool = a != b
-                def both(a: Arr<P, 2>, b: Arr<P, 2>) -> Bool = a == b
-                def points(a: Arr<Pt, 3>, b: Arr<Pt, 3>) -> Bool = a == b
-                def three(n: Int32) -> Arr<Pt, 3> =
-                    [Pt { x = n, y = 1 }, Pt { x = 2, y = 2 }, Pt { x = 3, y = n }]
+            def Ask := struct {};
 
-            struct Pt { x: Int32, y: Int32 }
-            derive(PartialEq)
+            impl Ask {
+                for[T: PartialEq]
+                def same(a: T, b: T): bool = a == b;
+                for[T: Eq]
+                def differ(a: T, b: T): bool = a != b;
+                def both(a: Arr(P, 2), b: Arr(P, 2)): bool = a == b;
+                def points(a: Arr(Pt, 3), b: Arr(Pt, 3)): bool = a == b;
+                def three(n: i32): Arr(Pt, 3) =
+                    [Pt { x = n, y = 1 }, Pt { x = 2, y = 2 }, Pt { x = 3, y = n }];
+            }
+
+            def Pt := struct { x: i32, y: i32 };
             """)
         setup = textwrap.dedent("""\
-            let a = [1, 2, 3] in
-            let b = [1, 2, 4] in
-            let ps = [P { x = 1, name = fmt("a{}", 1) }, P { x = 2, name = "b" }] in
-            let qs = [P { x = 1, name = "a1" }, P { x = 2, name = "b" }] in
-            let rs = [P { x = 1, name = "a1" }, P { x = 2, name = "c" }] in
-            let grid = Grid { cells = [1, 2, 3, 4], at = P { x = 0, name = "o" } } in
-            let other = Grid { cells = [1, 2, 3, 5], at = P { x = 0, name = "o" } } in
+            let a = [1, 2, 3];
+            let b = [1, 2, 4];
+            let ps = [P { x = 1, name = fmt("a{}", 1) }, P { x = 2, name = "b" }];
+            let qs = [P { x = 1, name = "a1" }, P { x = 2, name = "b" }];
+            let rs = [P { x = 1, name = "a1" }, P { x = 2, name = "c" }];
+            let grid = Grid { cells = [1, 2, 3, 4], at = P { x = 0, name = "o" } };
+            let other = Grid { cells = [1, 2, 3, 5], at = P { x = 0, name = "o" } };
             """)
         cases = {
             # Element by element, in order, by each element's own `==`.
@@ -655,8 +727,9 @@ class BackendTests(unittest.TestCase):
             "[0.0 / 0.0] == [0.0 / 0.0]": False,
             # Arrays of nothing still ask their elements.
             "[(), ()] == [(), ()]": True,
+            "[Ask {}] == [Ask {}]": True,
             "[Never {}] == [Never {}]": False,
-            "let none: Arr<Int32, 0> = [] in none == none": True,
+            "{ let none: Arr(i32, 0) = []; none == none }": True,
             # An array meets a bound its elements meet, and is compared where
             # a struct, a box or a span holds it.
             "Ask.same(a, a)": True,
@@ -674,7 +747,8 @@ class BackendTests(unittest.TestCase):
             "[a, b].span() == [a, b].span()": True,
             "[a, b].span() == [a, a].span()": False,
         }
-        body = setup + "\n".join(f"show({case});" for case in cases) + "\n()"
+        steps = "".join(f"show({case});\n" for case in cases)
+        body = "{\n" + textwrap.indent(setup + steps, "    ") + "}"
         expected = "".join(f"{str(answer).lower()}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -682,8 +756,11 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(run(program, arch), expected)
         failures = {
             "show([1, 2] == [1, 2, 3])": "type-mismatch",
-            "show([Ask {}] == [Ask {}])": "undefined-operator",
-            "show([|x: Int32| x] == [|x: Int32| x])": "undefined-operator",
+            # A struct has `==` only when its fields do.
+            "show([Hold { f = |x: i32| x }] == [Hold { f = |x: i32| x }])": (
+                "undefined-operator"
+            ),
+            "show([|x: i32| x] == [|x: i32| x])": "undefined-operator",
             # Floats are PartialEq only, and so are arrays of them.
             "show(Ask.differ([1.5], [1.5]))": "unsatisfied-bound",
         }
@@ -698,59 +775,65 @@ class BackendTests(unittest.TestCase):
         # heap, and `run` fails a program that ends with a block not freed,
         # or freed twice.
         declarations = textwrap.dedent("""\
-            struct K
+            def K := struct {};
 
-            impl K =
-                def make(n: Int32) -> Text = fmt("text{}", n)
-                def eat(t: Text) -> USize = t.utf8().len()
-                def both(a: Text, b: Text) -> Text = fmt("{}+{}", a, b)
-                def twice(a: Text) -> Text = K.both(a, a)
-                def pick(c: Bool, a: Text, b: Text) -> Text = if c then a else b
-                def either(c: Bool, a: Text) -> USize = if c then K.eat(a) else 0
-                def unused(a: Text, b: Text) -> Text = b
-                def skip(c: Bool, a: Text) -> Bool = c and K.eat(a) == 5
-                def later(a: Text) -> Text = a.concat(K.both(a, a))
-                def all(n: Int32) -> Span<Text> = [K.make(n), K.make(n + 1)].span()
-                def count(xs: Span<Text>) -> USize = xs.len()
-                def last(xs: Span<Text>) -> Text = xs[K.count(xs) - 1]
-                def loop(n: Int32, a: Text) -> USize =
-                    if n == 0 then K.eat(a) else K.loop(n - 1, a)
-                def apply(f: Fn(Text) -> Text, a: Text) -> Text = f(a)
+            impl K {
+                def make(n: i32): string = fmt("text{}", n);
+                def eat(t: string): usize = t.utf8().len();
+                def both(a: string, b: string): string = fmt("{}+{}", a, b);
+                def twice(a: string): string = K.both(a, a);
+                def pick(c: bool, a: string, b: string): string =
+                    if (c) { a } else { b };
+                def either(c: bool, a: string): usize = if (c) { K.eat(a) } else { 0 };
+                def unused(a: string, b: string): string = b;
+                def skip(c: bool, a: string): bool = c and K.eat(a) == 5;
+                def later(a: string): string = a.concat(K.both(a, a));
+                def all(n: i32): Span(string) = [K.make(n), K.make(n + 1)].span();
+                def count(xs: Span(string)): usize = xs.len();
+                def last(xs: Span(string)): string = xs[K.count(xs) - 1];
+                def loop(n: i32, a: string): usize =
+                    if (n == 0) { K.eat(a) } else { K.loop(n - 1, a) };
+                def apply(f: Fn(string) -> string, a: string): string = f(a);
+            }
 
-            struct Pair { left: Text, right: Text }
-            derive(PartialEq)
+            def Pair := struct { left: string, right: string };
 
-            impl Pair: Display =
-                def display(self) -> Text = self.left.concat(self.right)
+            impl Pair: Display {
+                def display(self): string = self.left.concat(self.right);
+            }
 
-            impl Pair =
-                def first(self) -> Text = self.left
-                def later(self) -> Fn() -> Text = || self.left
-                def other(self) -> Fn() -> Text = || self.right.concat("!")
+            impl Pair {
+                def first(self): string = self.left;
+                def later(self): Fn() -> string = || self.left;
+                def other(self): Fn() -> string = || self.right.concat("!");
+            }
 
-            enum Tree = Leaf | Node { left: &Tree, name: Text, right: &Tree }
+            def Tree := enum { Leaf, Node { left: &Tree, name: string, right: &Tree } };
 
-            impl Tree =
-                def names(self, so_far: Text) -> Text =
-                    match self with
-                    | Tree.Leaf -> so_far
-                    | Tree.Node { left, name, right } ->
-                        right.names(left.names(fmt("{}{}", so_far, name)))
-                def depth(self) -> Int32 =
-                    match self with
-                    | Tree.Leaf -> 0
-                    | Tree.Node { left } -> 1 + left.depth()
+            impl Tree {
+                def names(self, so_far: string): string =
+                    match (self) {
+                        Tree.Leaf => so_far,
+                        Tree.Node { left, name, right } =>
+                            right.names(left.names(fmt("{}{}", so_far, name))),
+                    };
+                def depth(self): i32 =
+                    match (self) {
+                        Tree.Leaf => 0,
+                        Tree.Node { left } => 1 + left.depth(),
+                    };
+            }
             """)
         pair = "Pair { left = K.make(1), right = K.make(2) }"
         tree = (
-            "let leaf = &Tree.Leaf in let tree = Tree.Node { left = leaf,"
+            "let leaf = &Tree.Leaf; let tree = Tree.Node { left = leaf,"
             " name = K.make(1), right = &Tree.Node { left = leaf, name ="
-            " K.make(2), right = leaf } } in "
+            " K.make(2), right = leaf } };"
         )
         cases = {
             # A value used twice is counted once more; its last use hands it on.
             "K.twice(K.make(1))": "text1+text1",
-            "let a = K.make(1) in let a = a.concat(a) in a": "text1text1",
+            "{ let a = K.make(1); let a = a.concat(a); a }": "text1text1",
             # What a branch does not use, it releases; so does an `and` whose
             # right side does not run; and a parameter nothing uses goes first.
             "K.pick(true, K.make(1), K.make(2))": "text1",
@@ -764,29 +847,41 @@ class BackendTests(unittest.TestCase):
             # hands the variable away.
             "K.later(K.make(1))": "text1text1+text1",
             "K.last(K.all(1))": "text2",
-            "let a = K.make(1) in let b = K.make(2) in"
-            " K.both(if a == b then a else b, a)": "text2+text1",
+            "{ let a = K.make(1); let b = K.make(2);"
+            " K.both(if (a == b) { a } else { b }, a) }": "text2+text1",
             # A loop hands its parameter on at every step.
             "K.loop(100000, K.make(7))": "5",
             # A closure owns what it captures, and its code owns its arguments.
-            "let a = K.make(1) in let f = |b: Text| K.both(a, b) in f(K.make(2))": "text1+text2",
-            'let f = |b: Text| b.concat("!") in K.both(f("a"), f("b"))': "a!+b!",
+            "{ let a = K.make(1); let f = |b: string| K.both(a, b);"
+            " f(K.make(2)) }": "text1+text2",
+            '{ let f = |b: string| b.concat("!"); K.both(f("a"), f("b")) }': "a!+b!",
             'K.apply(|t| t.concat("?"), K.make(4))': "text4?",
             # The parts of a value: read, bound by a pattern, or left unused.
-            f"let p = {pair} in p == p": "true",
-            f"let p = {pair} in K.both(p.left, p.right)": "text1+text2",
-            f"let Pair {{ left, right }} = {pair} in K.both(right, left)": "text2+text1",
-            f"let Pair {{ left, right = _ }} = {pair} in left": "text1",
-            f"let _ = {pair} in 0": "0",
+            f"{{ let p = {pair}; p == p }}": "true",
+            f"{{ let p = {pair}; K.both(p.left, p.right) }}": "text1+text2",
+            f"{{ let Pair {{ left, right }} = {pair}; K.both(right, left) }}": (
+                "text2+text1"
+            ),
+            f"{{ let Pair {{ left, right = _ }} = {pair}; left }}": "text1",
+            f"{{ let _ = {pair}; 0 }}": "0",
+            # A name bound to the whole of a value read out of another owns a
+            # counted copy, which the match's other arms may take apart.
+            f"{{ let p = {pair}; match (p.left) {{ s => K.both(s, p.right) }} }}": (
+                "text1+text2"
+            ),
+            "{ let b = &K.make(1); match (b.*) { s => s } }": "text1",
+            f"{{ {tree} let b = &tree; match (b.*) {{ Tree.Node {{ right, name }} =>"
+            ' right.names(name), other => other.names("") } }': "text1text2",
             # A field of `self`, read by a method or by a closure it answers.
             f"{pair}.first()": "text1",
-            f"let f = {pair}.later() in let g = {pair}.other() in K.both(f(), g())": "text1+text2!",
+            f"{{ let f = {pair}.later(); let g = {pair}.other();"
+            " K.both(f(), g()) }": "text1+text2!",
             # Each value of a format is worked out before any is spelled.
-            f'let p = {pair} in fmt("{{}} {{}}", p, p)': "text1text2 text1text2",
-            tree + 'tree.names("")': "text1text2",
-            tree + "tree.depth() + tree.depth()": "2",
+            f'{{ let p = {pair}; fmt("{{}} {{}}", p, p) }}': "text1text2 text1text2",
+            f'{{ {tree} tree.names("") }}': "text1text2",
+            f"{{ {tree} tree.depth() + tree.depth() }}": "2",
         }
-        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        body = "\n".join(("{", *(f"    show({case});" for case in cases), "}"))
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -811,45 +906,44 @@ class BackendTests(unittest.TestCase):
         # that is used again afterwards is as it was. Each case ends with no
         # block left allocated.
         declarations = textwrap.dedent("""\
-            struct V
-
-            impl V =
-                def texts(n: USize) -> Span<Text> = Span<Text>.make(n, |i| fmt("s{}", i))
-                def all(xs: Span<Text>, i: USize, acc: Text) -> Text =
-                    if i == xs.len() then acc else V.all(xs, i + 1, acc.concat(xs[i]))
-                def bump(n: Int32, v: Span<Int32>) -> Span<Int32> =
-                    if n == 0 then v else V.bump(n - 1, v.set(0, v[0] + 1))
-                def marked(n: USize, v: Span<Text>) -> Span<Text> =
-                    if n == 0 then v else V.marked(n - 1, v.set(n - 1, v[n - 1].concat("!")))
-                def count(n: Int32, seed: UInt32, c: Span<Int32>) -> Span<Int32> =
-                    if n == 0 then c
-                    else
-                        let next = seed * 1664525 + 1013904223 in
-                        let at = USize((next >> 8) % 4) in
-                        V.count(n - 1, next, c.set(at, c[at] + 1))
+            def texts(n: usize): Span(string) = Span(string).make(n, |i| fmt("s{}", i));
+            def all(xs: Span(string), i: usize, acc: string): string =
+                if (i == xs.len()) { acc } else { all(xs, i + 1, acc.concat(xs[i])) };
+            def bump(n: i32, v: Span(i32)): Span(i32) =
+                if (n == 0) { v } else { bump(n - 1, v.set(0, v[0] + 1)) };
+            def marked(n: usize, v: Span(string)): Span(string) =
+                if (n == 0) { v } else { marked(n - 1, v.set(n - 1, v[n - 1].concat("!"))) };
+            def count(n: i32, seed: u32, c: Span(i32)): Span(i32) =
+                if (n == 0) {
+                    c
+                } else {
+                    let next = seed * 1664525 + 1013904223;
+                    let at = usize((next >> 8) % 4);
+                    count(n - 1, next, c.set(at, c[at] + 1))
+                };
             """)
         cases = {
-            "V.bump(100000, Span<Int32>.make(1, |i| 0))[0]": "100000",
-            "(let v = Span<Int32>.make(3, |i| Int32(i)) in let w = v.set(0, 9) in v[0] + w[0] + w[2])": "11",
-            'V.all(V.texts(3).set(1, "new"), 0, "")': "s0news2",
+            "bump(100000, Span(i32).make(1, |i| 0))[0]": "100000",
+            "{ let v = Span(i32).make(3, |i| i32(i)); let w = v.set(0, 9); v[0] + w[0] + w[2] }": "11",
+            'all(texts(3).set(1, "new"), 0, "")': "s0news2",
             # The new value is worked out before the old one is let go of.
-            'V.all(V.marked(2, V.texts(2)), 0, "")': "s0!s1!",
-            '(let v = V.texts(2) in let w = v.set(0, "new") in fmt("{}{}{}", V.all(v, 0, ""), w[0], w[1]))': "s0s1news1",
+            'all(marked(2, texts(2)), 0, "")': "s0!s1!",
+            '{ let v = texts(2); let w = v.set(0, "new"); fmt("{}{}{}", all(v, 0, ""), w[0], w[1]) }': "s0s1news1",
             # A part of a span is set in the array the whole span refers to.
-            'V.all(V.texts(4).subspan(1, 2).set(0, "new"), 0, "")': "news2",
-            '(let v = V.texts(3) in V.all(v.subspan(1, 2).set(0, "new"), 0, "").concat(V.all(v, 0, "")))': "news2s0s1s2",
+            'all(texts(4).subspan(1, 2).set(0, "new"), 0, "")': "news2",
+            '{ let v = texts(3); all(v.subspan(1, 2).set(0, "new"), 0, "").concat(all(v, 0, "")) }': "news2s0s1s2",
             # A span used again holds a span of its own, which a later `set`
             # of the other does not rewrite: here, in a callee, in a closure.
-            '(let s = V.texts(2) in let keep = s in let t = s.set(0, "x") in V.all(keep, 0, "").concat(V.all(t, 0, "")))': "s0s1xs1",
-            '(let s = V.texts(2) in let t = V.marked(2, s) in V.all(s, 0, "").concat(V.all(t, 0, "")))': "s0s1s0!s1!",
-            '(let s = V.texts(2) in let t = s.set(0, "x") in let u = s.set(1, "y") in V.all(t, 0, "").concat(V.all(u, 0, "")))': "xs1s0y",
-            '(let s = V.texts(2) in let f = || V.all(s.set(0, "c"), 0, "") in f().concat(f()))': "cs1cs1",
-            '(let empty = Span<Int32>.make(4, |i| 0) in let first = V.count(1000, 1, empty) in let snapshot = first in let second = V.count(1000, 7, first) in fmt("{} {} {}", empty[0], snapshot[0], second[0]))': "0 251 501",
+            '{ let s = texts(2); let keep = s; let t = s.set(0, "x"); all(keep, 0, "").concat(all(t, 0, "")) }': "s0s1xs1",
+            '{ let s = texts(2); let t = marked(2, s); all(s, 0, "").concat(all(t, 0, "")) }': "s0s1s0!s1!",
+            '{ let s = texts(2); let t = s.set(0, "x"); let u = s.set(1, "y"); all(t, 0, "").concat(all(u, 0, "")) }': "xs1s0y",
+            '{ let s = texts(2); let f = || all(s.set(0, "c"), 0, ""); f().concat(f()) }': "cs1cs1",
+            '{ let empty = Span(i32).make(4, |i| 0); let first = count(1000, 1, empty); let snapshot = first; let second = count(1000, 7, first); fmt("{} {} {}", empty[0], snapshot[0], second[0]) }': "0 251 501",
             # A closure that passes what it captures on as its last call.
-            '(let v = V.texts(3) in (|i: USize| V.all(v, i, ""))(1))': "s1s2",
-            '(let v = V.texts(3) in let f = |i: USize| V.all(v, i, "") in f(0).concat(f(2)))': "s0s1s2s2",
+            '{ let v = texts(3); (|i: usize| all(v, i, ""))(1) }': "s1s2",
+            '{ let v = texts(3); let f = |i: usize| all(v, i, ""); f(0).concat(f(2)) }': "s0s1s2s2",
         }
-        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        body = "{\n" + "".join(f"    show({case});\n" for case in cases) + "}"
         printed = "".join(f"{answer}\n" for answer in cases.values())
         for arch in ARCHES:
             with self.subTest(arch=arch):
@@ -863,43 +957,44 @@ class BackendTests(unittest.TestCase):
             # own address. At the owner's last use they are not lent: the
             # owner is released before the call.
             textwrap.dedent("""\
-                struct Person { name: Text, title: Text }
+                def Person := struct { name: string, title: string };
 
-                struct M
+                def M := struct {};
 
-                impl M =
-                    def greet(name: Text) -> Text = fmt("hello {} and {}!", fmt("{}", 12345678), name)
-                    def last_arg(p: Person) -> Text = M.greet(p.name)
-                    def two(a: Text, b: Text) -> Text = fmt("{}/{}", a, b)
-                    def person(n: Int32) -> Person =
-                        Person { name = fmt("name-number-{}", n), title = fmt("title-number-{}", n) }
-                    def count(bytes: Span<UInt8>) -> Text = fmt("{}:{}", fmt("{}", 12345678), bytes[0])
+                impl M {
+                    def greet(name: string): string = fmt("hello {} and {}!", fmt("{}", 12345678), name);
+                    def last_arg(p: Person): string = M.greet(p.name);
+                    def two(a: string, b: string): string = fmt("{}/{}", a, b);
+                    def person(n: i32): Person =
+                        Person { name = fmt("name-number-{}", n), title = fmt("title-number-{}", n) };
+                    def count(bytes: Span(u8)): string = fmt("{}:{}", fmt("{}", 12345678), bytes[0]);
+                }
 
-                impl Person =
-                    def describe(self) -> Text = M.two(self.name, self.title)
+                impl Person {
+                    def describe(self): string = M.two(self.name, self.title);
+                }
                 """),
             textwrap.dedent("""\
-                show(M.last_arg(M.person(1)));
-                show(M.person(2).describe());
-                (let t = fmt("abcdefghij{}", 1) in show(M.count(t.utf8())));
-                show(fmt("abcdefghij{}", 1) == fmt("abcdefghiJ{}", 1))
-                """),
+                { show(M.last_arg(M.person(1)));
+                  show(M.person(2).describe());
+                  { let t = fmt("abcdefghij{}", 1); show(M.count(t.utf8())) };
+                  show(fmt("abcdefghij{}", 1) == fmt("abcdefghiJ{}", 1)) }"""),
             "hello 12345678 and name-number-1!\nname-number-2/title-number-2\n12345678:97\nfalse\n",
         )
         copied_span = (
             # A span mentioned before a later operand hands it away is a copy
             # with three words of its own, which `set` may rewrite.
             textwrap.dedent("""\
-                struct V
+                def V := struct {};
 
-                impl V =
-                    def ints(n: USize) -> Span<Int32> = Span<Int32>.make(n, |i| Int32(i) + 5)
-                    def sum(v: Span<Int32>) -> Int32 = v[0] * 10 + v[1]
+                impl V {
+                    def ints(n: usize): Span(i32) = Span(i32).make(n, |i| i32(i) + 5);
+                    def sum(v: Span(i32)): i32 = v[0] * 10 + v[1];
+                }
                 """),
             textwrap.dedent("""\
-                (let v = V.ints(2) in show(V.sum((v).set(0, 100)) + V.sum(v)));
-                (let v = V.ints(2) in let k = |s: Span<Int32>| V.sum(s.set(0, 100)) in show(k(v) + V.sum(v)))
-                """),
+                { { let v = V.ints(2); show(V.sum((v).set(0, 100)) + V.sum(v)) };
+                  { let v = V.ints(2); let k = |s: Span(i32)| V.sum(s.set(0, 100)); show(k(v) + V.sum(v)) } }"""),
             "1062\n1062\n",
         )
         untaken_block = (
@@ -908,48 +1003,54 @@ class BackendTests(unittest.TestCase):
             # function's last: a million cells go by in constant stack, and a
             # call fills the last field of a cell of another size.
             textwrap.dedent("""\
-                enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }
+                def List(T: Type) := enum { Nil, Cons { head: T, tail: &List(T) } };
 
-                struct G
+                def G := struct {};
 
-                impl G =
-                    def build(n: Int32, acc: &List<Int32>) -> &List<Int32> =
-                        if n == 0 then acc else G.build(n - 1, &List.Cons { head = n, tail = acc })
-                    def len<T: Any>(xs: &List<T>, acc: Int32) -> Int32 =
-                        match xs with
-                        | List.Nil -> acc
-                        | List.Cons { head = _, tail } -> G.len(tail, acc + 1)
-                    def widen(xs: &List<Int32>, acc: &List<Int64>) -> &List<Int64> =
-                        match xs with
-                        | List.Nil -> acc
-                        | List.Cons { head, tail } ->
-                            G.widen(tail, &List.Cons { head = Int64(head), tail = acc })
-                    def map64(xs: &List<Int32>) -> &List<Int64> =
-                        match xs with
-                        | List.Nil -> &List.Nil
-                        | List.Cons { head, tail } ->
-                            &List.Cons { head = Int64(head), tail = G.map64(tail) }
+                impl G {
+                    def build(n: i32, acc: &List(i32)): &List(i32) =
+                        if (n == 0) { acc } else { G.build(n - 1, &List.Cons { head = n, tail = acc }) };
+                    for[T: Type]
+                    def len(xs: &List(T), acc: i32): i32 =
+                        match (xs) {
+                            List.Nil => acc,
+                            List.Cons { head = _, tail } => G.len(tail, acc + 1),
+                        };
+                    def widen(xs: &List(i32), acc: &List(i64)): &List(i64) =
+                        match (xs) {
+                            List.Nil => acc,
+                            List.Cons { head, tail } =>
+                                G.widen(tail, &List.Cons { head = i64(head), tail = acc }),
+                        };
+                    def map64(xs: &List(i32)): &List(i64) =
+                        match (xs) {
+                            List.Nil => &List.Nil,
+                            List.Cons { head, tail } =>
+                                &List.Cons { head = i64(head), tail = G.map64(tail) },
+                        };
+                }
                 """),
             textwrap.dedent("""\
-                show(G.len(G.widen(G.build(1000000, &List.Nil), &List.Nil), 0));
-                show(G.len(G.map64(G.build(1000000, &List.Nil)), 0))
-                """),
+                { show(G.len(G.widen(G.build(1000000, &List.Nil), &List.Nil), 0));
+                  show(G.len(G.map64(G.build(1000000, &List.Nil)), 0)) }"""),
             "1000000\n1000000\n",
         )
         number_first = (
             # A number read out of `self` first leaves the rest for the
             # operands after it.
             textwrap.dedent("""\
-                struct Acct { id: Int32, name: Text }
+                def Acct := struct { id: i32, name: string };
 
-                struct M
+                def M := struct {};
 
-                impl M =
-                    def mk(n: Int32) -> Acct = Acct { id = n, name = fmt("account-number-{}", n) }
-                    def numbered(n: Int32, t: Text) -> Text = fmt("{}:{}", n, t)
+                impl M {
+                    def mk(n: i32): Acct = Acct { id = n, name = fmt("account-number-{}", n) };
+                    def numbered(n: i32, t: string): string = fmt("{}:{}", n, t);
+                }
 
-                impl Acct =
-                    def shown(self) -> Text = M.numbered(self.id, self.name)
+                impl Acct {
+                    def shown(self): string = M.numbered(self.id, self.name);
+                }
                 """),
             "show(M.mk(2).shown())",
             "2:account-number-2\n",
@@ -966,6 +1067,19 @@ class BackendTests(unittest.TestCase):
                     self.assertEqual(
                         run(main_program(body, declarations), arch), printed
                     )
+        # A variable whose boxes a method or an index reads through is read
+        # where it stands, whether a later statement uses it last or a later
+        # operand does: nothing counts an owner of it.
+        program = main_program(
+            "{ let a = &&[1, 2, 3]; show(a.len()); show(a[a.len() - 1]) }"
+        )
+        self.assertEqual(run(program), "3\n3\n")
+        main = next(
+            f
+            for f in compile_text(program).wat.split("(func ")
+            if f.startswith('$"main.main"')
+        )
+        self.assertNotIn("@retain", main)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_random_programs_print_what_they_must(self) -> None:
@@ -983,63 +1097,75 @@ class BackendTests(unittest.TestCase):
         # Each case ends with no block left allocated, whether the boxes it
         # takes apart have one owner, and are reused, or several, and are not.
         declarations = textwrap.dedent("""\
-            enum List = Nil | Cons { head: Int32, tail: &List }
+            def List := enum { Nil, Cons { head: i32, tail: &List } };
 
-            enum Tree = Leaf | Node { left: &Tree, name: Text, right: &Tree }
+            def Tree := enum { Leaf, Node { left: &Tree, name: string, right: &Tree } };
 
-            struct L
+            def build(n: i32, acc: &List): &List =
+                if (n == 0) { acc } else { build(n - 1, &List.Cons { head = n, tail = acc }) };
 
-            impl L =
-                def build(n: Int32, acc: &List) -> &List =
-                    if n == 0 then acc else L.build(n - 1, &List.Cons { head = n, tail = acc })
-                def map(xs: &List) -> &List =
-                    match xs with
-                    | List.Nil -> &List.Nil
-                    | List.Cons { head, tail } -> &List.Cons { head = head * 10, tail = L.map(tail) }
-                def sum(xs: &List, acc: Int32) -> Int32 =
-                    match xs with
-                    | List.Nil -> acc
-                    | List.Cons { head, tail } -> L.sum(tail, acc + head)
-                def shared(xs: &List) -> Int32 = L.sum(L.map(xs), 0) + L.sum(xs, 0)
-                def tails(xs: &List) -> &List =
-                    match xs with
-                    | List.Nil -> &List.Nil
-                    | List.Cons { tail } -> tail
-                def firsts(xs: &List) -> &List =
-                    match xs with
-                    | List.Cons { head, tail = _ } -> &List.Cons { head = head, tail = &List.Nil }
-                    | _ -> &List.Nil
-                def rename(tree: &Tree, to: Text) -> &Tree =
-                    match tree with
-                    | Tree.Leaf -> &Tree.Leaf
-                    | Tree.Node { left, name = _, right } ->
-                        &Tree.Node { left = L.rename(left, to), name = to, right = L.rename(right, to) }
-                def names(tree: &Tree, so_far: Text) -> Text =
-                    match tree with
-                    | Tree.Leaf -> so_far
-                    | Tree.Node { left, name, right } -> L.names(right, L.names(left, so_far).concat(name))
-                def sets(n: Int32, xs: Span<Text>) -> Span<Text> =
-                    if n == 0 then xs else L.sets(n - 1, xs.set(USize(n - 1), fmt("t{}", n)))
-                def join(xs: Span<Text>, i: USize, acc: Text) -> Text =
-                    if i == xs.len() then acc else L.join(xs, i + 1, acc.concat(xs[i]))
+            def map(xs: &List): &List =
+                match (xs) {
+                    List.Nil => &List.Nil,
+                    List.Cons { head, tail } => &List.Cons { head = head * 10, tail = map(tail) },
+                };
+
+            def sum(xs: &List, acc: i32): i32 =
+                match (xs) {
+                    List.Nil => acc,
+                    List.Cons { head, tail } => sum(tail, acc + head),
+                };
+
+            def shared(xs: &List): i32 = sum(map(xs), 0) + sum(xs, 0);
+
+            def tails(xs: &List): &List =
+                match (xs) {
+                    List.Nil => &List.Nil,
+                    List.Cons { tail } => tail,
+                };
+
+            def firsts(xs: &List): &List =
+                match (xs) {
+                    List.Cons { head, tail = _ } => &List.Cons { head = head, tail = &List.Nil },
+                    _ => &List.Nil,
+                };
+
+            def rename(tree: &Tree, to: string): &Tree =
+                match (tree) {
+                    Tree.Leaf => &Tree.Leaf,
+                    Tree.Node { left, name = _, right } =>
+                        &Tree.Node { left = rename(left, to), name = to, right = rename(right, to) },
+                };
+
+            def names(tree: &Tree, so_far: string): string =
+                match (tree) {
+                    Tree.Leaf => so_far,
+                    Tree.Node { left, name, right } => names(right, names(left, so_far).concat(name)),
+                };
+
+            def sets(n: i32, xs: Span(string)): Span(string) =
+                if (n == 0) { xs } else { sets(n - 1, xs.set(usize(n - 1), fmt("t{}", n))) };
+
+            def join(xs: Span(string), i: usize, acc: string): string =
+                if (i == xs.len()) { acc } else { join(xs, i + 1, acc.concat(xs[i])) };
             """)
 
         def node(name: str) -> str:
             return f'&Tree.Node {{ left = &Tree.Leaf, name = fmt("{name}{{}}", 1), right = &Tree.Leaf }}'
 
         cases = {
-            "L.sum(L.map(L.build(5, &List.Nil)), 0)": "150",
-            "L.shared(L.build(5, &List.Nil))": "165",
-            "let xs = L.build(4, &List.Nil) in L.sum(L.map(xs), 0) + L.sum(L.map(xs), 0)": "200",
-            "L.sum(L.tails(L.build(5, &List.Nil)), 0)": "14",
-            "L.sum(L.firsts(L.build(5, &List.Nil)), 0)": "1",
-            f'L.names(L.rename(&Tree.Node {{ left = {node("a")}, name = fmt("b{{}}", 2), right = {node("c")} }}, fmt("x{{}}", 0)), "")': "x0x0x0",
-            f'let t = {node("a")} in L.names(L.rename(t, "z"), "").concat(L.names(t, ""))': "za1",
-            'let xs = Span<Text>.make(3, |i| fmt("s{}", i)) in L.join(L.sets(3, xs), 0, "")': "t1t2t3",
-            'let xs = Span<Text>.make(3, |i| fmt("s{}", i)) in L.join(L.sets(2, xs), 0, "").concat(L.join(xs, 0, ""))': "t1t2s2s0s1s2",
-            'let xs = Span<Text>.make(4, |i| fmt("s{}", i)) in L.join(xs.subspan(1, 2).set(0, "new"), 0, "").concat(L.join(xs, 0, ""))': "news2s0s1s2s3",
+            "sum(map(build(5, &List.Nil)), 0)": "150",
+            "shared(build(5, &List.Nil))": "165",
+            "{ let xs = build(4, &List.Nil); sum(map(xs), 0) + sum(map(xs), 0) }": "200",
+            "sum(tails(build(5, &List.Nil)), 0)": "14",
+            "sum(firsts(build(5, &List.Nil)), 0)": "1",
+            f'names(rename(&Tree.Node {{ left = {node("a")}, name = fmt("b{{}}", 2), right = {node("c")} }}, fmt("x{{}}", 0)), "")': "x0x0x0",
+            f'{{ let t = {node("a")}; names(rename(t, "z"), "").concat(names(t, "")) }}': "za1",
+            '{ let xs = Span(string).make(3, |i| fmt("s{}", i)); join(sets(3, xs), 0, "") }': "t1t2t3",
+            '{ let xs = Span(string).make(3, |i| fmt("s{}", i)); join(sets(2, xs), 0, "").concat(join(xs, 0, "")) }': "t1t2s2s0s1s2",
+            '{ let xs = Span(string).make(4, |i| fmt("s{}", i)); join(xs.subspan(1, 2).set(0, "new"), 0, "").concat(join(xs, 0, "")) }': "news2s0s1s2s3",
         }
-        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        body = "{\n" + "".join(f"    show({case});\n" for case in cases) + "}"
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -1053,75 +1179,84 @@ class BackendTests(unittest.TestCase):
         # `ones` walks a million cells in constant stack. Each case ends with
         # no block left allocated.
         declarations = textwrap.dedent("""\
-            enum List = Nil | Cons { head: Int32, tail: &List }
+            def List := enum { Nil, Cons { head: i32, tail: &List } };
 
-            struct Node { left: Option<&Node>, key: Int32, right: Option<&Node> }
+            def Node := struct { left: Option(&Node), key: i32, right: Option(&Node) };
 
-            struct W
-
-            impl W =
-                def build(n: Int32, acc: &List) -> &List =
-                    if n == 0 then acc else W.build(n - 1, &List.Cons { head = n, tail = acc })
-                def eat(xs: &List, acc: Int32) -> Int32 =
-                    match xs with
-                    | List.Nil -> acc
-                    | List.Cons { head, tail } -> W.eat(tail, acc + head)
-                def ones(xs: &List) -> &List =
-                    match xs with
-                    | List.Nil -> &List.Nil
-                    | List.Cons { head = _, tail } -> &List.Cons { head = 1, tail = W.ones(tail) }
-                def keep_if(xs: &List, keep: Bool) -> &List =
-                    match xs with
-                    | List.Nil -> &List.Nil
-                    | List.Cons { head, tail } ->
-                        if keep then &List.Cons { head = head + 10, tail = tail } else tail
-                def check(xs: &List, look: Bool) -> Bool =
-                    match xs with
-                    | List.Nil -> false
-                    | List.Cons { head, tail } ->
-                        look and W.eat(&List.Cons { head = head, tail = tail }, 0) > 5
-                def twin(xs: &List) -> &List =
-                    match xs with
-                    | List.Nil -> &List.Nil
-                    | List.Cons { head, tail } ->
-                        &List.Cons { head = head, tail = &List.Cons { head = head, tail = tail } }
-                def total(xs: &List) -> &List =
-                    match xs with
-                    | List.Nil -> &List.Nil
-                    | List.Cons { head, tail } -> &List.Cons { head = W.eat(tail, head), tail = &List.Nil }
-                def insert(tree: Option<&Node>, key: Int32) -> Option<&Node> =
-                    match tree with
-                    | Option.None ->
-                        Option.Some { value = &Node { left = Option.None, key = key, right = Option.None } }
-                    | Option.Some { value } -> W.inserted(value, key)
-                def inserted(node: &Node, key: Int32) -> Option<&Node> =
-                    match node with
-                    | Node { left, key = at, right } ->
-                        if key < at then
-                            Option.Some { value = &Node { left = W.insert(left, key), key = at, right = right } }
-                        else
-                            Option.Some { value = &Node { left = left, key = at, right = W.insert(right, key) } }
-                def fill(n: Int32, tree: Option<&Node>) -> Option<&Node> =
-                    if n == 0 then tree else W.fill(n - 1, W.insert(tree, (n * 37) % 101))
-                def keys(tree: Option<&Node>, so_far: Int32) -> Int32 =
-                    match tree with
-                    | Option.None -> so_far
-                    | Option.Some { value } -> W.keys_of(value, so_far)
-                def keys_of(node: &Node, so_far: Int32) -> Int32 =
-                    match node with
-                    | Node { left, key, right } -> W.keys(right, W.keys(left, so_far) * 3 % 1000003 + key)
+            def build(n: i32, acc: &List): &List =
+                if (n == 0) { acc } else { build(n - 1, &List.Cons { head = n, tail = acc }) };
+            def eat(xs: &List, acc: i32): i32 =
+                match (xs) {
+                    List.Nil => acc,
+                    List.Cons { head, tail } => eat(tail, acc + head),
+                };
+            def ones(xs: &List): &List =
+                match (xs) {
+                    List.Nil => &List.Nil,
+                    List.Cons { head = _, tail } => &List.Cons { head = 1, tail = ones(tail) },
+                };
+            def keep_if(xs: &List, keep: bool): &List =
+                match (xs) {
+                    List.Nil => &List.Nil,
+                    List.Cons { head, tail } =>
+                        if (keep) { &List.Cons { head = head + 10, tail = tail } } else { tail },
+                };
+            def check(xs: &List, look: bool): bool =
+                match (xs) {
+                    List.Nil => false,
+                    List.Cons { head, tail } =>
+                        look and eat(&List.Cons { head = head, tail = tail }, 0) > 5,
+                };
+            def twin(xs: &List): &List =
+                match (xs) {
+                    List.Nil => &List.Nil,
+                    List.Cons { head, tail } =>
+                        &List.Cons { head = head, tail = &List.Cons { head = head, tail = tail } },
+                };
+            def total(xs: &List): &List =
+                match (xs) {
+                    List.Nil => &List.Nil,
+                    List.Cons { head, tail } => &List.Cons { head = eat(tail, head), tail = &List.Nil },
+                };
+            def insert(tree: Option(&Node), key: i32): Option(&Node) =
+                match (tree) {
+                    Option.None =>
+                        Option.Some { value = &Node { left = Option.None, key = key, right = Option.None } },
+                    Option.Some { value } => inserted(value, key),
+                };
+            def inserted(node: &Node, key: i32): Option(&Node) =
+                match (node) {
+                    Node { left, key = at, right } =>
+                        if (key < at) {
+                            Option.Some { value = &Node { left = insert(left, key), key = at, right = right } }
+                        } else {
+                            Option.Some { value = &Node { left = left, key = at, right = insert(right, key) } }
+                        },
+                };
+            def fill(n: i32, tree: Option(&Node)): Option(&Node) =
+                if (n == 0) { tree } else { fill(n - 1, insert(tree, (n * 37) % 101)) };
+            def keys(tree: Option(&Node), so_far: i32): i32 =
+                match (tree) {
+                    Option.None => so_far,
+                    Option.Some { value } => keys_of(value, so_far),
+                };
+            def keys_of(node: &Node, so_far: i32): i32 =
+                match (node) {
+                    Node { left, key, right } => keys(right, keys(left, so_far) * 3 % 1000003 + key),
+                };
             """)
         cases = {
-            "W.eat(W.ones(W.build(1000000, &List.Nil)), 0)": "1000000",
-            "W.eat(W.keep_if(W.build(3, &List.Nil), true), 0)": "16",
-            "W.eat(W.keep_if(W.build(3, &List.Nil), false), 0)": "5",
-            "if W.check(W.build(3, &List.Nil), true) then 1 else 0": "1",
-            "if W.check(W.build(3, &List.Nil), false) then 1 else 0": "0",
-            "W.eat(W.twin(W.build(2, &List.Nil)), 0)": "4",
-            "W.eat(W.total(W.build(4, &List.Nil)), 0)": "10",
-            "W.keys(W.fill(100, Option.None), 0)": "642264",
+            "eat(ones(build(1000000, &List.Nil)), 0)": "1000000",
+            "eat(keep_if(build(3, &List.Nil), true), 0)": "16",
+            "eat(keep_if(build(3, &List.Nil), false), 0)": "5",
+            "if (check(build(3, &List.Nil), true)) { 1 } else { 0 }": "1",
+            "if (check(build(3, &List.Nil), false)) { 1 } else { 0 }": "0",
+            "eat(twin(build(2, &List.Nil)), 0)": "4",
+            "eat(total(build(4, &List.Nil)), 0)": "10",
+            "keys(fill(100, Option.None), 0)": "642264",
         }
-        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        shows = "".join(f"show({case});\n" for case in cases)
+        body = "{\n" + textwrap.indent(shows, "    ") + "}"
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -1131,29 +1266,33 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_memory_values_are_passed_where_they_are(self) -> None:
         declarations = textwrap.dedent("""\
-            struct Pt { x: Int32, y: Int32 }
+            def Pt := struct { x: i32, y: i32 };
 
-            struct Named { name: Text, at: Pt }
+            def Named := struct { name: string, at: Pt };
 
-            struct C
+            def C := struct {};
 
-            impl C =
-                def inner(p: Pt) -> Int32 = p.x * 10 + p.y
-                def outer(p: Pt) -> Int32 = C.inner(p) + 1
-                def deep(n: Int32, p: Pt) -> Int32 = if n == 0 then C.inner(p) else C.deep(n - 1, p) + 0
-                def loop(n: Int32, p: Pt) -> Int32 = if n == 0 then C.inner(p) else C.loop(n - 1, p)
-                def swap(n: Int32, a: Pt, b: Pt) -> Int32 =
-                    if n == 0 then a.x * 10 + b.x else C.swap(n - 1, b, a)
-                def grow(n: Int32, p: Pt) -> Int32 =
-                    if n == 0 then p.x else C.grow(n - 1, Pt { x = p.x + 1, y = n })
-                def mixed(n: Int32, kept: Named, other: Named) -> USize =
-                    if n == 0 then kept.name.utf8().len() + other.name.utf8().len()
-                    else C.mixed(n - 1, kept, Named { name = fmt("{}!", other.name), at = other.at })
-                def first(a: Pt, b: Text) -> USize = C.second(b, a)
-                def second(b: Text, a: Pt) -> USize = b.utf8().len() + USize(a.x)
-                def later(f: Fn(Pt, Pt) -> Int32, a: Pt, b: Pt) -> Int32 = f(b, a)
+            impl C {
+                def inner(p: Pt): i32 = p.x * 10 + p.y;
+                def outer(p: Pt): i32 = C.inner(p) + 1;
+                def deep(n: i32, p: Pt): i32 = if (n == 0) { C.inner(p) } else { C.deep(n - 1, p) + 0 };
+                def loop(n: i32, p: Pt): i32 = if (n == 0) { C.inner(p) } else { C.loop(n - 1, p) };
+                def swap(n: i32, a: Pt, b: Pt): i32 =
+                    if (n == 0) { a.x * 10 + b.x } else { C.swap(n - 1, b, a) };
+                def grow(n: i32, p: Pt): i32 =
+                    if (n == 0) { p.x } else { C.grow(n - 1, Pt { x = p.x + 1, y = n }) };
+                def mixed(n: i32, kept: Named, other: Named): usize =
+                    if (n == 0) { kept.name.utf8().len() + other.name.utf8().len() }
+                    else { C.mixed(n - 1, kept, Named { name = fmt("{}!", other.name), at = other.at }) };
+                def first(a: Pt, b: string): usize = C.second(b, a);
+                def second(b: string, a: Pt): usize = b.utf8().len() + usize(a.x);
+                def later(f: Fn(Pt, Pt) -> i32, a: Pt, b: Pt): i32 = f(b, a);
+                def hello(n: i32): usize = C.second("hello", Pt { x = n, y = 0 });
+                def greet(n: i32): usize = C.size("hi");
+                def size(text: string): usize = text.utf8().len();
+            }
             """)
-        setup = "let p = Pt { x = 1, y = 2 } in let q = Pt { x = 3, y = 4 } in\n"
+        setup = "let p = Pt { x = 1, y = 2 };\nlet q = Pt { x = 3, y = 4 };\n"
         cases = {
             # A call reads a value where its caller has it; so does a deep one.
             "C.outer(p)": "13",
@@ -1171,8 +1310,11 @@ class BackendTests(unittest.TestCase):
             'C.first(p, fmt("{}", 12345))': "6",
             "C.later(|a, b| a.x * 10 + b.x, p, q)": "31",
             "p.x + q.y": "5",
+            "C.hello(4)": "9",
+            "C.greet(4)": "2",
         }
-        body = setup + "\n".join(f"show({case});" for case in cases) + "\n()"
+        steps = setup + "".join(f"show({case});\n" for case in cases)
+        body = "{\n" + textwrap.indent(steps, "    ") + "}"
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -1192,46 +1334,49 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("memory.copy", code("loop"))
         self.assertIn("return_call", code("loop"))
         self.assertIn("memory.copy", code("swap"))
+        # A function with no frame passes what it is given, which is in
+        # the module's data or in an older frame, as it is.
+        self.assertNotIn("memory.copy", code("greet"))
+        self.assertIn("memory.copy", code("hello"))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_spans_are_made(self) -> None:
         declarations = textwrap.dedent("""\
-            struct Pt { x: Int32, y: Int32 }
-            derive(PartialEq)
+            def Pt := struct { x: i32, y: i32 };
 
-            struct S
+            def squares(n: usize): Span(i32) = Span(i32).make(n, |i| i32(i * i));
 
-            impl S =
-                def squares(n: USize) -> Span<Int32> = Span<Int32>.make(n, |i| Int32(i * i))
-                def joined(a: Span<Int32>, b: Span<Int32>) -> Span<Int32> =
-                    Span<Int32>.make(
-                        a.len() + b.len(),
-                        |i| if i < a.len() then a[i] else b[i - a.len()],
-                    )
-                def sum(xs: Span<Int32>, at: USize, total: Int32) -> Int32 =
-                    if at == xs.len() then total else S.sum(xs, at + 1, total + xs[at])
-                def texts(n: USize) -> Span<Text> = Span<Text>.make(n, |i| fmt("t{}", i))
+            def joined(a: Span(i32), b: Span(i32)): Span(i32) =
+                Span(i32).make(
+                    a.len() + b.len(),
+                    |i| if (i < a.len()) { a[i] } else { b[i - a.len()] },
+                );
+
+            def sum(xs: Span(i32), at: usize, total: i32): i32 =
+                if (at == xs.len()) { total } else { sum(xs, at + 1, total + xs[at]) };
+
+            def texts(n: usize): Span(string) = Span(string).make(n, |i| fmt("t{}", i));
             """)
         cases = {
             # A span of a length worked out as the program runs, each value
             # what the closure answers for its index.
-            "S.squares(5)[4]": "16",
-            "S.squares(5).len()": "5",
-            "S.squares(0).len()": "0",
-            "S.sum(S.squares(100000), 0, 0)": "216474736",
-            "S.sum(S.joined(S.squares(3), S.squares(4)), 0, 0)": "19",
-            "S.joined(S.squares(3), S.squares(4)) == [0, 1, 4, 0, 1, 4, 9].span()": "true",
+            "squares(5)[4]": "16",
+            "squares(5).len()": "5",
+            "squares(0).len()": "0",
+            "sum(squares(100000), 0, 0)": "216474736",
+            "sum(joined(squares(3), squares(4)), 0, 0)": "19",
+            "joined(squares(3), squares(4)) == [0, 1, 4, 0, 1, 4, 9].span()": "true",
             # Values that hold blocks, values in memory, and values of nothing.
-            "S.texts(3)[2]": "t2",
-            'S.texts(2) == ["t0", "t1"].span()': "true",
-            "Span<Pt>.make(3, |i| Pt { x = Int32(i), y = 2 })[1] == Pt { x = 1, y = 2 }": "true",
-            "Span<Unit>.make(3, |i| ()).len()": "3",
-            "Span<Span<Int32>>.make(3, |i| S.squares(i + 1))[2][2]": "4",
+            "texts(3)[2]": "t2",
+            'texts(2) == ["t0", "t1"].span()': "true",
+            "Span(Pt).make(3, |i| Pt { x = i32(i), y = 2 })[1] == Pt { x = 1, y = 2 }": "true",
+            "Span(unit).make(3, |i| ()).len()": "3",
+            "Span(Span(i32)).make(3, |i| squares(i + 1))[2][2]": "4",
             # The closure may be any, and hold what it likes.
-            "let k = 10 in Span<Int32>.make(4, |i: USize| Int32(i) + k)[3]": "13",
-            "let f = |i: USize| Int32(i) * 2 in Span<Int32>.make(3, f)[2] + f(1)": "6",
+            "{ let k = 10; Span(i32).make(4, |i: usize| i32(i) + k)[3] }": "13",
+            "{ let f = |i: usize| i32(i) * 2; Span(i32).make(3, f)[2] + f(1) }": "6",
         }
-        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        body = "{\n" + "".join(f"    show({case});\n" for case in cases) + "}"
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -1240,8 +1385,8 @@ class BackendTests(unittest.TestCase):
         # An index past the end traps, as on any span, and so does a count
         # of more bytes than a memory can hold.
         for body in (
-            "show(S.squares(3)[3])",
-            "show(Span<Int64>.make(4294967295, |i| 0).len())",
+            "show(squares(3)[3])",
+            "show(Span(i64).make(4294967295, |i| 0).len())",
         ):
             with (
                 self.subTest(body=body),
@@ -1249,11 +1394,11 @@ class BackendTests(unittest.TestCase):
             ):
                 run(main_program(body, declarations))
         failures = {
-            "show(S.squares(3).make(1, |i| 0).len())": "argument-count",
-            "show(Span<Int32>.make(3).len())": "argument-count",
-            "show(Span<Int32>.make(3, 0).len())": "type-mismatch",
-            "show(Span<Int32>.make(3, |i| true).len())": "type-mismatch",
-            'show(Span<Int32>.make("3", |i| 0).len())': "type-mismatch",
+            "show(squares(3).make(1, |i| 0).len())": "argument-count",
+            "show(Span(i32).make(3).len())": "argument-count",
+            "show(Span(i32).make(3, 0).len())": "type-mismatch",
+            "show(Span(i32).make(3, |i| true).len())": "type-mismatch",
+            'show(Span(i32).make("3", |i| 0).len())': "type-mismatch",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
@@ -1263,99 +1408,123 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_const_parameters(self) -> None:
         declarations = textwrap.dedent("""\
-            const n: USize = 1000
+            def n: usize = 1000;
 
-            trait Label =
-                def label(self) -> Text
+            def Label := trait {
+                def label(self): string;
+            };
 
-            impl Int32: Label =
-                def label(self) -> Text = fmt("<{}>", self)
+            impl i32: Label {
+                def label(self): string = fmt("<{}>", self);
+            }
 
             # Every array of things with labels, whatever its length.
-            for<T: Label, n: USize>
-            impl Arr<T, n>: Label =
-                def label(self) -> Text = Lists.labels(self, 0, fmt("{}:", n))
+            for[T: Label, n: usize]
+            impl Arr(T, n): Label {
+                def label(self): string = labels(self, 0, fmt("{}:", n));
+            }
 
-            struct Lists
+            for[T: Label, n: usize]
+            def labels(values: Arr(T, n), at: usize, so_far: string): string =
+                if (at == n) { so_far }
+                else { labels(values, at + 1, fmt("{} {}", so_far, values[at].label())) };
 
-            impl Lists =
-                def labels<T: Label, n: USize>(values: Arr<T, n>, at: USize, so_far: Text) -> Text =
-                    if at == n then so_far
-                    else Lists.labels(values, at + 1, fmt("{} {}", so_far, values[at].label()))
+            for[n: usize]
+            def sum(values: Arr(i32, n)): i32 = sum_from(values, 0);
 
-                def sum<n: USize>(values: Arr<Int32, n>) -> Int32 = Lists.sum_from(values, 0)
+            for[n: usize]
+            def sum_from(values: Arr(i32, n), at: usize): i32 =
+                if (at == n) { 0 } else { values[at] + sum_from(values, at + 1) };
 
-                def sum_from<n: USize>(values: Arr<Int32, n>, at: USize) -> Int32 =
-                    if at == n then 0 else values[at] + Lists.sum_from(values, at + 1)
+            for[m: usize]
+            def twice(values: Arr(i32, m)): i32 = sum(values) * 2;
 
-                def twice<m: USize>(values: Arr<Int32, m>) -> Int32 = Lists.sum(values) * 2
-                def first<T: Any, n: USize>(values: Arr<T, n>) -> T = values[0]
-                def double<n: USize>() -> USize = n * 2
-                def later<n: USize>(by: USize) -> USize = (|i: USize| i + n)(by)
-                def hidden<n: USize>(n: Int32) -> Int32 = let n = n + 1 in n
-                def outer() -> USize = n
+            for[T: Type, n: usize]
+            def first(values: Arr(T, n)): T = values[0];
 
-            struct Matrix<T: Any, rows: USize, cols: USize> { cells: Arr<Arr<T, cols>, rows> }
-            derive(PartialEq)
+            for[n: usize]
+            def same(values: Arr(i32, n)): Arr(i32, n) = values;
 
-            for<T: Any, rows: USize, cols: USize>
-            impl Matrix<T, rows, cols> =
-                def size(self) -> USize = rows * cols
-                def row(self, at: USize) -> Arr<T, cols> = self.cells[at]
+            for[n: usize]
+            def double(values: Arr(i32, n)): usize = n * 2;
+
+            for[n: usize]
+            def later(values: Arr(i32, n), by: usize): usize = (|i: usize| i + n)(by);
+
+            for[n: usize]
+            def hidden(values: Arr(i32, n), n: i32): i32 = { let n = n + 1; n };
+
+            for[n: usize]
+            def unread(): usize = n;
+
+            def outer(): usize = n;
+
+            def Matrix(T: Type, rows: usize, cols: usize) := struct { cells: Arr(Arr(T, cols), rows) };
+
+            for[T: Type, rows: usize, cols: usize]
+            impl Matrix(T, rows, cols) {
+                def size(self): usize = rows * cols;
+                def row(self, at: usize): Arr(T, cols) = self.cells[at];
+            }
             """)
         setup = textwrap.dedent("""\
-            let m = Matrix { cells = [[1, 2, 3], [4, 5, 6]] } in
-            let none: Arr<Int32, 0> = [] in
+            let m = Matrix { cells = [[1, 2, 3], [4, 5, 6]] };
+            let none: Arr(i32, 0) = [];
             """)
         cases = {
-            # An impl and a method for every length, the length read off the
+            # An impl and a function for every length, the length read off the
             # argument; an array of arrays goes through the same impl twice.
             "[1, 2, 3].label()": "3: <1> <2> <3>",
             "[[1], [2]].label()": "2: 1: <1> 1: <2>",
-            "Lists.sum([4, 5])": "9",
-            "Lists.sum([1, 2, 3, 4])": "10",
-            "Lists.sum(none)": "0",
-            "Lists.twice([1, 2, 3])": "12",
-            'Lists.first(["a", "b"])': "a",
-            # A length written out, and a const parameter as a value: in a
-            # body, in a closure, and under a parameter or a `let` of its name.
-            "Lists.double<21>()": "42",
-            "Lists.double<0>()": "0",
-            "Lists.later<40>(2)": "42",
-            "Lists.hidden<9>(1)": "2",
+            "sum([4, 5])": "9",
+            "sum([1, 2, 3, 4])": "10",
+            "sum(none)": "0",
+            "twice([1, 2, 3])": "12",
+            'first(["a", "b"])': "a",
+            # A const parameter as a value: in a body, in a closure, and under
+            # a parameter or a `let` of its name.
+            "double(none)": "0",
+            "double([1, 2, 3])": "6",
+            "later([1, 2], 40)": "42",
+            "hidden([0, 0, 0], 1)": "2",
             # A const of the module is a value there; a const parameter of
             # the same name comes first where it is declared.
-            "Lists.outer()": "1000",
-            # A struct with const parameters, and what derives from it.
+            "outer()": "1000",
+            # A struct with const parameters, and the equality it has.
             "m.size()": "6",
             "m.row(1)[2]": "6",
             "m == m": "true",
             "m == Matrix { cells = [[1, 2, 3], [4, 5, 7]] }": "false",
             # An array is Eq and Pod by impls the prelude writes for every length.
-            "[1, 2].cast::<UInt64>()": "8589934593",
+            "[1, 2].cast(u64)": "8589934593",
         }
-        body = setup + "\n".join(f"show({case});" for case in cases) + "\n()"
+        shows = "".join(f"show({case});\n" for case in cases)
+        body = "{\n" + textwrap.indent(setup + shows, "    ") + "}"
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
             with self.subTest(arch=arch):
                 self.assertEqual(run(program, arch), expected)
-        # A method is lowered once for each length it is used at.
+        # A function is lowered once for each length it is used at.
         wat = compile_text(program).wat
-        for name in ("main.Lists.sum<2>", "main.Lists.sum<4>", "main.Lists.double<21>"):
+        for name in ("main.sum<2>", "main.sum<4>", "main.double<3>"):
             with self.subTest(name=name):
                 self.assertIn(f'(func $"{name}"', wat)
         failures = {
             # A const parameter takes a length and a type parameter a type.
-            "show(Lists.first<3, Int32>([1]))": "type-mismatch",
-            "show(Lists.double<Int32>())": "type-mismatch",
-            "let p: Option<3> = Option.None in ()": "type-mismatch",
-            "show(Lists.double<k>())": "missing-symbol",
-            "let a: Arr<Int32, k> = [1] in ()": "missing-symbol",
-            # A length is read off the arguments or written, and is one length.
-            "show(Lists.double())": "cannot-infer",
-            "show(Lists.first<Int32, 3>([1, 2]))": "type-mismatch",
-            "show(Lists.sum([1.5]))": "type-mismatch",
+            "{ let m: Matrix(i32, i32, 1) = Matrix { cells = [[1]] }; }": (
+                "type-mismatch"
+            ),
+            "{ let p: Option(3) = Option.None; }": "type-mismatch",
+            "{ let m: Matrix(i32, k, 1) = Matrix { cells = [[1]] }; }": (
+                "missing-symbol"
+            ),
+            "{ let a: Arr(i32, k) = [1]; }": "missing-symbol",
+            # A length is read off the arguments or the expected result, and
+            # is one length.
+            "show(unread())": "cannot-infer",
+            "{ let a: Arr(i32, 2) = same([1, 2, 3]); }": "type-mismatch",
+            "show(sum([1.5]))": "type-mismatch",
             "show([true].label())": "missing-method",
         }
         for body, id_ in failures.items():
@@ -1364,76 +1533,82 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(raised.exception.id, id_)
         declared = {
             # In its own body a const parameter is no number in particular.
-            "struct S impl S = def f<n: USize>() -> Arr<Int32, n> = [1, 2]": "type-mismatch",
-            "struct S impl S = def f<n: USize, m: USize>(a: Arr<Int32, n>) -> Arr<Int32, m> = a": "type-mismatch",
-            # It is a USize, it is used, and it has a name of its own.
-            "struct S<n: Int32> { a: Arr<Int32, n> }": "type-mismatch",
-            "struct S for<n: USize> impl S = def f() = ()": "unconstrained-type-parameter",
-            "struct S impl S = def f<n: USize, n: USize>() = ()": "duplicate-name",
+            "for[n: usize] def f(): Arr(i32, n) = [1, 2];": "type-mismatch",
+            "for[n: usize, m: usize] def f(a: Arr(i32, n)): Arr(i32, m) = a;": (
+                "type-mismatch"
+            ),
+            # It is a usize, it is used, and it has a name of its own.
+            "def S(n: i32) := struct { a: Arr(i32, n) };": "type-mismatch",
+            "def S := struct {}; for[n: usize] impl S { def f(): unit = (); }": (
+                "unconstrained-type-parameter"
+            ),
+            "for[n: usize, n: usize] def f(): unit = ();": "duplicate-name",
             # An impl for every length takes in the impl for one.
-            "trait Tr = def f(self) -> USize\nfor<n: USize>\nimpl Arr<Int32, n>: Tr =\n"
-            "    def f(self) -> USize = n\nimpl Arr<Int32, 3>: Tr =\n"
-            "    def f(self) -> USize = 0": "overlapping-impls",
+            "def Tr := trait { def f(self): usize; };"
+            " for[n: usize] impl Arr(i32, n): Tr { def f(self): usize = n; }"
+            " impl Arr(i32, 3): Tr { def f(self): usize = 0; }": "overlapping-impls",
         }
         for text, id_ in declared.items():
             with self.subTest(text=text), self.assertRaises(UserError) as raised:
-                compile_text(f"struct Main impl Main = def main() = () {text}")
+                compile_text(f"def main(): unit = (); {text}")
             self.assertEqual(raised.exception.id, id_)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_pod_and_casts(self) -> None:
         declarations = textwrap.dedent("""\
-            struct Rgba { r: UInt8, g: UInt8, b: UInt8, a: UInt8 }
-            derive(Pod, PartialEq)
+            def Rgba := struct { r: u8, g: u8, b: u8, a: u8 };
 
-            struct Pair { low: UInt32, high: UInt32 }
-            derive(Pod)
+            def Pair := struct { low: u32, high: u32 };
 
-            struct Bits
+            for[T: Pod]
+            def bits(value: T): u64 = value.cast(u64);
 
-            impl Bits =
-                def of<T: Pod>(value: T) -> UInt64 = value.cast::<UInt64>()
-                def halves<T: Pod>(value: T) -> Arr<UInt32, 2> = value.cast::<Arr<UInt32, 2>>()
+            for[T: Pod]
+            def halves(value: T): Arr(u32, 2) = value.cast(Arr(u32, 2));
             """)
         setup = textwrap.dedent("""\
-            let one: Float64 = 1.0 in
-            let tenth: Float32 = 0.1 in
-            let packed: UInt32 = 4278255360 in
-            let raw: UInt64 = 4607182418800017408 in
-            let byte: UInt8 = 200 in
-            let colour = packed.cast::<Rgba>() in
-            let quad: Arr<UInt8, 4> = [0, 255, 0, 255] in
+            let one: f64 = 1.0;
+            let tenth: f32 = 0.1;
+            let packed: u32 = 4278255360;
+            let raw: u64 = 4607182418800017408;
+            let byte: u8 = 200;
+            let colour = packed.cast(Rgba);
+            let quad: Arr(u8, 4) = [0, 255, 0, 255];
             """)
+
+        def after_setup(steps: str) -> str:
+            return "{\n" + textwrap.indent(setup + steps, "    ") + "}"
+
         cases = {
             # A float and the integer of its bits, each way.
-            "one.cast::<UInt64>()": "4607182418800017408",
-            "tenth.cast::<UInt32>()": "1036831949",
-            "raw.cast::<Float64>()": "1",
-            "(-one).cast::<Int64>()": "-4616189618054758400",
+            "one.cast(u64)": "4607182418800017408",
+            "tenth.cast(u32)": "1036831949",
+            "raw.cast(f64)": "1",
+            "(-one).cast(i64)": "-4616189618054758400",
             # Two integers of one size, where a narrow one fills its i32 anew.
-            "byte.cast::<Int8>()": "-56",
-            "Pod.cast<Int8>(byte)": "-56",
-            "byte.cast::<Int8>().cast::<UInt8>()": "200",
-            "(-1).cast::<UInt32>()": "4294967295",
+            "byte.cast(i8)": "-56",
+            "Pod.cast(byte, i8)": "-56",
+            "byte.cast(i8).cast(u8)": "200",
+            "(-1).cast(u32)": "4294967295",
             # A number and a value in memory, each way, and two values in
             # memory, which share their bytes. The least byte comes first.
             "colour.g": "255",
             "colour.b": "0",
-            "colour.cast::<UInt32>()": "4278255360",
-            "colour.cast::<Arr<UInt8, 4>>()[3]": "255",
-            "[1, 2].cast::<Int64>()": "8589934593",
-            "raw.cast::<Pair>().high": "1072693248",
-            "{ x = tenth, y = tenth }.cast::<Arr<UInt32, 2>>()[1]": "1036831949",
-            "[byte, byte].cast::<UInt16>()": "51400",
-            "[[1, 2], [3, 4]].cast::<Arr<Int32, 4>>()[2]": "3",
-            "colour == quad.cast::<Rgba>()": "true",
+            "colour.cast(u32)": "4278255360",
+            "colour.cast(Arr(u8, 4))[3]": "255",
+            "[1, 2].cast(i64)": "8589934593",
+            "raw.cast(Pair).high": "1072693248",
+            "{ x = tenth, y = tenth }.cast(Arr(u32, 2))[1]": "1036831949",
+            "[byte, byte].cast(u16)": "51400",
+            "[[1, 2], [3, 4]].cast(Arr(i32, 4))[2]": "3",
+            "colour == quad.cast(Rgba)": "true",
             # Nothing is as large as nothing.
-            "let none: Arr<Int32, 0> = [] in none.cast::<Arr<UInt8, 0>>().len()": "0",
+            "{ let none: Arr(i32, 0) = []; none.cast(Arr(u8, 0)).len() }": "0",
             # A type parameter that is Pod casts as what it stands for.
-            "Bits.of(one)": "4607182418800017408",
-            "Bits.halves(raw)[1]": "1072693248",
+            "bits(one)": "4607182418800017408",
+            "halves(raw)[1]": "1072693248",
         }
-        body = setup + "\n".join(f"show({case});" for case in cases) + "\n()"
+        body = after_setup("".join(f"show({case});\n" for case in cases))
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -1441,70 +1616,100 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(run(program, arch), expected)
         failures = {
             # Every byte is kept, so the sizes are equal; they are known
-            # where a generic method is lowered.
-            "show(one.cast::<UInt32>())": "size-mismatch",
-            "show(byte.cast::<Arr<UInt8, 2>>())": "size-mismatch",
-            "show(Bits.of(tenth))": "size-mismatch",
+            # where a generic function is lowered.
+            "show(one.cast(u32))": "size-mismatch",
+            "show(byte.cast(Arr(u8, 2)))": "size-mismatch",
+            "show(bits(tenth))": "size-mismatch",
             # Only Pod types cast, and only to Pod types.
-            "show(one.cast::<Bool>())": "unsatisfied-bound",
-            "show(true.cast::<UInt8>())": "missing-method",
-            'show("text".cast::<Arr<UInt32, 3>>())': "missing-method",
-            "show(one.cast())": "type-argument-count",
-            "show(one.cast::<UInt64, UInt64>())": "type-argument-count",
-            "show(one.cast::<UInt64>(1))": "argument-count",
+            "show(one.cast(bool))": "unsatisfied-bound",
+            "show(true.cast(u8))": "missing-method",
+            'show("text".cast(Arr(u32, 3)))': "missing-method",
+            # A cast's one argument is the type it casts to.
+            "show(one.cast())": "argument-count",
+            "show(one.cast(u64, u64))": "argument-count",
+            "show(one.cast(u64, 1))": "argument-count",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
-                compile_text(main_program(setup + body, declarations))
+                compile_text(main_program(after_setup(f"{body}\n"), declarations))
             self.assertEqual(raised.exception.id, id_)
-        # A struct is Pod when it says so, every field is, and no byte of it
-        # is padding. A record is Pod by the same rule, without saying so.
+        # A struct with no type parameters, or a record, is Pod when every
+        # field is and no byte of it is padding. An impl that says a type is
+        # Pod is held to that rule.
         claims = {
-            "struct S { a: UInt32, flag: Bool } derive(Pod)": "not-pod",
-            "struct S { a: UInt8, b: UInt32 } derive(Pod)": "not-pod",
-            "struct S { a: UInt32, b: UInt8 } derive(Pod)": "not-pod",
-            "struct S { name: Text } derive(Pod)": "not-pod",
-            "struct S<T: Pod> { a: T } derive(Pod)": "not-pod",
-            "enum E = A | B derive(Pod)": "not-pod",
-            "struct S { a: UInt8, b: UInt32 } impl S: Pod": "not-pod",
-            "struct U impl U = def f(r: { a: UInt8, b: UInt32 }) -> UInt64 = r.cast::<UInt64>()": "missing-method",
-            "struct U impl U = def f(r: { a: UInt32, b: Bool }) -> UInt64 = r.cast::<UInt64>()": "missing-method",
+            "def S := struct { a: u32, flag: bool };\nimpl S: Pod {}": "not-pod",
+            "def S := struct { a: u8, b: u32 };\nimpl S: Pod {}": "not-pod",
+            "def S := struct { a: u32, b: u8 };\nimpl S: Pod {}": "not-pod",
+            "def S := struct { name: string };\nimpl S: Pod {}": "not-pod",
+            "def S(T: Pod) := struct { a: T };\nfor[T: Pod]\nimpl S(T): Pod {}": "not-pod",
+            "def E := enum { A, B };\nimpl E: Pod {}": "not-pod",
+            "def S := struct { a: u8, b: u32 };\ndef f(s: S): u64 = s.cast(u64);": "missing-method",
+            "def f(r: { a: u8, b: u32 }): u64 = r.cast(u64);": "missing-method",
+            "def f(r: { a: u32, b: bool }): u64 = r.cast(u64);": "missing-method",
         }
         for text, id_ in claims.items():
             with self.subTest(text=text), self.assertRaises(UserError) as raised:
-                compile_text(f"struct Main impl Main = def main() = () {text}")
+                compile_text(f"def main(): unit = ();\n{text}")
             self.assertEqual(raised.exception.id, id_)
+        # A record of type parameters is Pod or not at the parameters, where
+        # one takes no room, and a bound proved there is not proved again at
+        # each type they stand for, through a signature, a field or an impl's
+        # supertrait: here `{ a: T, b: i8 }` is Pod at T = i32, though it has
+        # a gap there. A cast checks its sizes again where it meets closed
+        # types.
+        compile_text(
+            textwrap.dedent("""\
+                def NeedsPod(T: Pod) := struct { x: T };
+                def W(T: Pod) := struct { r: NeedsPod({ a: T, b: i8 }) };
+                def Foo := trait: Pod { def foo(self): i32 = 1; };
+                for[T: Pod]
+                impl { a: T, b: i8 }: Foo {}
+                for[T: Pod]
+                def wrap(x: T): W(T) = W { r = NeedsPod { x = { a = x, b = 2 } } };
+                for[T: Pod]
+                def bare(x: T): NeedsPod({ a: T, b: i8 }) = NeedsPod { x = { a = x, b = 2 } };
+                def main(): unit = {
+                    let w = wrap(1);
+                    let n = bare(1);
+                    let r: { a: i32, b: i8 } = { a = 1, b = 2 };
+                    let f = r.foo();
+                    ()
+                };
+                """)
+        )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_consts(self) -> None:
         declarations = textwrap.dedent("""\
             # A full turn.
-            const tau: Float64 = 6.283185307179586
+            def tau: f64 = 6.283185307179586;
 
-            const powers: Arr<UInt64, 4> = [1, 10, 100, 18446744073709551615]
+            def powers: Arr(u64, 4) = [1, 10, 100, 18446744073709551615];
 
-            const grid: Arr<Arr<Int8, 3>, 2> = [[1, -2, 3], [-4, 5, -128]]
+            def grid: Arr(Arr(i8, 3), 2) = [[1, -2, 3], [-4, 5, -128]];
 
-            const origin: { x: Float32, y: Float32 } = { x = 1.5, y = -2.25 }
+            def origin: { x: f32, y: f32 } = { x = 1.5, y = -2.25 };
 
-            const marks: Arr<{ at: UInt16, weight: Int16 }, 2> =
-                [{ at = 7, weight = -3 }, { weight = 9, at = 65535 }]
+            def marks: Arr({ at: u16, weight: i16 }, 2) =
+                [{ at = 7, weight = -3 }, { weight = 9, at = 65535 }];
 
-            const small: UInt8 = 200
+            def small: u8 = 200;
 
-            const least: Int64 = -9223372036854775808
+            def least: i64 = -9223372036854775808;
 
-            const width: USize = 4096
+            def width: usize = 4096;
 
-            const none: Arr<Float64, 0> = []
+            def none: Arr(f64, 0) = [];
 
-            struct Use
+            def Use := struct {};
 
-            impl Use =
-                def sum(index: USize, total: UInt64) -> UInt64 =
-                    if index == 3 then total else Use.sum(index + 1, total + powers[index])
-                def shadowed(small: Int32) -> Int32 = small
-                def scaled<T: Display>(value: T) -> Text = fmt("{}x{}", value, small)
+            impl Use {
+                def sum(index: usize, total: u64): u64 =
+                    if (index == 3) { total } else { Use.sum(index + 1, total + powers[index]) };
+                def shadowed(small: i32): i32 = small;
+                for[T: Display]
+                def scaled(value: T): string = fmt("{}x{}", value, small);
+            }
             """)
         cases = {
             "tau": "6.283185307179586",
@@ -1521,15 +1726,15 @@ class BackendTests(unittest.TestCase):
             "none.len()": "0",
             "powers == [1, 10, 100, 18446744073709551615]": "true",
             # A const is read where it is: the same bytes every time.
-            "powers.cast::<Arr<UInt8, 32>>()[8]": "10",
+            "powers.cast(Arr(u8, 32))[8]": "10",
             # A parameter, a `let` or a closure's own name comes first, and a
             # closure reads a const without holding a copy.
             "Use.shadowed(3)": "3",
-            "let small = 1 in small": "1",
-            "let add = |i: USize| powers[i] + UInt64(small) in add(1)": "210",
+            "{ let small = 1; small }": "1",
+            "{ let add = |i: usize| powers[i] + u64(small); add(1) }": "210",
             "Use.scaled(2)": "2x200",
         }
-        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        body = "\n".join(("{", *(f"    show({case});" for case in cases), "}"))
         expected = "".join(f"{answer}\n" for answer in cases.values())
         program = main_program(body, declarations)
         for arch in ARCHES:
@@ -1541,126 +1746,139 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(wat.count("\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff"), 1)
         failures = {
             # For now a const is a literal, and its type is Pod.
-            "const x: Int32 = 1 + 2": "not-constant",
-            "const x: Arr<Int32, 2> = [1, Int32(2)]": "not-constant",
-            "const x: Float64 = tau": "not-constant",
-            "const x: Bool = true": "not-pod",
-            'const x: Text = "text"': "not-pod",
-            "const x: Span<Int32> = [1, 2]": "not-pod",
-            "const x: { a: UInt8, b: UInt32 } = { a = 1, b = 2 }": "not-pod",
+            "def x: i32 = 1 + 2;": "not-constant",
+            "def x: Arr(i32, 2) = [1, i32(2)];": "not-constant",
+            "def x: f64 = tau;": "not-constant",
+            "def x: bool = true;": "not-pod",
+            'def x: string = "text";': "not-pod",
+            "def x: Span(i32) = [1, 2];": "not-pod",
+            "def x: { a: u8, b: u32 } = { a = 1, b = 2 };": "not-pod",
             # It is checked against its type as any literal is, used or not.
-            "const x: UInt8 = 256": "literal-out-of-range",
-            "const x: Arr<Int32, 2> = [1, 2, 3]": "type-mismatch",
-            "const x: Float64 = 1": "type-mismatch",
-            "const x: { a: Int32 } = { b = 1 }": "type-mismatch",
-            "const x: Int32 = 1 const x: Int32 = 2": "duplicate-name",
+            "def x: u8 = 256;": "literal-out-of-range",
+            "def x: Arr(i32, 2) = [1, 2, 3];": "type-mismatch",
+            "def x: f64 = 1;": "type-mismatch",
+            "def x: { a: i32 } = { b = 1 };": "type-mismatch",
+            "def x: i32 = 1; def x: i32 = 2;": "duplicate-name",
         }
         for text, id_ in failures.items():
             with self.subTest(text=text), self.assertRaises(UserError) as raised:
-                compile_text(
-                    f"const tau: Float64 = 6.28 struct Main impl Main = def main() = () {text}"
-                )
+                compile_text(f"def tau: f64 = 6.28; def main(): unit = (); {text}")
             self.assertEqual(raised.exception.id, id_)
         # A module exports a const by name, and another imports it.
         files = {
             "tables.snail": """\
-                export { powers, Table }
-                const powers: Arr<Int32, 3> = [1, 10, 100]
-                const hidden: Int32 = 7
-                struct Table
-                impl Table =
-                    def last() -> Int32 = powers[2] + hidden
+                export { powers, last }
+                def powers: Arr(i32, 3) = [1, 10, 100];
+                def hidden: i32 = 7;
+                def last(): i32 = powers[2] + hidden;
                 """,
             "main.snail": """\
-                import { tables { powers, Table } }
-                const hidden: Int32 = 1000
-                struct Main
-                impl Main =
-                    def main() -> Int32 = powers[1] + Table.last() + hidden
+                import { tables { powers, last } }
+                def hidden: i32 = 1000;
+                def main(): i32 = powers[1] + last() + hidden;
                 """,
         }
         self.assertEqual(execute(compile_files(files)), "1117")
         mistakes = {
-            "import { tables { hidden } } struct Main": "missing-symbol",
-            "export { nothing } struct Main": "missing-symbol",
-            "import { tables { powers } } const powers: Int32 = 1 struct Main": "duplicate-name",
+            "import { tables { hidden } } def main(): unit = ();": "missing-symbol",
+            "export { nothing } def main(): unit = ();": "missing-symbol",
         }
         for main, id_ in mistakes.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
                 compile_files({**files, "main.snail": main})
             self.assertEqual(raised.exception.id, id_)
+        # A name that is not declared is reported where it is exported, and
+        # one that is not exported, or is declared again, where it is imported.
+        with self.assertRaises(UserError) as raised:
+            compile_text("export { main, nothing }\ndef main(): unit = ();")
+        self.assertEqual(raised.exception.loc.span.beg.column, len("export { main, "))
+        main = "import { tables { powers, hidden } }\ndef main(): unit = ();"
+        with self.assertRaises(UserError) as raised:
+            compile_files({**files, "main.snail": main})
+        self.assertEqual(
+            raised.exception.loc.span.beg.column, len("import { tables { powers, ")
+        )
+        main = (
+            "import { tables { powers } }\ndef powers: i32 = 1;\ndef main(): unit = ();"
+        )
+        with self.assertRaises(UserError) as raised:
+            compile_files({**files, "main.snail": main})
+        self.assertEqual(
+            (raised.exception.id, raised.exception.loc.span.beg.column),
+            ("duplicate-name", len("import { tables { ")),
+        )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_span_index_is_checked(self) -> None:
-        program = (
-            "struct Main impl Main = def main() -> Int32 = let a = [1].span() in a[1]"
-        )
+        program = "def main(): i32 = { let a = [1].span(); a[1] };"
         with self.assertRaises(subprocess.CalledProcessError):
             execute(compile_text(program))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_subspans(self) -> None:
-        prefix = "struct Main impl Main = def main() -> Int32 = let a = [1, 2, 3, 4, 5].span() in "
+        def program(main: str) -> str:
+            return f"def main(): i32 = {{ let a = [1, 2, 3, 4, 5].span(); {main} }};"
+
         cases = (
             (
-                "let b = a.subspan(1, 3) in b[0] * 100 + b[2] * 10 + Int32(b.len())",
+                "let b = a.subspan(1, 3); b[0] * 100 + b[2] * 10 + i32(b.len())",
                 "243",
             ),
-            ("let b = a.subspan(1, 3).subspan(2, 1) in b[0]", "4"),
-            ("Int32(a.subspan(5, 0).len())", "0"),
-            ("let b = a.subspan(0, 5) in if b == a then 1 else 0", "1"),
+            ("let b = a.subspan(1, 3).subspan(2, 1); b[0]", "4"),
+            ("i32(a.subspan(5, 0).len())", "0"),
+            ("let b = a.subspan(0, 5); if (b == a) { 1 } else { 0 }", "1"),
         )
         for main, expected in cases:
             with self.subTest(main=main):
-                self.assertEqual(execute(compile_text(prefix + main)), expected)
+                self.assertEqual(execute(compile_text(program(main))), expected)
         for main in ("a.subspan(1, 3)[3]", "a.subspan(6, 0)[0]", "a.subspan(2, 4)[0]"):
             with (
                 self.subTest(main=main),
                 self.assertRaises(subprocess.CalledProcessError),
             ):
-                execute(compile_text(prefix + main))
+                execute(compile_text(program(main)))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_records_arrays_and_specializations(self) -> None:
         cases = (
             (
-                "struct Main impl Main = def main() -> Int32 = [4, 8][1]",
+                "def main(): i32 = [4, 8][1];",
                 "8",
             ),
             (
-                "struct Main impl Main = def first(xs: Span<Int32>) -> Int32 = xs[0] def main() -> Int32 = let a = [4, 8, 15].span() in a[2] + Int32(a.len())",
+                "def first(xs: Span(i32)): i32 = xs[0]; def main(): i32 = { let a = [4, 8, 15].span(); a[2] + i32(a.len()) };",
                 "18",
             ),
             (
-                "struct Main impl Main = def first(xs: Span<Int32>) -> Int32 = xs[0] def main() -> Int32 = Int32([4, 8].len())",
+                "def first(xs: Span(i32)): i32 = xs[0]; def main(): i32 = i32([4, 8].len());",
                 "2",
             ),
             (
-                "struct Main impl Main = def first(xs: Span<Int32>) -> Int32 = xs[0] def main() -> Int32 = Main.first([7, 9].span())",
+                "def first(xs: Span(i32)): i32 = xs[0]; def main(): i32 = first([7, 9].span());",
                 "7",
             ),
             (
-                "struct Main impl Main = def first(xs: Span<Int32>) -> Int32 = xs[0] def main() -> Int32 = let a: Arr<Int32, 0> = [] in Int32(a.len())",
+                "def first(xs: Span(i32)): i32 = xs[0]; def main(): i32 = { let a: Arr(i32, 0) = []; i32(a.len()) };",
                 "0",
             ),
             (
-                'struct Main impl Main = def first(xs: Span<Int32>) -> Int32 = xs[0] def main() -> Int32 = Int32("héllo".utf8().len())',
+                'def first(xs: Span(i32)): i32 = xs[0]; def main(): i32 = i32("héllo".utf8().len());',
                 "6",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = (if true then {b=2, a=1} else {a=3, b=4}).a",
+                "def main(): i32 = (if (true) { {b=2, a=1} } else { {a=3, b=4} }).a;",
                 "1",
             ),
             (
-                "struct Box<T: Any> { value: T } for<T: Any> impl Box<T> = def get(self) -> T = self.value def copy(self, value: T) -> Box<T> = Box<T> {value=value} struct Main impl Main = def main() -> Int32 = Box {value=1}.copy(2).get()",
+                "def Box(T: Type) := struct { value: T }; for[T: Type] impl Box(T) { def get(self): T = self.value; def copy(self, value: T): Box(T) = Box(T) {value=value}; } def main(): i32 = Box {value=1}.copy(2).get();",
                 "2",
             ),
             (
-                "struct Identity impl Identity = def id<T: Any>(x: T) -> T = x struct Main impl Main = def main() -> Int32 = let first = Identity.id(4) in if Identity.id(true) then first else 0",
+                "for[T: Type] def id(x: T): T = x; def main(): i32 = { let first = id(4); if (id(true)) { first } else { 0 } };",
                 "4",
             ),
             (
-                "struct Pair { left: Int32, right: Int32 } impl Pair = def sum(self) -> Int32 = self.left + self.right struct Main impl Main = def main() -> Int32 = Pair {right=4, left=3}.sum()",
+                "def Pair := struct { left: i32, right: i32 }; impl Pair { def sum(self): i32 = self.left + self.right; } def main(): i32 = Pair {right=4, left=3}.sum();",
                 "7",
             ),
         )
@@ -1671,110 +1889,135 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_traits_and_impls(self) -> None:
         shapes = textwrap.dedent("""\
-            trait Shape =
-                def area(self) -> Int32
-                def twice(self) -> Int32 = self.area() * 2
-            trait Describe =
-                def size(self) -> Int32
-            struct Square { side: Int32 }
-            struct Rect { w: Int32, h: Int32 }
-            struct Box<T: Shape> { value: T }
-            impl Square: Shape =
-                def area(self) -> Int32 = self.side * self.side
-            impl Rect: Shape =
-                def area(self) -> Int32 = self.w * self.h
-            impl Rect =
-                def square(side: Int32) -> Rect = Rect { w = side, h = side }
+            def Shape := trait {
+                def area(self): i32;
+                def twice(self): i32 = self.area() * 2;
+            };
+            def Describe := trait {
+                def size(self): i32;
+            };
+            def Square := struct { side: i32 };
+            def Rect := struct { w: i32, h: i32 };
+            def Box(T: Shape) := struct { value: T };
+            impl Square: Shape {
+                def area(self): i32 = self.side * self.side;
+            }
+            impl Rect: Shape {
+                def area(self): i32 = self.w * self.h;
+            }
+            impl Rect {
+                def square(side: i32): Rect = Rect { w = side, h = side };
                 # The type's own method wins over the trait's.
-                def twice(self) -> Int32 = 7
+                def twice(self): i32 = 7;
+            }
             # A blanket impl: every Shape describes itself.
-            for<T: Shape>
-            impl T: Describe =
-                def size(self) -> Int32 = self.area() + 1
-            for<T: Shape>
-            impl Box<T> =
-                def area(self) -> Int32 = self.value.area()
-            trait Sized: Shape
-            impl Square: Sized
-            struct Main
-            impl Main =
-                def total<S: Shape>(shape: S) -> Int32 = shape.twice()
-                def sized<S: Sized>(shape: S) -> Int32 = shape.area() + 1
+            for[T: Shape]
+            impl T: Describe {
+                def size(self): i32 = self.area() + 1;
+            }
+            for[T: Shape]
+            impl Box(T) {
+                def area(self): i32 = self.value.area();
+            }
+            def Sized := trait: Shape {};
+            impl Square: Sized {}
+            for[S: Shape]
+            def total(shape: S): i32 = shape.twice();
+            for[S: Sized]
+            def sized(shape: S): i32 = shape.area() + 1;
             """)
         cases = (
             # A bound of a trait gives its supertraits' methods too.
-            ("def main() -> Int32 = Main.sized(Square { side = 2 })", "5"),
-            ("def main() -> Int32 = Main.total(Square { side = 3 })", "18"),
-            ("def main() -> Int32 = Rect.square(2).twice()", "7"),
-            ("def main() -> Int32 = Main.total(Rect.square(2))", "8"),
+            ("def main(): i32 = sized(Square { side = 2 });", "5"),
+            ("def main(): i32 = total(Square { side = 3 });", "18"),
+            ("def main(): i32 = Rect.square(2).twice();", "7"),
+            ("def main(): i32 = total(Rect.square(2));", "8"),
             (
-                "def main() -> Int32 = Box { value = Rect { w = 2, h = 5 } }.area()",
+                "def main(): i32 = Box { value = Rect { w = 2, h = 5 } }.area();",
                 "10",
             ),
-            ("def main() -> Int32 = Square { side = 2 }.size() * 2", "10"),
+            ("def main(): i32 = Square { side = 2 }.size() * 2;", "10"),
         )
         for main, expected in cases:
             with self.subTest(main=main):
-                self.assertEqual(
-                    execute(compile_text(shapes + "    " + main)), expected
-                )
+                self.assertEqual(execute(compile_text(shapes + main)), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_enums_and_match(self) -> None:
         enums = textwrap.dedent("""\
-            enum Color =
-            | Red
-            | Green
-            | Rgb { r: Int32, g: Int32, b: Int32 }
-            enum List<T: Any> = Empty | Cons { head: T, tail: &List<T> }
-            struct Point { x: Int32, y: Int32 }
-            for<T: Any>
-            impl List<T> =
-                def length(self) -> Int32 =
-                    match self with
-                    | List.Empty -> 0
-                    | List.Cons { tail } -> 1 + tail.length()
-            impl Color =
-                def score(self) -> Int32 =
-                    match self with
-                    | Color.Red -> 1
-                    | Color.Green -> (2 | 8)
-                    | Color.Rgb { r, g = 0, b } -> r + b
-                    | Color.Rgb { r, g } -> r * g
-            struct Main
-            impl Main =
-                def at(p: Point) -> Int32 =
-                    match p with
-                    | Point { x = 0, y } -> y
-                    | Point { x, y = 1 } -> x * 10
-                    | _ -> -1
+            def Color := enum {
+                Red,
+                Green,
+                Rgb { r: i32, g: i32, b: i32 },
+            };
+            def List(T: Type) := enum { Empty, Cons { head: T, tail: &List(T) } };
+            def Point := struct { x: i32, y: i32 };
+            for[T: Type]
+            impl List(T) {
+                def length(self): i32 =
+                    match (self) {
+                        List.Empty => 0,
+                        List.Cons { tail } => 1 + tail.length(),
+                    };
+            }
+            impl Color {
+                def score(self): i32 =
+                    match (self) {
+                        Color.Red => 1,
+                        Color.Green => (2 | 8),
+                        Color.Rgb { r, g = 0, b } => r + b,
+                        Color.Rgb { r, g } => r * g,
+                    };
+                def warmth(self): i32 =
+                    match (self) {
+                        Self.Red => 9,
+                        Self.Rgb { r, g = 0 } => r,
+                        _ => 0,
+                    };
+            }
+            impl Point {
+                def flipped(self): Self = match (self) { Self { x, y } => Self { x = y, y = x } };
+            }
+            def at(p: Point): i32 =
+                match (p) {
+                    Point { x = 0, y } => y,
+                    Point { x, y = 1 } => x * 10,
+                    _ => -1,
+                };
             """)
         cases = (
             (
-                "List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List<Int32>.Empty } }.length()",
+                "List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List(i32).Empty } }.length()",
                 "2",
             ),
-            ("let empty: List<Bool> = List.Empty in empty.length()", "0"),
+            ("{ let empty: List(bool) = List.Empty; empty.length() }", "0"),
             ("Color.Red.score()", "1"),
             ("Color.Green.score()", "10"),
             ("Color.Rgb { r = 2, g = 0, b = 5 }.score()", "7"),
             ("Color.Rgb { r = 2, g = 3, b = 5 }.score()", "6"),
-            ("Main.at(Point { x = 0, y = 4 })", "4"),
-            ("Main.at(Point { x = 3, y = 1 })", "30"),
-            ("Main.at(Point { x = 3, y = 2 })", "-1"),
-            ("match true with | true -> 1 | false -> 0", "1"),
-            ("match 5 with | 4 -> 0 | n -> n * 2", "10"),
-            ("let Point { x, y = b } = Point { x = 4, y = 5 } in x * 10 + b", "45"),
-            ("let { a, b = { c } } = { a = 1, b = { c = 2 } } in a * 10 + c", "12"),
+            # `Self` names the impl's type in a pattern as in a construction.
+            ("Color.Red.warmth()", "9"),
+            ("Color.Rgb { r = 4, g = 0, b = 5 }.warmth()", "4"),
+            ("Color.Green.warmth()", "0"),
+            ("Point { x = 1, y = 2 }.flipped().x", "2"),
+            ("at(Point { x = 0, y = 4 })", "4"),
+            ("at(Point { x = 3, y = 1 })", "30"),
+            ("at(Point { x = 3, y = 2 })", "-1"),
+            ("match (true) { true => 1, false => 0 }", "1"),
+            ("match (5) { 4 => 0, n => n * 2 }", "10"),
+            ("{ let Point { x, y = b } = Point { x = 4, y = 5 }; x * 10 + b }", "45"),
+            ("{ let { a, b = { c } } = { a = 1, b = { c = 2 } }; a * 10 + c }", "12"),
             (
-                "match { a = 0, b = 7 } with | { a = 0, b } -> b | { a, b = _ } -> a",
+                "match ({ a = 0, b = 7 }) { { a = 0, b } => b, { a, b = _ } => a }",
                 "7",
             ),
-            ("let _ = 3 in let () = () in 8", "8"),
+            ("{ let _ = 3; let () = (); 8 }", "8"),
+            # A pattern meets what a box holds, `()` too.
+            ("{ let () = &(); match (&()) { () => 8 } }", "8"),
         )
         for main, expected in cases:
             with self.subTest(main=main):
-                program = enums + "    def main() -> Int32 = " + main
+                program = f"{enums}def main(): i32 = {main};\n"
                 self.assertEqual(execute(compile_text(program)), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
@@ -1782,48 +2025,54 @@ class BackendTests(unittest.TestCase):
         files = {
             "geo/points.snail": """\
                 export { Point, Area }
-                struct Point { x: Int32, y: Int32 }
-                struct Hidden
-                trait Area =
-                    def area(self) -> Int32
-                impl Point =
-                    def sum(self) -> Int32 = self.x + self.y
-                impl Point: Area =
-                    def area(self) -> Int32 = self.x * self.y
+                def Point := struct { x: i32, y: i32 };
+                def Hidden := struct {};
+                def Area := trait {
+                    def area(self): i32;
+                };
+                impl Point {
+                    def sum(self): i32 = self.x + self.y;
+                }
+                impl Point: Area {
+                    def area(self): i32 = self.x * self.y;
+                }
                 """,
             "other.snail": """\
-                export { Point, Maker }
+                export { Point, make, z }
                 # Another Point, which must not collide with geo.points'.
-                struct Point { z: Int64 }
-                struct Maker
-                impl Maker =
-                    def make() -> Point = Point { z = 7 }
-                    def z(p: Point) -> Int32 = Int32(p.z)
+                def Point := struct { z: i64 };
+                def make(): Point = Point { z = 7 };
+                def z(p: Point): i32 = i32(p.z);
                 """,
             "main.snail": """\
                 import {
                     geo.points { Point, Area }
-                    other { Maker }
+                    other { make, z }
                 }
-                struct Main
-                impl Main =
-                    def total<T: Area>(shape: T) -> Int32 = shape.area()
-                    def main() -> Int32 =
-                        let p = Point { x = 2, y = 3 } in
-                        p.sum() * 1000 + Main.total(p) * 10 + Maker.z(Maker.make())
+                for[T: Area]
+                def total(shape: T): i32 = shape.area();
+                def main(): i32 = {
+                    let p = Point { x = 2, y = 3 };
+                    p.sum() * 1000 + total(p) * 10 + z(make())
+                };
                 """,
         }
         self.assertEqual(execute(compile_files(files)), "5067")
         failures = {
-            "import { geo.points { Hidden } } struct Main": "missing-symbol",
-            "import { nowhere { Thing } } struct Main": "missing-module",
-            "import { geo.points { Point } } struct Point": "duplicate-name",
-            "import { geo.points { Point } } struct Main impl Point = def f() = ()": "orphan-impl",
+            "import { geo.points { Hidden } } def main(): unit = ();": "missing-symbol",
+            "import { nowhere { Thing } } def main(): unit = ();": "missing-module",
+            "import { geo.points { Point } } def Point := struct {};": "duplicate-name",
+            "import { geo.points { Point } } def main(): unit = (); "
+            "impl Point { def f(): unit = (); }": "orphan-impl",
             # A builtin type belongs to no module.
-            "struct Main impl Text = def f() = ()": "orphan-impl",
+            "def main(): unit = (); impl string { def f(): unit = (); }": "orphan-impl",
+            # An impl whose type names no type is wrong for that first.
+            "def main(): unit = (); impl Unknown { def f(): unit = (); }": "missing-symbol",
+            "def main(): unit = (); def Tr := trait {}; "
+            "impl Tr { def f(): unit = (); }": "trait-as-type",
             # A trait's methods are in scope only where the trait is.
-            "import { geo.points { Point } } struct Main "
-            "impl Main = def main() = let s = Point { x = 1, y = 2 }.area() in ()": "missing-method",
+            "import { geo.points { Point } } "
+            "def main(): unit = { let s = Point { x = 1, y = 2 }.area(); };": "missing-method",
         }
         for main, id_ in failures.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
@@ -1834,19 +2083,19 @@ class BackendTests(unittest.TestCase):
         hints = {
             "lib.snail": """\
                 export { Lib }
-                struct Hidden { n: Int64 }
-                struct Lib { n: Int64 }
-                impl Lib =
-                    def hidden() -> Hidden = Hidden { n = 4 }
-                    def sum<U: Any>(self, h: Hidden, other: Self, keep: U) -> Int64 =
-                        self.n + h.n + other.n
+                def Hidden := struct { n: i64 };
+                def Lib := struct { n: i64 };
+                impl Lib {
+                    def hidden(): Hidden = Hidden { n = 4 };
+                    for[U: Type]
+                    def sum(self, h: Hidden, other: Self, keep: U): i64 =
+                        self.n + h.n + other.n;
+                }
                 """,
             "main.snail": """\
                 import { lib { Lib } }
-                struct Main
-                impl Main =
-                    def main() -> Int32 =
-                        Int32(Lib { n = 1 }.sum(Lib.hidden(), Lib { n = 2 }, true))
+                def main(): i32 =
+                    i32(Lib { n = 1 }.sum(Lib.hidden(), Lib { n = 2 }, true));
                 """,
         }
         self.assertEqual(execute(compile_files(hints)), "7")
@@ -1855,15 +2104,14 @@ class BackendTests(unittest.TestCase):
         # any other name is free, the last part of a library module's too.
         thing = """\
             export { Thing }
-            struct Thing
-            impl Thing =
-                def seven() -> Int32 = 7
+            def Thing := struct {};
+            impl Thing {
+                def seven(): i32 = 7;
+            }
             """
         main = """\
             import { %s { Thing } }
-            struct Main
-            impl Main =
-                def main() -> Int32 = Thing.seven()
+            def main(): i32 = Thing.seven();
             """
         self.assertEqual(
             execute(
@@ -1877,52 +2125,56 @@ class BackendTests(unittest.TestCase):
             )
         self.assertEqual(raised.exception.id, "missing-module")
         with self.assertRaises(UserError) as raised:
-            compile_files({"common.snail": "struct Main"}, path="common.snail")
+            compile_files(
+                {"common.snail": "def main(): unit = ();"}, path="common.snail"
+            )
         self.assertEqual(raised.exception.id, "duplicate-name")
         # Nor does a declaration or a type parameter take a name a type has.
         for text in (
-            "struct Int32 { flag: Bool }",
-            "enum Self = A",
-            "trait Fn",
-            "struct S impl S = def f<Text: Any>(x: Text) = ()",
-            "struct P struct S impl S = def f<P: Any>(x: P) = ()",
-            "struct B<T: Any> { x: T } for<T: Any> impl B<T> = def f<T: Any>(self, y: T) = ()",
+            "def i32 := struct { flag: bool };",
+            "def Self := enum { A };",
+            "def Arr := trait {};",
+            "def S := struct {}; impl S { for[string: Type] def f(x: string): unit = (); }",
+            "def P := struct {}; def S := struct {}; "
+            "impl S { for[P: Type] def f(x: P): unit = (); }",
+            "def B(T: Type) := struct { x: T }; "
+            "for[T: Type] impl B(T) { for[T: Type] def f(self, y: T): unit = (); }",
         ):
             with self.subTest(text=text), self.assertRaises(UserError) as raised:
-                compile_text(f"struct Main {text}")
+                compile_text(f"def main(): unit = (); {text}")
             self.assertEqual(raised.exception.id, "duplicate-name")
         # Taking one of the prelude's names is reported where it is declared.
         with self.assertRaises(UserError) as raised:
-            compile_text("struct Main\n\nstruct Display")
+            compile_text("def main(): unit = ();\n\ndef Display := struct {};")
         self.assertEqual(raised.exception.id, "duplicate-name")
         self.assertEqual(raised.exception.loc.span.beg.line, 2)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_fmt(self) -> None:
         program = textwrap.dedent("""\
-            struct P { x: Int32, y: Int32 }
-            impl P: Display =
-                def display(self) -> Text = fmt("({}, {})", self.x, self.y)
-            struct Print impl Print = extern def print(text: Text) from "snail_runtime__print_utf8"
-            struct Main
-            impl Main =
-                def main() =
-                    let small: UInt8 = 255 in
-                    let big: UInt64 = 18446744073709551615 in
-                    let point = fmt("{}", P { x = 1, y = -2 }) in
-                    Print.print(
-                        fmt(
-                            "n={} {} {} {} {} {} {}{{}}\\n",
-                            -7, small, big, 1 << 4, true, 2.5, point,
-                        )
-                    );
-                    Print.print(fmt("{}{}{}", "é".concat(""), "".concat("ü"), point.concat("!\\n")));
-                    let tenth: Float32 = 0.1 in
-                    let large: Float32 = 16777217.0 in
-                    let third = Float32(1.0 / 3.0) in
-                    Print.print(
-                        fmt("{} {} {} {} {}\\n", tenth, large, third, -tenth / 0.0, Float64(tenth))
+            def P := struct { x: i32, y: i32 };
+            impl P: Display {
+                def display(self): string = fmt("({}, {})", self.x, self.y);
+            }
+            extern def print(text: string) from "snail_runtime__print_utf8";
+            def main(): unit = {
+                let small: u8 = 255;
+                let big: u64 = 18446744073709551615;
+                let point = fmt("{}", P { x = 1, y = -2 });
+                print(
+                    fmt(
+                        "n={} {} {} {} {} {} {}{{}}\\n",
+                        -7, small, big, 1 << 4, true, 2.5, point,
                     )
+                );
+                print(fmt("{}{}{}", "é".concat(""), "".concat("ü"), point.concat("!\\n")));
+                let tenth: f32 = 0.1;
+                let large: f32 = 16777217.0;
+                let third = f32(1.0 / 3.0);
+                print(
+                    fmt("{} {} {} {} {}\\n", tenth, large, third, -tenth / 0.0, f64(tenth))
+                )
+            };
             """)
         self.assertEqual(
             run(program),
@@ -1931,51 +2183,40 @@ class BackendTests(unittest.TestCase):
         )
         cases = {
             # Braces, no values, one value alone, a trailing comma, a receiver.
-            'Print.print(fmt("{{}} and {{{}}}\\n", 1,))': "{} and {1}\n",
-            'Print.print(fmt("plain\\n"))': "plain\n",
-            'Print.print(fmt("{}", "alone\\n"))': "alone\n",
+            'print(fmt("{{}} and {{{}}}\\n", 1,))': "{} and {1}\n",
+            'print(fmt("plain\\n"))': "plain\n",
+            'print(fmt("{}", "alone\\n"))': "alone\n",
             'show(fmt("a{}", 12).utf8().len())': "3\n",
             # Values are evaluated once each, left to right.
-            'let one = fmt("{}", 1) in show(fmt("{}{}{}", one, fmt("<{}>", one), one))': "1<1>1\n",
+            '{ let one = fmt("{}", 1); show(fmt("{}{}{}", one, fmt("<{}>", one), one)) }': "1<1>1\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
-        failures = {
-            'Print.print(fmt("{} {}", 1))': "argument-count",
-            'Print.print(fmt("none", 1))': "argument-count",
-            'Print.print(fmt("{}", Main {}))': "unsatisfied-bound",
-        }
-        for body, id_ in failures.items():
-            with self.subTest(body=body):
-                with self.assertRaises(UserError) as raised:
-                    compile_text(main_program(body))
-                self.assertEqual(raised.exception.id, id_)
-        for literal in ('"{x}"', '"{"', '"}"', '"{0}"', '"{} }"'):
-            with self.subTest(literal=literal):
-                with self.assertRaises(ParseError) as raised:
-                    compile_text(main_program(f"Print.print(fmt({literal}, 1))"))
-                self.assertEqual(raised.exception.id, "invalid-format")
+        with self.assertRaises(UserError) as raised:
+            plain = 'print(fmt("{}", Plain {}))'
+            compile_text(main_program(plain, "def Plain := struct {};"))
+        self.assertEqual(raised.exception.id, "unsatisfied-bound")
         # `<<` shifts integers, and nothing else.
-        shift = "struct Main impl Main = def main() -> Int32 = 1 << 4"
+        shift = "def main(): i32 = 1 << 4;"
         self.assertEqual(execute(compile_text(shift)), "16")
         with self.assertRaises(UserError) as raised:
             compile_text(
-                "struct S struct Main impl Main = def main() = let x = S {} << 1 in ()"
+                "def S := struct {};\ndef main(): unit = { let x = S {} << 1; () };"
             )
         self.assertEqual(raised.exception.id, "undefined-operator")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_integers_are_formatted_in_snail(self) -> None:
         values = {
-            "Int8": (-128, -1, 0, 127),
-            "Int16": (-32768, 32767),
-            "Int32": (-2147483648, -10, 9, 10, 99, 100, 2147483647),
-            "Int64": (-9223372036854775808, -1, 0, 9223372036854775807),
-            "UInt8": (0, 255),
-            "UInt16": (65535,),
-            "UInt32": (4294967295,),
-            "UInt64": (
+            "i8": (-128, -1, 0, 127),
+            "i16": (-32768, 32767),
+            "i32": (-2147483648, -10, 9, 10, 99, 100, 2147483647),
+            "i64": (-9223372036854775808, -1, 0, 9223372036854775807),
+            "u8": (0, 255),
+            "u16": (65535,),
+            "u32": (4294967295,),
+            "u64": (
                 0,
                 999999999,
                 1000000000,
@@ -1983,15 +2224,15 @@ class BackendTests(unittest.TestCase):
                 10000000000000000000,
                 18446744073709551615,
             ),
-            "USize": (0, 4294967295),
+            "usize": (0, 4294967295),
         }
         cases = tuple((kind, v) for kind, each in values.items() for v in each)
-        body = "\n".join(
-            f"let v{i}: {kind} = {value} in show(v{i});"
+        statements = "\n".join(
+            f"let v{i}: {kind} = {value};\nshow(v{i});"
             for i, (kind, value) in enumerate(cases)
         )
         expected = "".join(f"{value}\n" for _, value in cases)
-        program = main_program(body + "\n()")
+        program = main_program("{\n" + textwrap.indent(statements, "    ") + "\n}")
         for arch in ARCHES:
             with self.subTest(arch=arch):
                 self.assertEqual(run(program, arch), expected)
@@ -2000,91 +2241,91 @@ class BackendTests(unittest.TestCase):
         wat = compile_text(program).wat
         self.assertIn('"snail_runtime__print_utf8"', wat)
         self.assertNotIn("snail_runtime__format", wat)
-        # A program can name the library's modules, and its own types can
-        # have the names of what is in them.
+        # A program can name the library's modules, and its own definitions
+        # can have the names of what is in them.
         direct = textwrap.dedent("""\
             import {
-                common.digits { Digits }
+                common.digits { signed }
             }
-            struct Utf8
-            struct Main
-            impl Main =
-                def main() -> Int32 = Int32(Digits.signed(-1234).utf8().len())
+            def valid := struct {};
+            def main(): i32 = i32(signed(-1234).utf8().len());
             """)
         self.assertEqual(execute(compile_text(direct)), "5")
-        shadowed = "struct Digits struct Utf8"
+        shadowed = "def signed := struct {}; def valid := struct {};"
         self.assertEqual(run(main_program("show(-12)", shadowed)), "-12\n")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_floats_are_formatted_in_snail(self) -> None:
         program = textwrap.dedent("""\
-            struct Main
+            def main(): unit = {
+                random64(0, 88172645463325252);
+                random32(0, 1234567890123456789);
+                thousandths(0);
+                powers64(0);
+                powers32(0);
+                tiny(1);
+                wide(1)
+            };
 
-            impl Main =
-                def main() =
-                    Main.random64(0, 88172645463325252);
-                    Main.random32(0, 1234567890123456789);
-                    Main.thousandths(0);
-                    Main.powers64(0);
-                    Main.powers32(0);
-                    Main.tiny(1);
-                    Main.wide(1)
+            def next(state: u64): u64 =
+                state * 6364136223846793005 + 1442695040888963407;
 
-                def next(state: UInt64) -> UInt64 =
-                    state * 6364136223846793005 + 1442695040888963407
+            def random64(i: i32, state: u64): unit =
+                if (i != 1500) {
+                    print(fmt("{}\\n", state.cast(f64)));
+                    random64(i + 1, next(state))
+                };
 
-                def random64(i: Int32, state: UInt64) =
-                    if i == 1500 then () else
-                    Print.print(fmt("{}\\n", state.cast::<Float64>()));
-                    Main.random64(i + 1, Main.next(state))
+            def random32(i: i32, state: u64): unit =
+                if (i != 1500) {
+                    print(fmt("{}\\n", u32(state >> 32).cast(f32)));
+                    random32(i + 1, next(state))
+                };
 
-                def random32(i: Int32, state: UInt64) =
-                    if i == 1500 then () else
-                    Print.print(fmt("{}\\n", UInt32(state >> 32).cast::<Float32>()));
-                    Main.random32(i + 1, Main.next(state))
+            def thousandths(i: i32): unit =
+                if (i != 1500) {
+                    let wide = f64(i) / 1000.0;
+                    let narrow = f32(i) / 1000.0;
+                    print(fmt("{} {} {}\\n", wide, narrow, f64(i) / -7.0));
+                    thousandths(i + 1)
+                };
 
-                def thousandths(i: Int32) =
-                    if i == 1500 then () else
-                    let wide = Float64(i) / 1000.0 in
-                    let narrow = Float32(i) / 1000.0 in
-                    Print.print(fmt("{} {} {}\\n", wide, narrow, Float64(i) / -7.0));
-                    Main.thousandths(i + 1)
+            def powers64(e: u64): unit =
+                if (e < 2047) {
+                    let bits = e << 52;
+                    let above = (bits + 1).cast(f64);
+                    let last = (bits + 4503599627370495).cast(f64);
+                    print(fmt("{} {} {}\\n", bits.cast(f64), above, last));
+                    powers64(e + 9)
+                };
 
-                def powers64(e: UInt64) =
-                    if e >= 2047 then () else
-                    let bits = e << 52 in
-                    let above = (bits + 1).cast::<Float64>() in
-                    let last = (bits + 4503599627370495).cast::<Float64>() in
-                    Print.print(fmt("{} {} {}\\n", bits.cast::<Float64>(), above, last));
-                    Main.powers64(e + 9)
+            def powers32(e: u32): unit =
+                if (e != 255) {
+                    let bits = e << 23;
+                    let above = (bits + 1).cast(f32);
+                    let last = (bits + 8388607).cast(f32);
+                    print(fmt("{} {} {}\\n", bits.cast(f32), above, last));
+                    powers32(e + 1)
+                };
 
-                def powers32(e: UInt32) =
-                    if e == 255 then () else
-                    let bits = e << 23 in
-                    let above = (bits + 1).cast::<Float32>() in
-                    let last = (bits + 8388607).cast::<Float32>() in
-                    Print.print(fmt("{} {} {}\\n", bits.cast::<Float32>(), above, last));
-                    Main.powers32(e + 1)
+            def tiny(bits: u64): unit =
+                if (bits != 200) {
+                    let narrow = u32(bits).cast(f32);
+                    print(fmt("{} {}\\n", bits.cast(f64), narrow));
+                    tiny(bits + 1)
+                };
 
-                def tiny(bits: UInt64) =
-                    if bits == 200 then () else
-                    let narrow = UInt32(bits).cast::<Float32>() in
-                    Print.print(fmt("{} {}\\n", bits.cast::<Float64>(), narrow));
-                    Main.tiny(bits + 1)
-
-                def wide(i: Int32) =
-                    if i == 1200 then () else
-                    let large = Float32(i) * 1e18 in
-                    let small = Float32(i) * 1e-9 in
-                    Print.print(
-                        fmt("{} {} {} {}\\n", Float64(i) * 1e18, Float64(i) * 1e-9, large, small)
+            def wide(i: i32): unit =
+                if (i != 1200) {
+                    let large = f32(i) * 1e18;
+                    let small = f32(i) * 1e-9;
+                    print(
+                        fmt("{} {} {} {}\\n", f64(i) * 1e18, f64(i) * 1e-9, large, small)
                     );
-                    Main.wide(i + 1)
+                    wide(i + 1)
+                };
 
-            struct Print
-
-            impl Print =
-                extern def print(text: Text) from "snail_runtime__print_utf8"
+            extern def print(text: string) from "snail_runtime__print_utf8";
             """)
 
         def narrow(value: float) -> float:
@@ -2143,15 +2384,15 @@ class BackendTests(unittest.TestCase):
             "0.0 / 0.0": "NaN",
             "1.0 / 0.0": "Infinity",
             "-1.0 / 0.0": "-Infinity",
-            # A Float32 at its own width; a tie goes to the even digit.
-            "let f: Float32 = 0.1 in f": "0.1",
-            "let f: Float32 = 16777217.0 in f": "16777216",
-            "let f: Float32 = 3.4028235e38 in f": "3.4028235e+38",
-            "let f: Float32 = 1e-45 in f": "1e-45",
-            "let f: Float32 = 0.000244140625 in f": "0.00024414062",
-            "let f: Float32 = 0.0 in f / f": "NaN",
+            # An f32 at its own width; a tie goes to the even digit.
+            "{ let f: f32 = 0.1; f }": "0.1",
+            "{ let f: f32 = 16777217.0; f }": "16777216",
+            "{ let f: f32 = 3.4028235e38; f }": "3.4028235e+38",
+            "{ let f: f32 = 1e-45; f }": "1e-45",
+            "{ let f: f32 = 0.000244140625; f }": "0.00024414062",
+            "{ let f: f32 = 0.0; f / f }": "NaN",
         }
-        body = "\n".join(f"show({case});" for case in cases) + "\n()"
+        body = "\n".join(("{", *(f"    show({case});" for case in cases), "}"))
         answers = "".join(f"{answer}\n" for answer in cases.values())
         self.assertEqual(run(main_program(body)), answers)
         self.assertEqual(spell_float(0.1 + 0.2, 53), "0.30000000000000004")
@@ -2166,8 +2407,7 @@ class BackendTests(unittest.TestCase):
         self.assertLess(len(without), len(wat) // 4)
         # The powers are what their module says they are: each power of ten
         # from `2^127` up to `2^128`, rounded up.
-        with tempfile.TemporaryDirectory() as directory:
-            modules = session_in(Path(directory), {"main.snail": "struct Main"}).parsed
+        modules = compile_text("def main(): unit = ();").parsed
         powers = next(m for m in modules if m.loc.module.path.stem == "powers")
         (table,) = (c.value for c in powers.constants)
         assert isinstance(table, ast.ArrayExpr)
@@ -2192,14 +2432,11 @@ class BackendTests(unittest.TestCase):
         # asks the program for a boxed array of bytes and fills it; the program
         # frees the array like any other.
         program = textwrap.dedent("""\
-            struct Host
-            impl Host =
-                extern def name(times: Int32) -> Text from "host_name"
-            struct Main
-            impl Main =
-                def main() -> Int32 =
-                    let name = Host.name(2) in
-                    Int32(fmt("{}!{}", name, name).utf8().len())
+            extern def name(times: i32): string from "host_name";
+            def main(): i32 = {
+                let name = name(2);
+                i32(fmt("{}!{}", name, name).utf8().len())
+            };
             """)
         host = (
             "host_name(times, out) {"
@@ -2264,13 +2501,13 @@ class BackendTests(unittest.TestCase):
                 return False
             return True
 
-        body = "\n".join(
-            f"let b{i}: Arr<UInt8, {len(s)}> = [{', '.join(map(str, s))}] in"
-            f" show(Utf8.valid(b{i}.span()));"
+        steps = "".join(
+            f"    let b{i}: Arr(u8, {len(s)}) = [{', '.join(map(str, s))}];"
+            f" show(valid(b{i}.span()));\n"
             for i, s in enumerate(sequences)
         )
-        program = "import { common.utf8 { Utf8 } }\n" + main_program(
-            body + "\nshow(Utf8.valid(b0.span().subspan(1, 0)))"
+        program = "import { common.utf8 { valid } }\n" + main_program(
+            f"{{\n{steps}    show(valid(b0.span().subspan(1, 0)))\n}}"
         )
         expected = "".join(f"{str(utf8(s)).lower()}\n" for s in (*sequences, ()))
         self.assertIn("false", expected)
@@ -2280,48 +2517,46 @@ class BackendTests(unittest.TestCase):
         # Every pair of bytes: two of the 128 ASCII ones, or one of the 1,920
         # values that take two.
         pairs = textwrap.dedent("""\
-            import { common.utf8 { Utf8 } }
-            struct Main
-            impl Main =
-                def main() -> Int32 = Main.count(0, 0)
-                def count(pair: Int32, valid: Int32) -> Int32 =
-                    if pair == 65536 then valid else
-                    let bytes = [UInt8(pair >> 8), UInt8(pair & 255)] in
-                    Main.count(pair + 1, valid + (if Utf8.valid(bytes.span()) then 1 else 0))
+            import { common.utf8 { valid } }
+            def main(): i32 = count(0, 0);
+            def count(pair: i32, valid_pairs: i32): i32 =
+                if (pair == 65536) { valid_pairs } else {
+                    let bytes = [u8(pair >> 8), u8(pair & 255)];
+                    count(pair + 1, valid_pairs + (if (valid(bytes.span())) { 1 } else { 0 }))
+                };
             """)
         self.assertEqual(execute(compile_text(pairs)), str(128 * 128 + 1920))
-        # `Text.try_from_utf8(bytes)` is the text over those bytes, which it
+        # `string.try_from_utf8(bytes)` is the text over those bytes, which it
         # shares, or nothing when they are not UTF-8. `text.utf8()` is its
         # inverse.
         declarations = textwrap.dedent("""\
-            struct Try
-            impl Try =
-                def text(bytes: Span<UInt8>) -> Text =
-                    match Text.try_from_utf8(bytes) with
-                    | Option.Some { value } -> value
-                    | Option.None -> "not UTF-8"
+            def text(bytes: Span(u8)): string =
+                match (string.try_from_utf8(bytes)) {
+                    Option.Some { value } => value,
+                    Option.None => "not UTF-8",
+                };
             """)
-        setup = "let b: Arr<UInt8, 6> = [104, 195, 169, 240, 159, 144] in\n"
+        setup = "let b: Arr(u8, 6) = [104, 195, 169, 240, 159, 144];"
         cases = {
-            "show(Try.text(b.span().subspan(0, 3)))": "hé\n",
-            "show(Try.text(b.span()))": "not UTF-8\n",
-            'show(Try.text("snail 🐌".utf8()))': "snail 🐌\n",
-            'show(Try.text("héllo".utf8().subspan(1, 2)))': "é\n",
-            'show(Try.text("héllo".utf8().subspan(0, 2)))': "not UTF-8\n",
-            'show(Try.text("héllo".utf8().subspan(3, 0)).utf8().len())': "0\n",
-            'show(Text.try_from_utf8("a".utf8()) == Option.Some { value = "a" })': "true\n",
-            "show(Text.try_from_utf8(b.span()) == Option.None)": "true\n",
+            "show(text(b.span().subspan(0, 3)))": "hé\n",
+            "show(text(b.span()))": "not UTF-8\n",
+            'show(text("snail 🐌".utf8()))': "snail 🐌\n",
+            'show(text("héllo".utf8().subspan(1, 2)))': "é\n",
+            'show(text("héllo".utf8().subspan(0, 2)))': "not UTF-8\n",
+            'show(text("héllo".utf8().subspan(3, 0)).utf8().len())': "0\n",
+            'show(string.try_from_utf8("a".utf8()) == Option.Some { value = "a" })': "true\n",
+            "show(string.try_from_utf8(b.span()) == Option.None)": "true\n",
         }
         for (body, expected), arch in itertools.product(cases.items(), ARCHES):
             with self.subTest(body=body, arch=arch):
-                program = main_program(setup + body, declarations)
+                program = main_program(f"{{ {setup} {body} }}", declarations)
                 self.assertEqual(run(program, arch), expected)
-        # Only the library writes `Text(bytes)`, which checks nothing, and
+        # Only the library writes `string(bytes)`, which checks nothing, and
         # only the prelude gives a builtin type methods.
         failures = {
-            'show(Text("a".utf8()))': "invalid-conversion",
-            "show(Text(5))": "invalid-conversion",
-            "show(Text.nothing())": "missing-method",
+            'show(string("a".utf8()))': "invalid-conversion",
+            "show(string(5))": "invalid-conversion",
+            "show(string.nothing())": "missing-method",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
@@ -2332,35 +2567,29 @@ class BackendTests(unittest.TestCase):
     def test_bindings_stay_apart(self) -> None:
         # Expressions that start at one place bind locals of one name.
         cases = {
-            "let add = |a: Int32| |b: Int32| a + b in show(add(1)(2))": "3\n",
-            "let s = [[1, 2].span(), [3, 4].span()].span() in show(s[1][0])": "3\n",
-            "let s = [1, 2, 3, 4].span() in show(s.subspan(1, 3).subspan(1, 2)[0])": "3\n",
-            'Print.print("a".concat("b").concat("c\\n"))': "abc\n",
+            "{ let add = |a: i32| |b: i32| a + b; show(add(1)(2)) }": "3\n",
+            "{ let s = [[1, 2].span(), [3, 4].span()].span(); show(s[1][0]) }": "3\n",
+            "{ let s = [1, 2, 3, 4].span(); show(s.subspan(1, 3).subspan(1, 2)[0]) }": "3\n",
+            'print("a".concat("b").concat("c\\n"))': "abc\n",
             # A closure's own names are not ones a parameter can take.
-            "let k = 2 in let f = |env: Int32, closure: Int32| env + closure + k in show(f(1, 3))": "6\n",
+            "{ let k = 2; let f = |env: i32, closure: i32| env + closure + k; show(f(1, 3)) }": "6\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
         with self.assertRaises(UserError) as raised:
-            compile_text(
-                main_program("let f = |x: Int32, x: Int32| x in show(f(1, 2))")
-            )
+            compile_text(main_program("{ let f = |x: i32, x: i32| x; show(f(1, 2)) }"))
         self.assertEqual(raised.exception.id, "duplicate-name")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_arrays_that_are_not_stored_check_their_index(self) -> None:
         self.assertEqual(
-            run(
-                main_program(
-                    'let xs = [(), ()] in let u = xs[1] in Print.print("in\\n")'
-                )
-            ),
+            run(main_program('{ let xs = [(), ()]; let u = xs[1]; print("in\\n") }')),
             "in\n",
         )
         for body in (
-            'let xs = [(), ()] in let u = xs[2] in Print.print("out\\n")',
-            "let xs: Arr<Int32, 0> = [] in show(xs[0])",
+            '{ let xs = [(), ()]; let u = xs[2]; print("out\\n") }',
+            "{ let xs: Arr(i32, 0) = []; show(xs[0]) }",
         ):
             with (
                 self.subTest(body=body),
@@ -2372,55 +2601,47 @@ class BackendTests(unittest.TestCase):
     def test_text_literals(self) -> None:
         # Longer than an instruction can list; equal literals share their data.
         long = "x" * 20000
-        text = main_program(f'Print.print("{long}\\n"); Print.print("{long}\\n")')
+        text = main_program(f'{{ print("{long}\\n"); print("{long}\\n") }}')
         self.assertEqual(run(text), (long + "\n") * 2)
         self.assertEqual(compile_text(text).wat.count("(data "), 1)
-        escapes = r'Print.print("\t|\\|\"|\u{e9}|\u{1F40C}|\0|\n")'
+        escapes = r'print("\t|\\|\"|\u{e9}|\u{1F40C}|\0|\n")'
         self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐌|\0|\n')
-        for literal in (
-            r'"\q"',
-            r'"\x41"',
-            r'"\u00e9"',
-            r'"\u{D800}"',
-            r'"\u{110000}"',
-            r'"\N{BULLET}"',
-        ):
-            with self.subTest(literal=literal), self.assertRaises(ParseError) as raised:
-                compile_text(main_program(f"Print.print({literal})"))
-            self.assertEqual(raised.exception.id, "invalid-escape")
-        with self.assertRaises(ParseError) as raised:
-            compile_text(r'struct E impl E = extern def f() from "\x"')
-        self.assertEqual(raised.exception.id, "invalid-escape")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_number_rules(self) -> None:
         cases = {
             # A sign written on a literal is part of the literal.
-            "let x: Int64 = -1 in show(x)": "-1\n",
-            "let x: Int8 = -128 in show(x)": "-128\n",
-            "let x: Int32 = -2147483648 in show(x)": "-2147483648\n",
-            "let n: Int64 = 5 in show(n == -1); show(-1 + n)": "false\n4\n",
-            "let f: Float32 = -0.5 in show(f); show(f * +3.0)": "-0.5\n-1.5\n",
+            "{ let x: i64 = -1; show(x) }": "-1\n",
+            "{ let x: i8 = -128; show(x) }": "-128\n",
+            "{ let x: i32 = -2147483648; show(x) }": "-2147483648\n",
+            "{ let n: i64 = 5; show(n == -1); show(-1 + n) }": "false\n4\n",
+            "{ let f: f32 = -0.5; show(f); show(f * +3.0) }": "-0.5\n-1.5\n",
             # A float saturates at a narrow integer's limits, as at a wide one's.
-            "show(Int8(300.0)); show(Int8(-300.0)); show(UInt8(300.0)); show(UInt8(-1.0))": "127\n-128\n255\n0\n",
-            "show(Int16(1.0e9)); show(Int32(3.0e10)); show(Int8(0.0 / 0.0))": "32767\n2147483647\n0\n",
+            "{ show(i8(300.0)); show(i8(-300.0)); show(u8(300.0)); show(u8(-1.0)) }": "127\n-128\n255\n0\n",
+            "{ show(i16(1.0e9)); show(i32(3.0e10)); show(i8(0.0 / 0.0)) }": "32767\n2147483647\n0\n",
             # Integers wrap around, and a shift count is taken modulo the width.
-            "let x: Int32 = 2147483647 in show(x + 1)": "-2147483648\n",
-            "let x: Int8 = -128 in show(x - 1); show(x % -1); show(x / 2)": "127\n0\n-64\n",
-            "let b: Int8 = 1 in show(b << 9); show(b << 7 >> 15)": "2\n-1\n",
-            "let u: UInt16 = 1 in show(u << 17); show(1 << 33)": "2\n2\n",
+            "{ let x: i32 = 2147483647; show(x + 1) }": "-2147483648\n",
+            "{ let x: i8 = -128; show(x - 1); show(x % -1); show(x / 2) }": "127\n0\n-64\n",
+            "{ let b: i8 = 1; show(b << 9); show(b << 7 >> 15) }": "2\n-1\n",
+            "{ let u: u16 = 1; show(u << 17); show(1 << 33) }": "2\n2\n",
             # `&` and `^` bind tighter than a comparison.
-            "let x: Int32 = 6 in show(x & 1 == 0); show(x ^ 3 == 5)": "true\ntrue\n",
+            "{ let x: i32 = 6; show(x & 1 == 0); show(x ^ 3 == 5) }": "true\ntrue\n",
+            # A conversion is a value, where a generic type with its
+            # arguments is a type.
+            "{ show(u64(7).display()); show(Span(u8).make(2, |i| u8(i)).len()) }": "7\n2\n",
+            # A literal in a later branch or arm takes the first one's type.
+            "{ let n: i64 = 5; let a = if (n > 9) { n } else { 0 }; show(a) }": "0\n",
+            "{ let n: i64 = 5; let a = match (n > 9) { true => n, _ => 0 }; show(a) }": "0\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
         # The least value divided by -1 traps at every width, as a zero divisor does.
         for body in (
-            "let x: Int8 = -128 in show(x / -1)",
-            "let x: Int16 = -32768 in show(x / -1)",
-            "let x: Int32 = -2147483648 in show(x / -1)",
-            "let x: UInt8 = 1 in show(x / 0)",
+            "{ let x: i8 = -128; show(x / -1) }",
+            "{ let x: i16 = -32768; show(x / -1) }",
+            "{ let x: i32 = -2147483648; show(x / -1) }",
+            "{ let x: u8 = 1; show(x / 0) }",
         ):
             with (
                 self.subTest(body=body),
@@ -2428,15 +2649,14 @@ class BackendTests(unittest.TestCase):
             ):
                 run(main_program(body))
         failures = {
-            "let x: UInt8 = -1 in ()": "literal-out-of-range",
-            "let x: Int8 = 128 in ()": "literal-out-of-range",
-            "show(1e999)": "literal-out-of-range",
-            "let f: Float32 = 1e39 in ()": "literal-out-of-range",
-            "let x: UInt32 = 5 in show(-x)": "undefined-operator",
-            # Nothing infers a literal's type through an expression.
-            "let y: Float32 = 1.0 / 3.0 in ()": "type-mismatch",
-            "let n: Int64 = 1 + 2 in ()": "type-mismatch",
-            "let n: Int64 = -(1) in ()": "type-mismatch",
+            "{ let x: u8 = -1; () }": "literal-out-of-range",
+            "{ let x: i8 = 128; () }": "literal-out-of-range",
+            "{ let f: f32 = 1e39; () }": "literal-out-of-range",
+            "{ let x: u32 = 5; show(-x) }": "undefined-operator",
+            # An operator passes what is expected of it to neither operand.
+            "{ let y: f32 = 1.0 / 3.0; () }": "type-mismatch",
+            "{ let n: i64 = 1 + 2; () }": "type-mismatch",
+            "{ let n: i64 = -(1); () }": "type-mismatch",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
@@ -2446,44 +2666,44 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_patterns_are_checked(self) -> None:
         declarations = textwrap.dedent("""\
-            enum E = A { value: Int32 } | B
-            enum One = Only { value: Int32 }
-            derive(PartialEq)
-            struct P { x: Bool, y: Bool }
+            def E := enum { A { value: i32 }, B };
+            def One := enum { Only { value: i32 } };
+            def P := struct { x: bool, y: bool };
             """)
         cases = {
             # A case alone matches whatever its fields hold.
-            "show(match E.A { value = 3 } with | E.A -> 1 | E.B -> 2)": "1\n",
+            "show(match (E.A { value = 3 }) { E.A => 1, E.B => 2 })": "1\n",
             # A text pattern compares with `eq`.
-            'show(match "b" with | "a" -> 1 | "b" -> 2 | _ -> 3)': "2\n",
-            # The derived `eq` of an enum of one case has no arm for another.
-            "show(One.Only { value = 1 } == One.Only { value = 1 }); show(One.Only { value = 1 } == One.Only { value = 2 })": "true\nfalse\n",
+            'show(match ("b") { "a" => 1, "b" => 2, _ => 3 })': "2\n",
+            # The automatic `eq` of an enum of one case has no arm for another.
+            "{ show(One.Only { value = 1 } == One.Only { value = 1 }); show(One.Only { value = 1 } == One.Only { value = 2 }) }": "true\nfalse\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body, declarations)), expected)
         failures = {
             # An arm the arms before it leave nothing for.
-            "show(match true with | _ -> 1 | true -> 2)": "unreachable-arm",
-            "show(match true with | true -> 1 | false -> 2 | _ -> 3)": "unreachable-arm",
-            "show(match 5 with | 1 -> 1 | 1 -> 2 | _ -> 3)": "unreachable-arm",
-            'show(match "a" with | "a" -> 1 | "a" -> 2 | _ -> 3)': "unreachable-arm",
-            "show(match E.B with | E.A { value = _ } -> 1 | E.B -> 2 | E.A { value = 3 } -> 3)": "unreachable-arm",
-            "show(match P { x = true, y = true } with | P { x = true } -> 1 | P { x = false } -> 2 | P { y = true } -> 3)": "unreachable-arm",
-            'show(match "a" with | "a" -> 1)': "non-exhaustive-match",
+            "show(match (true) { _ => 1, true => 2 })": "unreachable-arm",
+            "show(match (true) { true => 1, false => 2, _ => 3 })": "unreachable-arm",
+            "show(match (5) { 1 => 1, 1 => 2, _ => 3 })": "unreachable-arm",
+            'show(match ("a") { "a" => 1, "a" => 2, _ => 3 })': "unreachable-arm",
+            "show(match (E.B) { E.A { value = _ } => 1, E.B => 2, E.A { value = 3 } => 3 })": "unreachable-arm",
+            "show(match (P { x = true, y = true }) { P { x = true } => 1, P { x = false } => 2, P { y = true } => 3 })": "unreachable-arm",
+            'show(match ("a") { "a" => 1 })': "non-exhaustive-match",
             # A case is built from exactly its fields, and tested by their names.
-            "let e = E.A in ()": "field-mismatch",
-            "let e = E.A { other = 1 } in ()": "field-mismatch",
-            "let e = E.A { value = 1, value = 2 } in ()": "duplicate-name",
-            "show(match E.B with | E.A { other } -> 1 | _ -> 2)": "missing-field",
-            "show(match E.B with | E.A { value, value } -> 1 | _ -> 2)": "duplicate-name",
+            "{ let e = E.A; () }": "field-mismatch",
+            "{ let e = E.A { other = 1 }; () }": "field-mismatch",
+            "{ let e = E.A { value = 1, value = 2 }; () }": "duplicate-name",
+            "show(match (E.B) { E.A { other } => 1, _ => 2 })": "missing-field",
+            "show(match (E.B) { E.A { value, value } => 1, _ => 2 })": "duplicate-name",
+            "show(match (P { x = true, y = true }) { P { x = true, x = false } => 1, _ => 2 })": "duplicate-name",
             # A pattern names its type as an expression does: through the scope.
-            "show(match E.B with | F.B -> 1 | _ -> 2)": "missing-symbol",
-            "show(match E.B with | One.Only { value = _ } -> 1 | _ -> 2)": "pattern-mismatch",
-            "show(match P { x = true, y = true } with | E { x } -> 1)": "pattern-mismatch",
+            "show(match (E.B) { F.B => 1, _ => 2 })": "missing-symbol",
+            "show(match (E.B) { One.Only { value = _ } => 1, _ => 2 })": "pattern-mismatch",
+            "show(match (P { x = true, y = true }) { E { x } => 1 })": "pattern-mismatch",
             # The value before `;` is dropped, so it must be Unit.
-            "1 + 2; show(3)": "unused-value",
-            'Print.print("a") == (); show(3)': "unused-value",
+            "{ 1 + 2; show(3) }": "unused-value",
+            '{ print("a") == (); show(3) }': "unused-value",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
@@ -2493,7 +2713,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(
             run(
                 main_program(
-                    "let _ = 1 + 2 in show(match E.A { value = 3 } with | E.A { value = 3 } -> 1 | E.A { value = _ } -> 2 | E.B -> 3)",
+                    "{ let _ = 1 + 2; show(match (E.A { value = 3 }) { E.A { value = 3 } => 1, E.A { value = _ } => 2, E.B => 3 }) }",
                     declarations,
                 )
             ),
@@ -2503,22 +2723,29 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_a_trait_names_its_method(self) -> None:
         declarations = textwrap.dedent("""\
-            trait A =
-                def name(self) -> Text
-                def twice<T: Any>(self, value: T) -> T = value
-            trait B =
-                def name(self) -> Text
-            struct S
-            impl S: A =
-                def name(self) -> Text = "a"
-            impl S: B =
-                def name(self) -> Text = "b"
-            struct G
-            impl G =
-                def both<T: A + B>(value: T) -> Text = A.name(value).concat(B.name(value))
+            def A := trait {
+                def name(self): string;
+                for[T: Type]
+                def twice(self, value: T): T = value;
+            };
+            def B := trait {
+                def name(self): string;
+            };
+            def S := struct {};
+            impl S: A {
+                def name(self): string = "a";
+            }
+            impl S: B {
+                def name(self): string = "b";
+            }
+            def G := struct {};
+            impl G {
+                for[T: A + B]
+                def both(value: T): string = A.name(value).concat(B.name(value));
+            }
             """)
-        body = 'show(fmt("{}{}{}", A.name(S {}), B.name(S {}), G.both(S {}))); show(A.twice<Int32>(S {}, 7)); show(A.twice(S {}, 8))'
-        self.assertEqual(run(main_program(body, declarations)), "abab\n7\n8\n")
+        body = '{ show(fmt("{}{}{}", A.name(S {}), B.name(S {}), G.both(S {}))); show(A.twice(S {}, 7)); show(A.twice(S {}, 8)); show(B.name(&S {})) }'
+        self.assertEqual(run(main_program(body, declarations)), "abab\n7\n8\nb\n")
         failures = {
             "show(S {}.name())": "ambiguous-method",
             "show(A.name())": "receiver-mismatch",
@@ -2534,86 +2761,135 @@ class BackendTests(unittest.TestCase):
     def test_methods_are_checked_where_they_are_declared(self) -> None:
         # Nothing here is called by `main`, which only prints.
         failures = {
-            'struct Dead\nimpl Dead =\n    def broken() -> Int32 = "text"': "type-mismatch",
-            "struct Dead\nimpl Dead =\n    def show<T: Any>(x: T) -> Text = x.name()": "missing-method",
-            "struct Dead\nimpl Dead =\n    def one<T: Any>() -> T = 1": "type-mismatch",
-            "trait Tr =\n    def f(self) -> Int32 = self.missing()": "missing-method",
-            "trait Shape =\n    def area(self) -> Int32\nstruct Sq\nimpl Sq: Shape =\n    def area(self, extra: Bool) -> Int32 = 1": "signature-mismatch",
-            "trait Shape =\n    def area(self) -> Int32\nstruct Sq\nimpl Sq: Shape =\n    def area(self) -> Int64 = 1": "signature-mismatch",
+            'def Dead := struct {};\nimpl Dead {\n    def broken(): i32 = "text";\n}': "type-mismatch",
+            "def Dead := struct {};\nimpl Dead {\n    for[T: Type]\n    def show(x: T): string = x.name();\n}": "missing-method",
+            "def Dead := struct {};\nimpl Dead {\n    for[T: Type]\n    def one(): T = 1;\n}": "type-mismatch",
+            "def Tr := trait {\n    def f(self): i32 = self.missing();\n};": "missing-method",
+            "def Shape := trait {\n    def area(self): i32;\n};\ndef Sq := struct {};\nimpl Sq: Shape {\n    def area(self, extra: bool): i32 = 1;\n}": "signature-mismatch",
+            "def Shape := trait {\n    def area(self): i32;\n};\ndef Sq := struct {};\nimpl Sq: Shape {\n    def area(self): i64 = 1;\n}": "signature-mismatch",
             # A method's type parameter needs the bounds the trait gives it.
-            "trait Tr =\n    def f<T: Any>(self, x: T) -> T\nstruct S\nimpl S: Tr =\n    def f<T: Eq>(self, x: T) -> T = x": "signature-mismatch",
-            'trait Show =\n    def show(self) -> Text\nimpl Int32: Show =\n    def show(self) -> Text = "int"\nfor<T: Any>\nimpl T: Show =\n    def show(self) -> Text = "any"': "overlapping-impls",
-            "struct P\nimpl P =\n    def f() -> Int32 = 1\nimpl P =\n    def f() -> Int32 = 2": "duplicate-name",
-            "struct B<T: Any> { x: T }\nfor<T: Any>\nimpl B<T> =\n    def f(self) -> Int32 = 1\nimpl B<Int32> =\n    def f(self) -> Int32 = 2": "duplicate-name",
-            "struct F { f: Fn(Int32) -> Int32 }\nderive(PartialEq)": "undefined-operator",
-            "trait Sub: PartialEq\nstruct B<T: Any> { x: T }\nfor<T: Any>\nimpl B<T>: Sub": "unsatisfied-bound",
+            "def Tr := trait {\n    for[T: Type]\n    def f(self, x: T): T;\n};\ndef S := struct {};\nimpl S: Tr {\n    for[T: Eq]\n    def f(self, x: T): T = x;\n}": "signature-mismatch",
+            # A const parameter stands only for a const parameter.
+            "def Tr := trait {\n    for[n: usize]\n    def f(self, a: Arr(i32, n)): usize;\n};\ndef S := struct {};\nimpl S: Tr {\n    for[T: Type]\n    def f(self, a: Arr(i32, 3)): usize = 3;\n}": "signature-mismatch",
+            'def Show := trait {\n    def show(self): string;\n};\nimpl i32: Show {\n    def show(self): string = "int";\n}\nfor[T: Type]\nimpl T: Show {\n    def show(self): string = "any";\n}': "overlapping-impls",
+            "def P := struct {};\nimpl P {\n    def f(): i32 = 1;\n}\nimpl P {\n    def f(): i32 = 2;\n}": "duplicate-name",
+            "def B(T: Type) := struct { x: T };\nfor[T: Type]\nimpl B(T) {\n    def f(self): i32 = 1;\n}\nimpl B(i32) {\n    def f(self): i32 = 2;\n}": "duplicate-name",
+            # A struct has no `==` when one of its fields has none, whatever
+            # its type parameters have.
+            "def F := struct { f: Fn(i32) -> i32 };\nimpl F {\n    def same(self, other: F): bool = self == other;\n}": "undefined-operator",
+            "def Sub := trait: PartialEq {};\ndef B(T: Type) := struct { x: T, g: Fn(i32) -> i32 };\nfor[T: PartialEq]\nimpl B(T): Sub {}": "unsatisfied-bound",
+            # A struct's `==` asks its type parameters for theirs.
+            "def Sub := trait: PartialEq {};\ndef B(T: Type) := struct { x: T };\nfor[T: Type]\nimpl B(T): Sub {}": "unsatisfied-bound",
         }
         for declarations, id_ in failures.items():
             with self.subTest(declarations=declarations):
                 with self.assertRaises(UserError) as raised:
-                    compile_text(main_program('Print.print("x")', declarations))
+                    compile_text(main_program('print("x")', declarations))
                 self.assertEqual(raised.exception.id, id_)
         # One check of a generic body holds for every type: bounds give their
         # traits' methods and their supertraits', and a trait's own method
         # sees what `Self` must implement.
         declarations = textwrap.dedent("""\
-            trait Named =
-                def name(self) -> Text
-            trait Loud: Named =
-                def shout(self) -> Text = fmt("{}!", self.name())
-            trait Map =
-                def map<U: Any>(self, f: Fn(Int32) -> U) -> U
-            struct S { n: Int32 }
-            impl S: Named =
-                def name(self) -> Text = "s"
-            impl S: Loud
-            impl S: Map =
-                def map<V: Any>(self, f: Fn(Int32) -> V) -> V = f(self.n)
-            struct G
-            impl G =
-                def twice<T: Loud>(x: T) -> Text = fmt("{}{}", x.shout(), x.name())
+            def Named := trait {
+                def name(self): string;
+            };
+            def Loud := trait: Named {
+                def shout(self): string = fmt("{}!", self.name());
+            };
+            def Map := trait {
+                for[U: Type]
+                def map(self, f: Fn(i32) -> U): U;
+            };
+            def S := struct { n: i32 };
+            impl S: Named {
+                def name(self): string = "s";
+            }
+            impl S: Loud {}
+            impl S: Map {
+                for[V: Type]
+                def map(self, f: Fn(i32) -> V): V = f(self.n);
+            }
+            def G := struct {};
+            impl G {
+                for[T: Loud]
+                def twice(x: T): string = fmt("{}{}", x.shout(), x.name());
+            }
             """)
-        body = "show(G.twice(S { n = 2 })); show(S { n = 2 }.map(|x: Int32| x + 1))"
+        body = "{ show(G.twice(S { n = 2 })); show(S { n = 2 }.map(|x: i32| x + 1)) }"
         self.assertEqual(run(main_program(body, declarations)), "s!s\n3\n")
+        # A method's own type parameter may have the name of its caller's.
+        declarations = textwrap.dedent("""\
+            def Pair(A: Type, B: Type) := struct { a: A, b: B };
+            for[T: Type]
+            impl Pair(T, T) {
+                for[U: Type]
+                def with(self, x: U): Pair(T, U) = Pair { a = self.a, b = x };
+            }
+            for[U: Type]
+            def g(p: Pair(U, U), x: i32): Pair(U, i32) = p.with(x);
+            """)
+        body = "{ let q = g(Pair { a = true, b = false }, 3); show(q.a); show(q.b) }"
+        self.assertEqual(run(main_program(body, declarations)), "true\n3\n")
+        # A trait's method may take a const parameter of its own.
+        declarations = textwrap.dedent("""\
+            def Tr := trait {
+                for[n: usize]
+                def f(self, a: Arr(i32, n)): usize;
+            };
+            def S := struct {};
+            impl S: Tr {
+                for[m: usize]
+                def f(self, a: Arr(i32, m)): usize = m;
+            }
+            """)
+        body = "{ show(S {}.f([1, 2, 3])); show(Tr.f(S {}, [1])) }"
+        self.assertEqual(run(main_program(body, declarations)), "3\n1\n")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_boxes(self) -> None:
         declarations = textwrap.dedent("""\
-            struct Point { x: Int32, y: Int32 }
-            impl Point =
-                def total(self) -> Int32 = self.x + self.y
-            enum List = Nil | Cons { head: Int32, tail: &List }
-            derive(PartialEq)
-            impl List =
-                def sum(self, total: Int32) -> Int32 =
-                    match self with
-                    | List.Nil -> total
-                    | List.Cons { head, tail } -> tail.sum(total + head)
-            struct Lists
-            impl Lists =
-                def count(n: Int32, rest: List) -> List =
-                    if n == 0 then rest else
+            def Point := struct { x: i32, y: i32 };
+            impl Point {
+                def total(self): i32 = self.x + self.y;
+            }
+            def List := enum { Nil, Cons { head: i32, tail: &List } };
+            impl List {
+                def sum(self, total: i32): i32 =
+                    match (self) {
+                        List.Nil => total,
+                        List.Cons { head, tail } => tail.sum(total + head),
+                    };
+            }
+            def Lists := struct {};
+            impl Lists {
+                def count(n: i32, rest: List): List =
+                    if (n == 0) { rest } else {
                         Lists.count(n - 1, List.Cons { head = n, tail = &rest })
-            struct Holder { boxed: &Point, numbers: &Arr<Int32, 3> }
+                    };
+            }
+            def Holder := struct { boxed: &Point, numbers: &Arr(i32, 3) };
             """)
         cases = {
             # `&e` puts a value in a box, and `.*` copies it out.
-            "let p = &Point { x = 1, y = 2 } in show((p.*).x); show(p.*.y)": "1\n2\n",
-            "let b: &Int64 = &5 in show(b.*); show(&7)": "5\n7\n",
+            "{ let p = &Point { x = 1, y = 2 }; show((p.*).x); show(p.*.y) }": "1\n2\n",
+            "{ let b: &i64 = &5; show(b.*); show(&7) }": "5\n7\n",
+            # What a box holds, read by several operands where the box is used
+            # last.
+            "{ let l = &List.Cons { head = 1, tail = &List.Nil }; show([l.*, l.*][1].sum(l.sum(0))) }": "2\n",
             # A field, a method and an index reach through a box, or two.
-            "let p = &Point { x = 1, y = 2 } in show(p.x); show(p.total())": "1\n3\n",
-            "let pp = &&Point { x = 5, y = 6 } in show(pp.y); show(pp.total())": "6\n11\n",
-            "let a = &[10, 20, 30] in show(a[1]); show(a.len())": "20\n3\n",
-            "let h = Holder { boxed = &Point { x = 1, y = 2 }, numbers = &[1, 2, 3] } in show(h.boxed.y + h.numbers[2])": "5\n",
+            "{ let p = &Point { x = 1, y = 2 }; show(p.x); show(p.total()) }": "1\n3\n",
+            "{ let pp = &&Point { x = 5, y = 6 }; show(pp.y); show(pp.total()) }": "6\n11\n",
+            "{ let a = &[10, 20, 30]; show(a[1]); show(a.len()) }": "20\n3\n",
+            "{ let h = Holder { boxed = &Point { x = 1, y = 2 }, numbers = &[1, 2, 3] }; show(h.boxed.y + h.numbers[2]) }": "5\n",
             # A span of a boxed array shares the box; one of an array boxes it.
-            "let a = &[10, 20, 30] in let s = a.span() in show(s[2]); show(s.subspan(1, 2)[0])": "30\n20\n",
-            "let s = [10, 20, 30].span() in show(s[0] + s.subspan(2, 1)[0])": "40\n",
+            "{ let a = &[10, 20, 30]; let s = a.span(); show(s[2]); show(s.subspan(1, 2)[0]) }": "30\n20\n",
+            "{ let s = [10, 20, 30].span(); show(s[0] + s.subspan(2, 1)[0]) }": "40\n",
             # A type holds itself through a box, and a pattern sees through it.
             "show(List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List.Nil } }.sum(0))": "3\n",
-            "let l = &List.Nil in show(match l with | List.Nil -> 1 | List.Cons -> 2)": "1\n",
-            "show(match List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List.Nil } } with | List.Cons { tail = List.Cons { head } } -> head | _ -> 0)": "2\n",
+            "{ let l = &List.Nil; show(match (l) { List.Nil => 1, List.Cons => 2 }) }": "1\n",
+            "show(match (List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List.Nil } }) { List.Cons { tail = List.Cons { head } } => head, _ => 0 })": "2\n",
             # Boxes are equal when what they hold is.
-            "show(&3 == &3); show(&List.Nil == &List.Cons { head = 1, tail = &List.Nil })": "true\nfalse\n",
+            "{ show(&3 == &3); show(&List.Nil == &List.Cons { head = 1, tail = &List.Nil }) }": "true\nfalse\n",
             # A loop that passes and returns memory values keeps a constant stack.
             "show(Lists.count(100000, List.Nil).sum(0))": "705082704\n",
         }
@@ -2621,8 +2897,8 @@ class BackendTests(unittest.TestCase):
             with self.subTest(body=body, arch=arch):
                 self.assertEqual(run(main_program(body, declarations), arch), expected)
         failures = {
-            "let p: Point = &Point { x = 1, y = 2 } in ()": "type-mismatch",
-            "let p: &Point = Point { x = 1, y = 2 } in ()": "type-mismatch",
+            "{ let p: Point = &Point { x = 1, y = 2 }; () }": "type-mismatch",
+            "{ let p: &Point = Point { x = 1, y = 2 }; () }": "type-mismatch",
             "show(3.*)": "type-mismatch",
         }
         for body, id_ in failures.items():
@@ -2632,49 +2908,96 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
         # A type that holds itself without a box has no size, used or not.
         for text in (
-            "struct S { s: S }",
-            "enum E = A { next: E } | B",
-            "struct A { b: B } struct B { a: Arr<A, 2> }",
-            "struct G<T: Any> { value: T, more: G<T> }",
+            "def S := struct { s: S };",
+            "def E := enum { A { next: E }, B };",
+            "def A := struct { b: B }; def B := struct { a: Arr(A, 2) };",
+            "def G(T: Type) := struct { value: T, more: G(T) };",
+            # Nor does one that holds ever larger types of itself.
+            "def Pair(T: Type) := struct { a: T, b: T }; def Bad(T: Type) := struct { x: Bad(Pair(T)) };",
+            # An array holds its element type at any length, none included.
+            "def S := struct { s: Arr(S, 0), x: i32 };",
+            "def E := enum { A { e: Arr(E, 0) }, B };",
+            "def G(n: usize) := struct { s: Arr(G(n), n) };",
         ):
             with self.subTest(text=text):
                 with self.assertRaises(UserError) as raised:
-                    compile_text(main_program('Print.print("x")', text))
+                    compile_text(main_program('print("x")', text))
                 self.assertEqual(raised.exception.id, "infinite-size")
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_main_may_answer_what_holds_a_block(self) -> None:
+        # The host is not handed what `main` answers, so the entry releases it.
+        declarations = textwrap.dedent("""\
+            def Pt := struct { x: i32, y: i32 };
+            def Opt := enum { Nothing, Some { b: &i32 } };
+            extern def print(text: string) from "snail_runtime__print_utf8";
+            """)
+        answers = (
+            'Opt = { print(fmt("{}\\n", 1)); Opt.Some { b = &1 } }',
+            "Opt = Opt.Nothing",
+            "&Pt = &Pt { x = 1, y = 2 }",
+            'string = fmt("{}", 12)',
+            'Pt = { print(fmt("{}\\n", 1)); Pt { x = 1, y = 2 } }',
+        )
+        for answer, arch in itertools.product(answers, ARCHES):
+            with self.subTest(answer=answer, arch=arch):
+                text = f"{declarations}def main(): {answer};\n"
+                expected = "1\n" if "print(" in answer else ""
+                self.assertEqual(run(text, arch), expected)
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_a_block_of_more_than_half_the_addresses_traps(self) -> None:
+        # No size class holds it; only the host can ask for one.
+        text = 'extern def huge() from "huge"; def main(): unit = huge();'
+        halves: dict[Arch, str] = {"wasm32": "2 ** 31", "wasm64": "2n ** 63n"}
+        for arch, half in halves.items():
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
+                config = config_in(Path(directory), {"main.snail": text}, arch)
+                stages = compile_program(PARSER, config)
+                host = f"huge() {{ instance.exports.snail_alloc_bytes({half}); }}"
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    execute(stages, host)
+                self.assertIn("unreachable", cast(str, raised.exception.stderr))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_blocks_are_counted_and_freed(self) -> None:
         # `run` fails a program that ends with a block not freed, or that
         # grows its memory past what a loop that frees would need.
         declarations = textwrap.dedent("""\
-            struct Named { name: Text, tags: Span<Text> }
-            enum Tree = Leaf | Node { left: &Tree, value: Text, right: &Tree }
-            impl Tree =
-                def size(self) -> Int32 =
-                    match self with
-                    | Tree.Leaf -> 0
-                    | Tree.Node { left, right } -> left.size() + 1 + right.size()
-            struct Loops
-            impl Loops =
-                def texts(n: Int32, last: Text) -> Text =
-                    if n == 0 then last else
+            def Named := struct { name: string, tags: Span(string) };
+            def Tree := enum { Leaf, Node { left: &Tree, value: string, right: &Tree } };
+            impl Tree {
+                def size(self): i32 =
+                    match (self) {
+                        Tree.Leaf => 0,
+                        Tree.Node { left, right } => left.size() + 1 + right.size(),
+                    };
+            }
+            def Loops := struct {};
+            impl Loops {
+                def texts(n: i32, last: string): string =
+                    if (n == 0) { last } else {
                         Loops.texts(n - 1, fmt("{}", "0123456789".concat(last).utf8().len()))
-                def boxes(n: Int32, held: &Named) -> USize =
-                    if n == 0 then held.tags.len() else
+                    };
+                def boxes(n: i32, held: &Named): usize =
+                    if (n == 0) { held.tags.len() } else {
                         Loops.boxes(n - 1, &Named { name = held.name, tags = held.tags.subspan(0, 1) })
-                def closures(n: Int32, f: Fn(Int32) -> Int32) -> Int32 =
-                    if n == 0 then f(0) else
-                        let text = fmt("{}", n) in
-                        Loops.closures(n - 1, |x| f(x) + Int32(text.utf8().len()))
-                def pick(first: Bool, a: &Tree, b: &Tree) -> &Tree = if first then a else b
+                    };
+                def closures(n: i32, f: Fn(i32) -> i32): i32 =
+                    if (n == 0) { f(0) } else {
+                        let text = fmt("{}", n);
+                        Loops.closures(n - 1, |x| f(x) + i32(text.utf8().len()))
+                    };
+                def pick(first: bool, a: &Tree, b: &Tree): &Tree = if (first) { a } else { b };
+            }
             """)
         cases = {
             # Blocks shared by several owners, and owners of several kinds.
-            'let tags = ["a", "b"].span() in let n = Named { name = "n", tags = tags } in let copies = [n, n, n] in show(copies[2].tags[1])': "b\n",
-            'let leaf = &Tree.Leaf in let tree = Tree.Node { left = leaf, value = fmt("{}", 1), right = &Tree.Node { left = leaf, value = "v", right = leaf } } in show(tree.size())': "2\n",
-            'let a = &Tree.Leaf in let b = &Tree.Node { left = a, value = fmt("{}", 2), right = a } in show(Loops.pick(false, a, b).size()); show(Loops.pick(true, a, b).size())': "1\n0\n",
+            '{ let tags = ["a", "b"].span(); let n = Named { name = "n", tags = tags }; let copies = [n, n, n]; show(copies[2].tags[1]) }': "b\n",
+            '{ let leaf = &Tree.Leaf; let tree = Tree.Node { left = leaf, value = fmt("{}", 1), right = &Tree.Node { left = leaf, value = "v", right = leaf } }; show(tree.size()) }': "2\n",
+            '{ let a = &Tree.Leaf; let b = &Tree.Node { left = a, value = fmt("{}", 2), right = a }; show(Loops.pick(false, a, b).size()); show(Loops.pick(true, a, b).size()) }': "1\n0\n",
             # A closure owns what it captures, and the call that runs it owns it.
-            'let prefix = fmt("{}-", 7) in let f = |n: Int32| fmt("{}{}", prefix, n) in let g = || f(1).concat(f(2)) in show(g())': "7-17-2\n",
+            '{ let prefix = fmt("{}-", 7); let f = |n: i32| fmt("{}{}", prefix, n); let g = || f(1).concat(f(2)); show(g()) }': "7-17-2\n",
             # Loops: each turn frees what the turn before made.
             'show(Loops.texts(200000, "").utf8().len())': "2\n",
             'show(Loops.boxes(200000, &Named { name = fmt("{}", 1), tags = [fmt("{}", 2), "b"].span() }))': "1\n",
@@ -2687,47 +3010,48 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_examples(self) -> None:
         examples = Path(__file__).parent.parent / "examples"
-        entries = {
-            "arrays_records": ("CollectionDemo", "first 10, total 60\n"),
-            "fibonacci": ("Fibonacci", "fibonacci(40) = 102334155\n"),
-            "generics": ("GenericDemo", "42 hello\n"),
-            "hello_world": ("HelloWorld", "Hello, world!\n"),
-            "traits": ("TraitDemo", "origin-ish (2, 3)\n"),
-            "shapes": ("ShapeDemo", "total area 24\n"),
+        outputs = {
+            "arrays_records": "first 10, total 60\n",
+            "fibonacci": "fibonacci(40) = 102334155\n",
+            "generics": "42 hello\n",
+            "hello_world": "Hello, world!\n",
+            "traits": "origin-ish (2, 3)\n",
+            "shapes": "total area 24\n",
         }
-        assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
             for path, arch in itertools.product(
                 sorted(examples.glob("*.snail")), ARCHES
             ):
                 with self.subTest(path=path.name, arch=arch):
-                    entry, expected = entries[path.stem]
                     output = Path(directory) / arch / path.stem
-                    config = SessionConfig(path, entry, output, arch)
-                    bundle = Session(COMPILER, config).bundle
-                    self.assertEqual(run_bundle(bundle), expected)
+                    config = Config(path, output, arch)
+                    build(PARSER, config)
+                    self.assertEqual(run_bundle(config.output), outputs[path.stem])
 
-    def test_session_writes_each_stage_as_it_is_made(self) -> None:
+    def test_each_stage_is_written_as_it_is_made(self) -> None:
         hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
         with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "HelloWorld"
-            config = SessionConfig(hello, "HelloWorld", Path(directory), "wasm64")
-            session = Session(COMPILER, config)
-            parsed = session.parsed
-            self.assertEqual(
-                output.with_suffix(".ast").read_text(), ast.format_ast(parsed)
-            )
-            self.assertFalse(output.with_suffix(".hir").exists())
-            wat = session.wat
-            self.assertEqual(session.executable.pointer, "i64")
+            output_directory = Path(directory) / "build"
+            config = Config(hello, output_directory, "wasm64")
+            stages = compile_program(PARSER, config)
+            self.assertEqual(stages.executable.pointer, "i64")
             written = {
-                ".hir": hir.format_hir(session.hir),
-                ".mir": mir.format_mir(session.mir),
-                ".lir": lir.format_lir(session.executable),
-                ".wat": wat,
+                ".ast": ast.format_ast(stages.parsed),
+                ".hir": hir.format_hir(stages.hir),
+                ".mir": mir.format_mir(stages.mir),
+                ".lir": lir.format_lir(stages.executable),
+                ".wat": stages.wat,
             }
             for suffix, text in written.items():
-                self.assertEqual(output.with_suffix(suffix).read_text(), text)
+                self.assertEqual(config.output.with_suffix(suffix).read_text(), text)
+            # A program that is not well typed leaves its syntax, and nothing
+            # of the build before it.
+            broken = Path(directory) / "broken.snail"
+            broken.write_text("def main(): unit = 1 + ();")
+            with self.assertRaises(UserError):
+                compile_program(PARSER, Config(broken, output_directory))
+            written_after = [path.name for path in output_directory.iterdir()]
+            self.assertEqual(written_after, ["broken.ast"])
 
     def test_serving_a_page_says_so_on_stderr(self) -> None:
         server = nullcontext(Mock(server_port=8000))
@@ -2738,7 +3062,7 @@ class BackendTests(unittest.TestCase):
             redirect_stdout(stdout),
             redirect_stderr(stderr),
         ):
-            dist.serve_page(dist.Bundle(Path("Main.wasm"), Path("Main.html")))
+            dist.serve_page(Path("Main.html"))
         open_.assert_called_once_with("http://127.0.0.1:8000/Main.html")
         self.assertEqual(stdout.getvalue(), "")
         notice = "info[serving-page]: Serving http://127.0.0.1:8000/Main.html (Ctrl-C to stop)\n"
@@ -2746,31 +3070,39 @@ class BackendTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
-        text = 'struct Main impl Main = def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
+        text = textwrap.dedent("""\
+            def main(): unit = {
+                print_utf8("héllo 🌍\\n".utf8());
+                print_utf8("done".utf8())
+            };
+
+            extern def print_utf8(text: Span(u8)) from "snail_runtime__print_utf8";
+            """)
         assert NODE is not None
-        targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
-        for target in targets:
-            with tempfile.TemporaryDirectory() as directory:
-                files = {"main.snail": text}
-                bundle = session_in(Path(directory), files, target=target).bundle
-                command = (NODE, str(bundle.entry))
-                if target == "browser":
-                    runtime = bundle.entry.with_name("snail_runtime_browser.mjs")
-                    harness = (
-                        'const {readFile} = await import("node:fs/promises");'
-                        "globalThis.fetch = async url => new Response(await readFile(url));"
-                        "globalThis.document = {getElementById: () => ({append: text => process.stdout.write(text)}), createTextNode: text => text};"
-                        f"const {{instantiate}} = await import({str(runtime)!r});"
-                        f"(await instantiate({str(bundle.wasm)!r})).exports.main();"
+        with tempfile.TemporaryDirectory() as directory:
+            config = config_in(Path(directory), {"main.snail": text})
+            build(PARSER, config)
+            page = dist.entry(config.output, "browser")
+            self.assertIn('from "./snail_runtime_browser.mjs"', page.read_text())
+            runtime = page.with_name("snail_runtime_browser.mjs")
+            wasm = config.output.with_suffix(".wasm")
+            harness = (
+                'const {readFile} = await import("node:fs/promises");'
+                "globalThis.fetch = async url => new Response(await readFile(url));"
+                "globalThis.document = {getElementById: () => ({append: text => process.stdout.write(text)}), createTextNode: text => text};"
+                f"const {{instantiate}} = await import({str(runtime)!r});"
+                f"(await instantiate({str(wasm)!r})).exports.main();"
+            )
+            commands = {
+                "nodejs": (NODE, str(dist.entry(config.output, "nodejs"))),
+                "browser": (NODE, "--input-type=module", "-e", harness),
+            }
+            for target, command in commands.items():
+                with self.subTest(target=target):
+                    result = subprocess.run(
+                        command, capture_output=True, text=True, check=True
                     )
-                    command = (NODE, "--input-type=module", "-e", harness)
-                    self.assertIn(
-                        'from "./snail_runtime_browser.mjs"', bundle.entry.read_text()
-                    )
-                result = subprocess.run(
-                    command, capture_output=True, text=True, check=True
-                )
-                self.assertEqual(result.stdout, "héllo 🌍\ndone")
+                    self.assertEqual(result.stdout, "héllo 🌍\ndone")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.snail"
             path.write_text(text)
@@ -2781,32 +3113,35 @@ class BackendTests(unittest.TestCase):
                     "snail",
                     "build",
                     str(path),
-                    "Main",
-                    "--target",
-                    "nodejs",
                 ),
+                cwd=directory,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(
-                Path(result.stdout.strip()).with_name("Main.wasm").is_file()
-            )
+            bundle = (Path(directory) / result.stdout.strip()).parent
+            for name in ("hello.wasm", "main.mjs", "hello.html"):
+                self.assertTrue((bundle / name).is_file(), name)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_run_command(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.snail"
             path.write_text(
-                'struct Main impl Main = def main() = Print.print_utf8("hello".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
+                textwrap.dedent(
+                    """
+                    def main(): unit = print_utf8("hello".utf8());
+                    extern def print_utf8(text: Span(u8)) from "snail_runtime__print_utf8";
+                    """
+                ).lstrip()
             )
-            command = [sys.executable, "-m", "snail", "run", str(path), "Main"]
+            command = [sys.executable, "-m", "snail", "run", str(path)]
             result = subprocess.run(
                 command, cwd=directory, capture_output=True, text=True
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "hello")
-            path.write_text("struct Main impl Main = def main() = let x = 1 / 0 in ()")
+            path.write_text("def main(): unit = { let x = 1 / 0; };\n")
             result = subprocess.run(
                 command, cwd=directory, capture_output=True, text=True
             )
@@ -2819,22 +3154,16 @@ class BackendTests(unittest.TestCase):
 #
 
 
-def execute(session: Session, host: str = "") -> str:
-    """Run a session's `main` and answer what it answers. `host` is more
+def execute(stages: Stages, host: str = "") -> str:
+    """Run a program's `main` and answer what it answers. `host` is more
     imports, as the methods of a JavaScript object; they may read `instance`."""
-    assert WASM_AS is not None and NODE is not None
+    assert WASM_OPT is not None and NODE is not None
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
         wat, binary = path / "input.wat", path / "input.wasm"
-        wat.write_text(session.wat)
+        wat.write_text(stages.wat)
         subprocess.run(
-            (
-                WASM_AS,
-                str(wat),
-                "-o",
-                str(binary),
-                *dist.FEATURES,
-            ),
+            (WASM_OPT, str(wat), "-o", str(binary), *dist.FEATURES),
             check=True,
             capture_output=True,
             text=True,
@@ -2899,24 +3228,25 @@ def spell_float(value: float, bits: int) -> str:
     return ("-" if value < 0 else "") + body
 
 
-def run(text: str, arch: vocab.Arch = "wasm32") -> str:
+def run(text: str, arch: Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
     with tempfile.TemporaryDirectory() as directory:
-        session = session_in(Path(directory), {"main.snail": text}, arch)
-        return run_bundle(session.bundle)
+        config = config_in(Path(directory), {"main.snail": text}, arch)
+        build(PARSER, config)
+        return run_bundle(config.output)
 
 
-def run_bundle(bundle: dist.Bundle) -> str:
-    """Run a Node bundle's program and answer its output. A program that ends
-    with a block allocated and not freed fails."""
+def run_bundle(output: Path) -> str:
+    """Run the program a bundle holds under Node and answer its output. A
+    program that ends with a block allocated and not freed fails."""
     assert NODE is not None
-    script = bundle.entry.with_name("checked.mjs")
+    script = output.with_name("checked.mjs")
     script.write_text(
         textwrap.dedent(f"""\
         import {{ readFile }} from "node:fs/promises";
         import {{ instantiate }} from "./snail_runtime_common.mjs";
 
-        const bytes = await readFile(new URL("./{bundle.wasm.name}", import.meta.url));
+        const bytes = await readFile(new URL("./{output.name}.wasm", import.meta.url));
         const instance = await instantiate(bytes, (text) => process.stdout.write(text));
         instance.exports.main();
         const live = instance.exports.snail_live_blocks();
@@ -2946,46 +3276,41 @@ def main_program(body: str, declarations: str = "") -> str:
     return "\n".join(
         (
             declarations,
-            'struct Print impl Print = extern def print(text: Text) from "snail_runtime__print_utf8"',
-            "struct Main",
-            "impl Main =",
-            '    def show<T: Display>(value: T) = Print.print(fmt("{}\\n", value))',
-            "    def main() =",
-            textwrap.indent(body.replace("show(", "Main.show("), "        "),
+            'extern def print(text: string) from "snail_runtime__print_utf8";',
+            "for[T: Display]",
+            'def show(value: T): unit = print(fmt("{}\\n", value));',
+            "def main(): unit =",
+            textwrap.indent(body, "    ") + ";",
         )
     )
 
 
-def compile_text(text: str) -> Session:
+def compile_text(text: str) -> Stages:
     return compile_files({"main.snail": text})
 
 
-def compile_files(files: Mapping[str, str], path: str = "main.snail") -> Session:
-    """The session of a program, which has made every stage as far as its Wasm
-    text while the directory they are written to was there."""
+def compile_files(files: Mapping[str, str], path: str = "main.snail") -> Stages:
+    """What each stage made of a program, written to a directory that is gone
+    afterwards."""
     with tempfile.TemporaryDirectory() as directory:
-        session = session_in(Path(directory), files, path=path)
-        _ = session.wat
-    return session
+        return compile_program(PARSER, config_in(Path(directory), files, path=path))
 
 
-def session_in(
+def config_in(
     directory: Path,
     files: Mapping[str, str],
-    arch: vocab.Arch = "wasm32",
-    target: vocab.Target = "nodejs",
+    arch: Arch = "wasm32",
     path: str = "main.snail",
-) -> Session:
-    """The session of the program the files make, from the one at `path`. The
-    files are written to the directory, and so is each stage as it is made."""
+) -> Config:
+    """Write the files to the directory, and answer how to build the program
+    they make, from the one at `path`, into its `build` directory."""
     for name, text in files.items():
         (directory / name).parent.mkdir(parents=True, exist_ok=True)
         (directory / name).write_text(textwrap.dedent(text))
-    config = SessionConfig(directory / path, "Main", directory / "build", arch, target)
-    return Session(COMPILER, config)
+    return Config(directory / path, directory / "build", arch)
 
 
-COMPILER = Compiler()
+PARSER = Parser()
 
 
 if __name__ == "__main__":

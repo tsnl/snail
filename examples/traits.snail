@@ -1,42 +1,43 @@
 # Traits, impl blocks, bounds, and a blanket impl.
 
-struct TraitDemo
+def main(): unit = {
+    let point = Point { x = 2, y = 3 };
+    let labelled = LabelledPoint { point = point, label = "origin-ish" };
+    print(fmt("{} {}\n", greet(labelled), labelled.point))
+};
 
-impl TraitDemo =
-    def main() =
-        let point = Point { x = 2, y = 3 } in
-        let labelled = LabelledPoint { point = point, label = "origin-ish" } in
-        Print.print(fmt("{} {}\n", TraitDemo.greet(labelled), labelled.point))
+for[T: Shout]
+def greet(value: T): string = value.shout();
 
-    def greet<T: Shout>(value: T) -> Text = value.shout()
-
-trait Shout =
-    def shout(self) -> Text
+def Shout := trait {
+    def shout(self): string;
+};
 
 # Every Named type can shout its greeting.
-for<T: Named>
-impl T: Shout =
-    def shout(self) -> Text = self.greeting()
+for[T: Named]
+impl T: Shout {
+    def shout(self): string = self.greeting();
+}
 
-trait Named =
-    def name(self) -> Text
+def Named := trait {
+    def name(self): string;
 
     # A method with a body serves every impl, which cannot replace it.
-    def greeting(self) -> Text = self.name()
+    def greeting(self): string = self.name();
+};
 
 # Composition over inheritance: a labelled point holds a point.
-struct LabelledPoint { point: Point, label: Text }
+def LabelledPoint := struct { point: Point, label: string };
 
-impl LabelledPoint: Named =
-    def name(self) -> Text = self.label
+impl LabelledPoint: Named {
+    def name(self): string = self.label;
+}
 
-struct Point { x: Int32, y: Int32 }
+def Point := struct { x: i32, y: i32 };
 
 # A type displays itself through its parts.
-impl Point: Display =
-    def display(self) -> Text = fmt("({}, {})", self.x, self.y)
+impl Point: Display {
+    def display(self): string = fmt("({}, {})", self.x, self.y);
+}
 
-struct Print
-
-impl Print =
-    extern def print(text: Text) from "snail_runtime__print_utf8"
+extern def print(text: string) from "snail_runtime__print_utf8";

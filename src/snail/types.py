@@ -7,7 +7,7 @@ its parameters standing for nothing, and lowered once for each set of types
 declarations compare by identity, so types are nominal.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -24,16 +24,17 @@ __all__ = [
     "USIZE",
     "ArrayType",
     "BoxType",
-    "Bundle",
     "ConstDecl",
     "Declaration",
     "EnumDecl",
     "EnumType",
     "Field",
     "FnType",
+    "FunctionDecl",
     "ImplDecl",
     "LengthType",
     "Module",
+    "NamedDecl",
     "ParamType",
     "PrimitiveType",
     "RecordType",
@@ -44,8 +45,13 @@ __all__ = [
     "Type",
     "describe",
     "instantiate",
-    "is_rigid",
-    "number",
+    "instantiation",
+    "is_closed",
+    "is_instantiable",
+    "is_length",
+    "parameter_names",
+    "parts",
+    "record_type",
 ]
 
 
@@ -61,11 +67,11 @@ def describe(type_: Type, qualified: bool = False) -> str:
         case PrimitiveType(name=name):
             return name
         case ArrayType(element=element, length=length):
-            return f"Arr<{describe(element, qualified)}, {describe(length)}>"
+            return f"Arr({describe(element, qualified)}, {describe(length)})"
         case LengthType(value=value):
             return str(value)
         case SpanType(element=element):
-            return f"Span<{describe(element, qualified)}>"
+            return f"Span({describe(element, qualified)})"
         case BoxType(element=element):
             return f"&{describe(element, qualified)}"
         case RecordType(fields=fields):
@@ -80,37 +86,50 @@ def describe(type_: Type, qualified: bool = False) -> str:
         ):
             spelled = ", ".join(map(partial(describe, qualified=qualified), arguments))
             name = declaration.qualified if qualified else declaration.name
-            return name + (f"<{spelled}>" if arguments else "")
+            return name + (f"({spelled})" if arguments else "")
         case FnType(params=params, result=result):
             return f"Fn({', '.join(map(partial(describe, qualified=qualified), params))}) -> {describe(result, qualified)}"
         case ParamType(name=name):
             return name
 
 
-def is_rigid(type_: Type) -> bool:
-    """Whether a type mentions a type parameter."""
+def is_closed(type_: Type) -> bool:
+    """Whether a type mentions no type parameter."""
+    return not parameter_names(type_)
+
+
+def parameter_names(type_: Type) -> frozenset[str]:
+    """The names of the type parameters a type mentions."""
+    if isinstance(type_, ParamType):
+        return frozenset((type_.name,))
+    return frozenset[str]().union(*map(parameter_names, parts(type_)))
+
+
+def is_length(type_: Type) -> bool:
+    return isinstance(type_, LengthType) or (
+        isinstance(type_, ParamType) and type_.const
+    )
+
+
+def record_type(fields: Iterable[Field]) -> RecordType:
+    return RecordType(tuple(sorted(fields, key=lambda f: f.name)))
+
+
+def parts(type_: Type) -> tuple[Type, ...]:
+    """The types a type is made of, the length of an array among them."""
     match type_:
-        case ParamType():
-            return True
         case ArrayType(element=element, length=length):
-            return is_rigid(element) or is_rigid(length)
-        case SpanType(element=element):
-            return is_rigid(element)
-        case BoxType(element=element):
-            return is_rigid(element)
+            return element, length
+        case SpanType(element=element) | BoxType(element=element):
+            return (element,)
         case RecordType(fields=fields):
-            return any(is_rigid(f.type) for f in fields)
+            return tuple(f.type for f in fields)
         case StructType(arguments=arguments) | EnumType(arguments=arguments):
-            return any(map(is_rigid, arguments))
+            return arguments
         case FnType(params=params, result=result):
-            return any(map(is_rigid, (*params, result)))
-        case PrimitiveType() | LengthType():
-            return False
-
-
-def number(length: LengthType | ParamType) -> int:
-    """The number a length is. A const parameter counts as none."""
-    return 0 if isinstance(length, ParamType) else length.value
+            return (*params, result)
+        case PrimitiveType() | ParamType() | LengthType():
+            return ()
 
 
 def instantiate(type_: Type, arguments: Mapping[str, Type]) -> Type:
@@ -144,6 +163,50 @@ def instantiate(type_: Type, arguments: Mapping[str, Type]) -> Type:
             return type_
 
 
+def is_instantiable(type_: Type, arguments: Mapping[str, Type]) -> bool:
+    """Whether `instantiate` has a type to put in place of each parameter."""
+    return parameter_names(type_) <= arguments.keys()
+
+
+def instantiation(
+    pattern: Type,
+    actual: Type,
+    bound: Mapping[str, Type],
+) -> Mapping[str, Type]:
+    """What each type parameter of a pattern stands for in a type, for
+    `instantiate` to put in its place. The first place a parameter is met
+    binds it, to a length when it is a const parameter, and one `bound`
+    holds stays as it is; a part of another shape than the pattern's
+    teaches nothing."""
+    match pattern:
+        case ParamType(name=name) if name not in bound and (
+            pattern.const == is_length(actual)
+        ):
+            return {**bound, name: actual}
+        case _ if same_shape(pattern, actual):
+            found = bound
+            for part, given in zip(parts(pattern), parts(actual), strict=True):
+                found = instantiation(part, given, found)
+            return found
+        case _:
+            return bound
+
+
+def same_shape(pattern: Type, actual: Type) -> bool:
+    """Whether two types differ at most in their parts."""
+    match pattern, actual:
+        case StructType() | EnumType(), StructType() | EnumType():
+            return pattern.declaration is actual.declaration
+        case RecordType(), RecordType():
+            return [f.name for f in pattern.fields] == [f.name for f in actual.fields]
+        case FnType(), FnType():
+            return len(pattern.params) == len(actual.params)
+        case ArrayType() | SpanType() | BoxType(), _:
+            return type(pattern) is type(actual)
+        case _:
+            return pattern == actual
+
+
 type Type = (
     PrimitiveType
     | ArrayType
@@ -165,10 +228,12 @@ type Type = (
 
 @dataclass(eq=False)
 class Module:
-    """A module: the names visible in it and the impls in scope there.
+    """A module: the names visible in it, and so the impls in scope there,
+    those under its visible traits, structs and enums.
 
-    Declaring fills both, after which they are only read. Each declaration
-    points to its module, so a body is resolved where it is written.
+    Declaring fills the names, after which they are only read. Each
+    declaration points to its module, so a body is resolved where it is
+    written.
     """
 
     name: str
@@ -176,11 +241,13 @@ class Module:
     visible: dict[str, Declaration] = field(
         default_factory=lambda: dict[str, Declaration]()
     )
-    impls: list[ImplDecl] = field(default_factory=lambda: list[ImplDecl]())
-    # The consts visible here, by their names, which are lower case as no
-    # type's is.
+    # The consts and the functions visible here, by their names: no type has
+    # one of them.
     constants: dict[str, ConstDecl] = field(
         default_factory=lambda: dict[str, ConstDecl]()
+    )
+    functions: dict[str, FunctionDecl] = field(
+        default_factory=lambda: dict[str, FunctionDecl]()
     )
 
 
@@ -188,8 +255,10 @@ type Declaration = StructDecl | EnumDecl | TraitDecl
 
 
 @dataclass(frozen=True, eq=False)
-class StructDecl:
-    node: ast.Struct
+class NamedDecl[Node: ast.Struct | ast.Enum | ast.Trait | ast.Constant | ast.Def]:
+    """A name a module declares: its node, in its module."""
+
+    node: Node
     module: Module
 
     @property
@@ -201,42 +270,29 @@ class StructDecl:
         return f"{self.module.name}.{self.node.name}"
 
 
-@dataclass(frozen=True, eq=False)
-class EnumDecl:
-    node: ast.Enum
-    module: Module
+class StructDecl(NamedDecl[ast.Struct]):
+    pass
 
-    @property
-    def name(self) -> str:
-        return self.node.name
 
-    @property
-    def qualified(self) -> str:
-        return f"{self.module.name}.{self.node.name}"
+class EnumDecl(NamedDecl[ast.Enum]):
+    pass
 
 
 @dataclass(frozen=True, eq=False)
-class TraitDecl:
-    node: ast.Trait
-    module: Module
+class TraitDecl(NamedDecl[ast.Trait]):
+    """A trait. Declaring fills `supertraits` once every name is visible:
+    each trait it requires, and each one those require."""
 
-    @property
-    def name(self) -> str:
-        return self.node.name
-
-    @property
-    def qualified(self) -> str:
-        return f"{self.module.name}.{self.node.name}"
+    methods: Mapping[str, ast.Def]
+    supertraits: list[TraitDecl] = field(default_factory=lambda: list[TraitDecl]())
 
 
-@dataclass(frozen=True, eq=False)
-class ConstDecl:
-    node: ast.Constant
-    module: Module
+class ConstDecl(NamedDecl[ast.Constant]):
+    pass
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+
+class FunctionDecl(NamedDecl[ast.Def]):
+    """A function at the top of a module."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -246,21 +302,8 @@ class ImplDecl:
     node: ast.Impl
     trait: TraitDecl | None
     module: Module
-
-
-@dataclass(frozen=True)
-class Bundle:
-    """What comes with a name: a declaration and the impls under it.
-
-    Every impl of a trait is under the trait, whichever module it is written
-    in, so a trait's methods are in scope wherever the trait is. A type's own
-    impl, the anonymous trait of the type, is under the type. A module sees
-    the impls under every name visible in it.
-    """
-
-    name: str
-    declaration: StructDecl | EnumDecl | TraitDecl
-    impls: tuple[ImplDecl, ...]
+    head: Type
+    methods: Mapping[str, ast.Def]
 
 
 #
@@ -275,7 +318,7 @@ class PrimitiveType:
 
 @dataclass(frozen=True)
 class ArrayType:
-    """`Arr<T, n>`: exactly `length` values. The length is a number, or a
+    """`Arr(T, n)`: exactly `length` values. The length is a number, or a
     const parameter inside the body it parameterizes."""
 
     element: Type
@@ -283,13 +326,13 @@ class ArrayType:
 
     @property
     def count(self) -> int:
-        """How many values the array holds."""
-        return number(self.length)
+        """How many values the array holds. A const parameter counts as none."""
+        return 0 if isinstance(self.length, ParamType) else self.length.value
 
 
 @dataclass(frozen=True)
 class SpanType:
-    """`Span<T>`: a view of some count of values in a boxed array."""
+    """`Span(T)`: a view of some count of values in a boxed array."""
 
     element: Type
 
@@ -304,13 +347,10 @@ class BoxType:
 
 @dataclass(frozen=True)
 class RecordType:
-    """A structural record; its fields are kept sorted by name."""
+    """A structural record; its fields are kept sorted by name, as
+    `record_type` sorts them."""
 
     fields: tuple[Field, ...]
-
-    def __post_init__(self) -> None:
-        if list(self.fields) != sorted(self.fields, key=lambda f: f.name):
-            raise ValueError("record fields must be sorted by name")
 
 
 @dataclass(frozen=True)
@@ -341,14 +381,14 @@ class ParamType:
 
     name: str
     bounds: tuple[TraitDecl, ...]
-    # A const parameter, `n: USize`: it stands for a number, a `LengthType`,
+    # A const parameter, `n: usize`: it stands for a number, a `LengthType`,
     # where a type argument is written, and has no bounds.
     const: bool = False
 
 
 @dataclass(frozen=True)
 class LengthType:
-    """A number where a type argument stands: `3` in `Arr<Int32, 3>`, and
+    """A number where a type argument stands: `3` in `Arr(i32, 3)`, and
     what a const parameter stands for. It is no value's type."""
 
     value: int
@@ -360,11 +400,11 @@ class Field:
     type: Type
 
 
-BOOL = PrimitiveType("Bool")
-INT32 = PrimitiveType("Int32")
-USIZE = PrimitiveType("USize")
-FLOAT32 = PrimitiveType("Float32")
-FLOAT64 = PrimitiveType("Float64")
-TEXT = PrimitiveType("Text")
-UNIT = PrimitiveType("Unit")
-UINT8 = PrimitiveType("UInt8")
+BOOL = PrimitiveType("bool")
+INT32 = PrimitiveType("i32")
+USIZE = PrimitiveType("usize")
+FLOAT32 = PrimitiveType("f32")
+FLOAT64 = PrimitiveType("f64")
+TEXT = PrimitiveType("string")
+UNIT = PrimitiveType("unit")
+UINT8 = PrimitiveType("u8")

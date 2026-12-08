@@ -1,17 +1,18 @@
 """The typed program: the language as it is written, with the type of every
-expression and pattern, and the method every call names.
+expression and pattern, and the method every call names. `and` and `or` are
+the `if`s they stand for.
 
 A type parameter stands for nothing here, so one tree serves every type a
-method is called at. What the source leaves to be read off the types stays
-unwritten: a box is read through where a field, an element or a method is
-asked of it.
+method is called at. A box that a field, an element or a method is asked of
+is read through with a `Deref`, as `e.*` is; a pattern meets what a box
+holds, which its type says.
 """
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import cast
 
-from . import ast, types, vocab
+from . import ast, types
 from .scopes import Builtin, Method
 from .tree import Node, format_tree
 
@@ -37,7 +38,6 @@ __all__ = [
     "Literal",
     "LiteralPattern",
     "Local",
-    "Logical",
     "Match",
     "MethodCall",
     "Operation",
@@ -49,7 +49,6 @@ __all__ = [
     "Wildcard",
     "format_hir",
     "format_trees",
-    "spell",
 ]
 
 
@@ -73,23 +72,6 @@ def format_trees(
     for function in functions:
         format_tree(function, 0, lines, spell)
     return "\n".join(lines) + "\n"
-
-
-def spell(value: object) -> str:
-    """A field that is no node, as it is written out."""
-    match value:
-        case Method():
-            return value.name
-        case Builtin():
-            return f"{types.describe(value.receiver)}.{value.name}"
-        case types.ConstDecl():
-            return f"{value.module.name}.{value.name}"
-        case tuple():
-            return f"({', '.join(map(spell, cast(tuple[object, ...], value)))})"
-        case None | bool() | int() | float() | str():
-            return repr(value)
-        case _:
-            return types.describe(cast(types.Type, value))
 
 
 @dataclass(frozen=True)
@@ -130,7 +112,7 @@ class Expr(Node):
 
 @dataclass(frozen=True, kw_only=True)
 class Literal(Expr):
-    """A Bool, a number or a text; `()` has no value."""
+    """A bool, a number or a string; `()` has no value."""
 
     value: bool | int | float | str | None
 
@@ -195,7 +177,8 @@ class Box(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class Deref(Expr):
-    """`e.*`: what a box holds."""
+    """What a box holds: `e.*`, or a box a field, an element or a method is
+    asked of."""
 
     operand: Expr
 
@@ -209,15 +192,6 @@ class Operation(Expr):
     template: str | None
     operands: tuple[Expr, ...]
     overflow: str | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class Logical(Expr):
-    """`and` and `or`: the right side is evaluated only when it decides."""
-
-    operator: vocab.BinaryOperator
-    left: Expr
-    right: Expr
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -328,3 +302,25 @@ class FieldsPattern(Pattern):
     tag: int | None
     chosen: tuple[int, ...]
     fields: tuple[Pattern, ...]
+
+
+#
+# Spelling
+#
+
+
+def spell(value: object) -> str:
+    """A field that is no node, as it is written out."""
+    match value:
+        case Method():
+            return value.name
+        case Builtin():
+            return f"{types.describe(value.receiver)}.{value.name}"
+        case types.ConstDecl():
+            return value.qualified
+        case tuple():
+            return f"({', '.join(map(spell, cast(tuple[object, ...], value)))})"
+        case None | bool() | int() | float() | str():
+            return repr(value)
+        case _:
+            return types.describe(cast(types.Type, value))
