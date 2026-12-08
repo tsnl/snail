@@ -192,14 +192,11 @@ class Builder:
             raise ParseError(
                 self.loc(node), "invalid-syntax", "a trait takes no parameters"
             )
-        members = body.children_by_field_name("member")
         return ast.Trait(
             loc=self.loc(node),
             name=self.name(node),
             supers=tuple(map(self.expr, body.children_by_field_name("super"))),
-            members=tuple(
-                self.commented(m, self.method(m, abstract=True)) for m in members
-            ),
+            members=self.members(body, abstract=True),
         )
 
     def parameters_as_formals(self, node: tree_sitter.Node) -> tuple[ast.Formal, ...]:
@@ -290,7 +287,6 @@ class Builder:
         return built
 
     def impl(self, node: tree_sitter.Node) -> ast.Impl:
-        members = node.children_by_field_name("member")
         trait = node.child_by_field_name("trait")
         return ast.Impl(
             loc=self.loc(node),
@@ -298,9 +294,14 @@ class Builder:
             formals_trailing_comma=self.binders_trailing_comma(node),
             type=self.expr(self.required(node, "type")),
             trait=None if trait is None else self.expr(trait),
-            members=tuple(
-                self.commented(m, self.method(m, abstract=False)) for m in members
-            ),
+            members=self.members(node, abstract=False),
+        )
+
+    def members(self, node: tree_sitter.Node, abstract: bool) -> tuple[ast.Def, ...]:
+        """A trait's or an impl's methods, each with the comment above it."""
+        return tuple(
+            self.commented(m, self.method(m, abstract))
+            for m in node.children_by_field_name("member")
         )
 
     def method(self, node: tree_sitter.Node, abstract: bool) -> ast.Def:
