@@ -504,7 +504,7 @@ class Body:
             case ast.BindPattern(name=name):
                 return hir.Bind(loc=loc, type=subject, name=name)
             case ast.LiteralPattern(value=ast.ParenExpr()):
-                typer.visit_unit_pattern(pattern, subject)
+                typer.visit_unit_pattern(pattern, unboxed(subject))
                 return hir.Wildcard(loc=loc, type=subject)
             case ast.LiteralPattern():
                 return self.literal_pattern(pattern, unboxed(subject))

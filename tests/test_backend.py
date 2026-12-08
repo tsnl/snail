@@ -2005,6 +2005,8 @@ class BackendTests(unittest.TestCase):
                 "7",
             ),
             ("{ let _ = 3; let () = (); 8 }", "8"),
+            # A pattern meets what a box holds, `()` too.
+            ("{ let () = &(); match (&()) { () => 8 } }", "8"),
         )
         for main, expected in cases:
             with self.subTest(main=main):
