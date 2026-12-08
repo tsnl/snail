@@ -66,7 +66,6 @@ class Program:
     texts: dict[bytes, int] = field(default_factory=dict)
     blocks: dict[bytes, int] = field(default_factory=dict)
     statics: list[lir.Data] = field(default_factory=list)
-    data_end: int = lir.NULL_BYTES
     # The functions closures name by index, in index order.
     table: dict[str, int] = field(default_factory=dict)
     pending: list[Specialization] = field(default_factory=list)
@@ -723,10 +722,13 @@ class Program:
             self.blocks[content] = self.static_data(content, max(align, self.word))
         return self.blocks[content]
 
+    @property
+    def data_end(self) -> int:
+        return lir.data_end(self.statics)
+
     def static_data(self, content: bytes, align: int) -> int:
         address = round_up(self.data_end, align)
         self.statics.append(lir.Data(address, content))
-        self.data_end = address + len(content)
         return address
 
     def word_bytes(self, *values: int) -> bytes:

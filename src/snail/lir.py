@@ -13,7 +13,7 @@ in it. doc/linear-memory.md describes the layout and the calls.
 """
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -44,6 +44,7 @@ __all__ = [
     "Unreachable",
     "ValType",
     "Width",
+    "data_end",
     "format_lir",
     "map_children",
 ]
@@ -81,7 +82,7 @@ class Executable:
     with, and the functions a closure can name by index, in index order.
 
     `pointer` is the type of an address: i32 on wasm32, i64 on wasm64. The
-    stack and then the heap follow `data_end`.
+    allocator's lists, the stack and then the heap follow its data.
     """
 
     functions: tuple[Function, ...]
@@ -89,9 +90,9 @@ class Executable:
     table: tuple[str, ...]
     pointer: ValType
 
-    @property
-    def data_end(self) -> int:
-        return max((d.address + len(d.content) for d in self.data), default=NULL_BYTES)
+
+def data_end(data: Iterable[Data]) -> int:
+    return max((d.address + len(d.content) for d in data), default=NULL_BYTES)
 
 
 # Nothing is stored in the first bytes of memory, so no address is 0.

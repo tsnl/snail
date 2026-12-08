@@ -64,7 +64,7 @@ class Memory:
     def of(executable: lir.Executable) -> Memory:
         """The allocator keeps a list of free blocks for each bit of an
         address, a word each."""
-        lists = round_up(executable.data_end, 16)
+        lists = round_up(lir.data_end(executable.data), 16)
         word = word_bytes(executable.pointer)
         stack = lists + 8 * word * word
         return Memory(executable.pointer, lists, stack, stack + STACK_BYTES)

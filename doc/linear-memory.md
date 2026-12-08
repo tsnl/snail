@@ -84,8 +84,9 @@ that span's address.
 ## Frames and calls
 
 Memory values that are not in a block live on a stack of frames, which grows
-upward from the end of the module's data. The global `@sp` is its top. The
-stack is 1 MiB, and a call that would pass its end traps.
+upward from past the allocator's lists, after the module's data. The global
+`@sp` is its top. The stack is 1 MiB, and a call that would pass its end
+traps.
 
 A function's frame starts with room for each of its memory parameters, then
 one slot for each memory value its body makes, then the place its tail calls
