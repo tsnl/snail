@@ -319,7 +319,6 @@ def signature(function: lir.Function) -> str:
     parameters = " ".join(
         f"(param {identifier(p.name)} {value_type(p.type)})"
         for p in function.parameters
-        if not isinstance(p.type, lir.Empty)
     )
     return f"{parameters}{result_clause(function.result)}"
 
@@ -411,8 +410,6 @@ def operand(expr: lir.Expr, context: Context) -> str:
     instructions = instructions_for(expr, False, context)
     if len(instructions) == 1:
         return instructions[0]
-    if not instructions:
-        return "(nop)"
     return f"(block{result_clause(expr.type)}\n{indented(instructions)})"
 
 
