@@ -27,7 +27,7 @@ __all__ = [
 #
 
 
-type FeedbackKind = Literal["note", "info", "warning", "error"]
+type FeedbackKind = Literal["info", "error"]
 
 type DiagnosticId = ErrorId | InfoId
 
@@ -142,7 +142,7 @@ KINDS: dict[str, FeedbackKind] = {
 #
 
 # Bold, in the ANSI color of each kind.
-COLORS: dict[FeedbackKind, int] = {"note": 36, "info": 34, "warning": 33, "error": 31}
+COLORS: dict[FeedbackKind, int] = {"info": 34, "error": 31}
 
 
 def in_color() -> bool:
