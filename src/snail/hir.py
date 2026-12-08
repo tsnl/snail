@@ -84,8 +84,6 @@ def spell(value: object) -> str:
             return f"{types.describe(value.receiver)}.{value.name}"
         case types.ConstDecl():
             return f"{value.module.name}.{value.name}"
-        case types.Field(name=name, type=type_):
-            return f"{name}: {types.describe(type_)}"
         case tuple():
             return f"({', '.join(map(spell, cast(tuple[object, ...], value)))})"
         case None | bool() | int() | float() | str():
