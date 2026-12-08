@@ -731,14 +731,15 @@ class Owner:
     def visit_builtin_call(
         self, node: hir.MethodCall, method: Builtin, given: tuple[Value, ...]
     ) -> Value:
-        """A method the compiler supplies reads its arguments."""
-        if method.name == "set":
+        """A method the compiler supplies reads its arguments, unless it
+        changes its receiver."""
+        if method.answers == "changed":
             return self.visit_set(node, method, given)
         arguments = tuple(v.expr for v in given)
         call = mir.MethodCall(
             loc=node.loc, type=node.type, method=method, arguments=arguments
         )
-        return self.made(call) if method.name in MAKERS else Value(call)
+        return self.made(call) if method.answers == "new" else Value(call)
 
     def visit_set(
         self, node: hir.MethodCall, method: Builtin, given: tuple[Value, ...]
@@ -1207,10 +1208,6 @@ def subexpressions(node: hir.Expr) -> tuple[hir.Expr, ...]:
 type Around = Callable[[mir.Expr], mir.Expr]
 
 type Binds = tuple[tuple[str, mir.Expr], ...]
-
-# The methods the compiler supplies that answer a new value, which the call
-# owns. What the others answer is a number, or is read out of the receiver.
-MAKERS = frozenset({"concat", "span", "make", "subspan"})
 
 
 def has_owner(type_: types.Type) -> bool:

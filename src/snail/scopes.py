@@ -674,13 +674,17 @@ def declared_method(home: Home, node: ast.Def) -> Method:
 
 @dataclass(frozen=True)
 class Builtin:
-    """A method the compiler supplies, as `span.len()` is."""
+    """A method the compiler supplies, as `span.len()` is. What it answers
+    is `new`, a value its caller owns, or its receiver `changed` where the
+    receiver's owner has it; otherwise it `read`s it: a number, or a value
+    read out of its receiver."""
 
     name: str
     receiver: types.Type
     result: types.Type
     params: tuple[types.Type, ...] = ()
     static: bool = False
+    answers: Literal["read", "new", "changed"] = "read"
 
 
 @dataclass(frozen=True)
@@ -695,22 +699,37 @@ def builtin_methods(receiver: types.Type) -> tuple[Builtin, ...]:
         case types.PrimitiveType(name="string"):
             return (
                 Builtin("utf8", receiver, builtins.BYTES),
-                Builtin("concat", receiver, types.TEXT, (types.TEXT,)),
+                Builtin("concat", receiver, types.TEXT, (types.TEXT,), answers="new"),
             )
         case types.ArrayType(element=element):
             return (
                 Builtin("len", receiver, types.USIZE),
-                Builtin("span", receiver, types.SpanType(element)),
+                Builtin("span", receiver, types.SpanType(element), answers="new"),
             )
         case types.BoxType(element=types.ArrayType(element=element)):
-            return (Builtin("span", receiver, types.SpanType(element)),)
+            return (Builtin("span", receiver, types.SpanType(element), answers="new"),)
         case types.SpanType(element=element):
             each = types.FnType((types.USIZE,), element)
             return (
-                Builtin("make", receiver, receiver, (types.USIZE, each), static=True),
+                Builtin(
+                    "make",
+                    receiver,
+                    receiver,
+                    (types.USIZE, each),
+                    static=True,
+                    answers="new",
+                ),
                 Builtin("len", receiver, types.USIZE),
-                Builtin("subspan", receiver, receiver, (types.USIZE, types.USIZE)),
-                Builtin("set", receiver, receiver, (types.USIZE, element)),
+                Builtin(
+                    "subspan",
+                    receiver,
+                    receiver,
+                    (types.USIZE, types.USIZE),
+                    answers="new",
+                ),
+                Builtin(
+                    "set", receiver, receiver, (types.USIZE, element), answers="changed"
+                ),
             )
         case _:
             return ()
