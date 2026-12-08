@@ -2783,6 +2783,19 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(run(text, arch), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_a_block_of_half_the_addresses_traps(self) -> None:
+        # No size class holds it; only the host can ask for one.
+        text = 'struct Host impl Host = extern def huge() from "huge" struct Main impl Main = def main() = Host.huge()'
+        halves: dict[vocab.Arch, str] = {"wasm32": "2 ** 31", "wasm64": "2n ** 63n"}
+        for arch, half in halves.items():
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
+                session = session_in(Path(directory), {"main.snail": text}, arch)
+                host = f"huge() {{ instance.exports.snail_alloc_bytes({half}); }}"
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    execute(session, host)
+                self.assertIn("unreachable", cast(str, raised.exception.stderr))
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_blocks_are_counted_and_freed(self) -> None:
         # `run` fails a program that ends with a block not freed, or that
         # grows its memory past what a loop that frees would need.

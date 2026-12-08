@@ -64,8 +64,11 @@ class Memory:
 
     @staticmethod
     def of(executable: lir.Executable) -> Memory:
+        """The lists are one word each, one for each power of two below the
+        number of addresses."""
         lists = round_up(executable.data_end, 16)
-        stack = lists + LISTS * word_bytes(executable.pointer)
+        word = word_bytes(executable.pointer)
+        stack = lists + 8 * word * word
         return Memory(executable.pointer, lists, stack, stack + STACK_BYTES)
 
     def fields(self) -> tuple[str, ...]:
@@ -79,12 +82,14 @@ class Memory:
 
     def runtime(self) -> str:
         word = word_bytes(self.pointer)
-        return (
-            RUNTIME.replace("LISTS", str(self.lists))
-            .replace("WORD", str(word))
-            .replace("SHIFT", str(3 if word == 8 else 2))
-            .replace("BITS", str(8 * word))
-            .replace("PTR", self.pointer)
+        return RUNTIME.format(
+            p=self.pointer,
+            word=word,
+            header=2 * word,
+            bits=8 * word,
+            shift=word.bit_length() - 1,
+            lists=self.lists,
+            stack=self.stack,
         )
 
 
@@ -116,18 +121,17 @@ SP = '$"@sp"'
 HEAP = '$"@heap"'
 BASE = '$"@base"'
 
-# How many lists of free blocks the allocator keeps: one for each power of
-# two a block's size can be.
-LISTS = 64
-
-# The allocator and the counting of owners. PTR is the pointer type, WORD its
-# size in bytes, BITS in bits, SHIFT the log of WORD, and LISTS the address of
-# the lists of free blocks.
+# The allocator and the counting of owners. `p` is the pointer type, `word`
+# its size in bytes, `bits` in bits, `shift` the log of `word`, `header` the
+# two words a boxed array starts with, `lists` the address of the lists of
+# free blocks, and `stack` where they end.
 #
 # A block's size is rounded up to a power of two, 16 at least, and each size
 # has a list of the blocks freed at it, linked through their first words. An
-# empty list takes a block from the end of the heap, growing the memory.
-# Whoever frees a block says its size, so a block carries none.
+# empty list takes a block from the end of the heap, growing the memory. A
+# size of half the addresses or more has no list, and traps, as does a block
+# past the last address. Whoever frees a block says its size, so a block
+# carries none.
 #
 # A counted block starts with its count of owners. A count of -1 marks data
 # the executable came with, which is never freed. `@last` gives up one owner and
@@ -137,82 +141,84 @@ LISTS = 64
 # blocks are allocated and not freed, which a program ends with at 0.
 RUNTIME = """\
 (global $"@live" (mut i32) (i32.const 0))
-(func $"@list" (param $size PTR) (result PTR)
-  (PTR.add
-    (PTR.const LISTS)
-    (PTR.shl
-      (PTR.sub
-        (PTR.const BITS)
-        (PTR.clz
-          (PTR.sub
+(func $"@list" (param $size {p}) (result {p})
+  ({p}.add
+    ({p}.const {lists})
+    ({p}.shl
+      ({p}.sub
+        ({p}.const {bits})
+        ({p}.clz
+          ({p}.sub
             (select
               (local.get $size)
-              (PTR.const 16)
-              (PTR.gt_u (local.get $size) (PTR.const 16)))
-            (PTR.const 1))))
-      (PTR.const SHIFT))))
-(func $"@alloc" (param $size PTR) (result PTR)
-  (local $list PTR)
-  (local $at PTR)
-  (local $end PTR)
+              ({p}.const 16)
+              ({p}.gt_u (local.get $size) ({p}.const 16)))
+            ({p}.const 1))))
+      ({p}.const {shift}))))
+(func $"@alloc" (param $size {p}) (result {p})
+  (local $list {p})
+  (local $at {p})
+  (local $end {p})
   (global.set $"@live" (i32.add (global.get $"@live") (i32.const 1)))
   (local.set $list (call $"@list" (local.get $size)))
-  (local.set $at (PTR.load (local.get $list)))
-  (if (PTR.ne (local.get $at) (PTR.const 0))
+  (if ({p}.ge_u (local.get $list) ({p}.const {stack})) (then (unreachable)))
+  (local.set $at ({p}.load (local.get $list)))
+  (if ({p}.ne (local.get $at) ({p}.const 0))
     (then
-      (PTR.store (local.get $list) (PTR.load (local.get $at)))
+      ({p}.store (local.get $list) ({p}.load (local.get $at)))
       (return (local.get $at))))
   (local.set $at (global.get $"@heap"))
   (local.set $end
-    (PTR.add
+    ({p}.add
       (local.get $at)
-      (PTR.shl
-        (PTR.const 1)
-        (PTR.shr_u (PTR.sub (local.get $list) (PTR.const LISTS)) (PTR.const SHIFT)))))
-  (if (PTR.gt_u
-        (PTR.shr_u (PTR.add (local.get $end) (PTR.const 65535)) (PTR.const 16))
+      ({p}.shl
+        ({p}.const 1)
+        ({p}.shr_u ({p}.sub (local.get $list) ({p}.const {lists})) ({p}.const {shift})))))
+  (if ({p}.lt_u (local.get $end) (local.get $at)) (then (unreachable)))
+  (if ({p}.gt_u
+        ({p}.shr_u ({p}.add (local.get $end) ({p}.const 65535)) ({p}.const 16))
         (memory.size))
     (then
-      (if (PTR.eq
+      (if ({p}.eq
             (memory.grow
-              (PTR.sub
-                (PTR.shr_u (PTR.add (local.get $end) (PTR.const 65535)) (PTR.const 16))
+              ({p}.sub
+                ({p}.shr_u ({p}.add (local.get $end) ({p}.const 65535)) ({p}.const 16))
                 (memory.size)))
-            (PTR.const -1))
+            ({p}.const -1))
         (then (unreachable)))))
   (global.set $"@heap" (local.get $end))
   (local.get $at))
-(func $"@free" (param $at PTR) (param $size PTR)
-  (local $list PTR)
+(func $"@free" (param $at {p}) (param $size {p})
+  (local $list {p})
   (global.set $"@live" (i32.sub (global.get $"@live") (i32.const 1)))
   (local.set $list (call $"@list" (local.get $size)))
-  (PTR.store (local.get $at) (PTR.load (local.get $list)))
-  (PTR.store (local.get $list) (local.get $at)))
-(func $"@retain" (param $at PTR)
-  (if (PTR.eqz (local.get $at)) (then (return)))
-  (if (PTR.lt_s (PTR.load (local.get $at)) (PTR.const 0)) (then (return)))
-  (PTR.store (local.get $at) (PTR.add (PTR.load (local.get $at)) (PTR.const 1))))
-(func $"@last" (param $at PTR) (result i32)
-  (local $count PTR)
-  (if (PTR.eqz (local.get $at)) (then (return (i32.const 0))))
-  (local.set $count (PTR.load (local.get $at)))
-  (if (PTR.lt_s (local.get $count) (PTR.const 0)) (then (return (i32.const 0))))
-  (if (PTR.eqz (local.get $count)) (then (unreachable)))
-  (local.set $count (PTR.sub (local.get $count) (PTR.const 1)))
-  (PTR.store (local.get $at) (local.get $count))
-  (PTR.eqz (local.get $count)))
-(func $"@release.env" (param $env PTR)
+  ({p}.store (local.get $at) ({p}.load (local.get $list)))
+  ({p}.store (local.get $list) (local.get $at)))
+(func $"@retain" (param $at {p})
+  (if ({p}.eqz (local.get $at)) (then (return)))
+  (if ({p}.lt_s ({p}.load (local.get $at)) ({p}.const 0)) (then (return)))
+  ({p}.store (local.get $at) ({p}.add ({p}.load (local.get $at)) ({p}.const 1))))
+(func $"@last" (param $at {p}) (result i32)
+  (local $count {p})
+  (if ({p}.eqz (local.get $at)) (then (return (i32.const 0))))
+  (local.set $count ({p}.load (local.get $at)))
+  (if ({p}.lt_s (local.get $count) ({p}.const 0)) (then (return (i32.const 0))))
+  (if ({p}.eqz (local.get $count)) (then (unreachable)))
+  (local.set $count ({p}.sub (local.get $count) ({p}.const 1)))
+  ({p}.store (local.get $at) (local.get $count))
+  ({p}.eqz (local.get $count)))
+(func $"@release.env" (param $env {p})
   (if (call $"@last" (local.get $env))
     (then
-      (return_call_indirect (param PTR)
+      (return_call_indirect (param {p})
         (local.get $env)
-        (i32.load offset=WORD (local.get $env))))))
-(func $"@alloc_bytes" (export "snail_alloc_bytes") (param $length PTR) (result PTR)
-  (local $box PTR)
+        (i32.load offset={word} (local.get $env))))))
+(func $"@alloc_bytes" (export "snail_alloc_bytes") (param $length {p}) (result {p})
+  (local $box {p})
   (local.set $box
-    (call $"@alloc" (PTR.add (local.get $length) (PTR.const 16))))
-  (PTR.store (local.get $box) (PTR.const 1))
-  (PTR.store offset=WORD (local.get $box) (local.get $length))
+    (call $"@alloc" ({p}.add (local.get $length) ({p}.const {header}))))
+  ({p}.store (local.get $box) ({p}.const 1))
+  ({p}.store offset={word} (local.get $box) (local.get $length))
   (local.get $box))
 (func (export "snail_live_blocks") (result i32)
   (global.get $"@live"))"""
