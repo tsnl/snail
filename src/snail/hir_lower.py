@@ -382,10 +382,8 @@ class Body:
             expect_type(types.BOOL, value.type, node.loc)
             return value
         right = later or self.expr(node.right, left.type)
-        operation = self.typer.visit_binary_expr(
-            node, found, left.type, right.type, first
-        )
-        return typed_operation(node.loc, operation, (left, right))
+        self.typer.visit_binary_expr(node, left.type, right.type, first)
+        return typed_operation(node.loc, found, (left, right))
 
     def conversion(self, node: ast.CallExpr, target: types.PrimitiveType) -> hir.Expr:
         value = self.expr(self.typer.conversion_operand(node, target))

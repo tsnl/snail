@@ -131,16 +131,14 @@ class Typer:
     def visit_binary_expr(
         self,
         node: ast.BinaryExpr,
-        operation: Operation,
         left: types.Type,
         right: types.Type,
         literal_first: bool,
-    ) -> Operation:
+    ) -> None:
         if literal_first:
             expect_type(right, left, node.left.loc)
         else:
             expect_type(left, right, node.right.loc)
-        return operation
 
     def binary_instruction(
         self, operator: vocab.BinaryOperator, type_: types.Type
