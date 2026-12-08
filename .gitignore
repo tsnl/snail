@@ -31,3 +31,6 @@ editors/zed/grammars/
 
 # Direnv
 .direnv
+
+# Claude worktrees
+.claude/worktrees
