@@ -769,14 +769,17 @@ class Program:
         result: types.Type,
         slots: Slots,
     ) -> lir.Expr:
-        """Call the entry and release what it answers. The release may read
-        the answer in this frame, so it is not a tail call, which would give
-        the frame up first."""
+        """Call the entry and release what it answers. The answer is named,
+        so the call runs when there is nothing to release. The release may
+        read the answer in this frame, so it is not a tail call, which would
+        give the frame up first."""
         into = (
             slots.take(self.context.layout(result)) if self.in_memory(result) else None
         )
         called = lir.Call(name, (), self.pointer, into)
-        return lir.Seq(self.drop(result, called), lir.Nothing())
+        answer = slots.local(self.pointer)
+        released = lir.Seq(self.drop(result, answer), lir.Nothing())
+        return lir.Let(answer.name, called, released)
 
     def in_memory(self, type_: types.Type) -> bool:
         return not self.context.is_zero_size(type_) and self.scalar_type(type_) is None

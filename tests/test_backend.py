@@ -2780,12 +2780,12 @@ class BackendTests(unittest.TestCase):
             "Opt = Opt.Nothing",
             "&Pt = &Pt { x = 1, y = 2 }",
             'Text = fmt("{}", 12)',
-            "Pt = Pt { x = 1, y = 2 }",
+            'Pt = Print.print(fmt("{}\\n", 1)); Pt { x = 1, y = 2 }',
         )
         for answer, arch in itertools.product(answers, ARCHES):
             with self.subTest(answer=answer, arch=arch):
                 text = f"{declarations}struct Main\nimpl Main =\n    def main() -> {answer}\n"
-                expected = "1\n" if answer.startswith("Opt = Print") else ""
+                expected = "1\n" if "Print.print" in answer else ""
                 self.assertEqual(run(text, arch), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
