@@ -848,13 +848,12 @@ def exported_names(
     module: types.Module,
     own: Mapping[str, Named],
 ) -> Mapping[str, Named]:
-    names = tuple((n, e.loc) for e in module.node.exports for n in e.names)
-    for name, loc in names:
-        if name not in own:
-            raise TypeCheckError(
-                loc, "missing-symbol", f"{name} is not declared in this module"
-            )
-    return {name: own[name] for name, _ in names}
+    names = tuple(n for e in module.node.exports for n in e.names)
+    for n in names:
+        if n.name not in own:
+            message = f"{n.name} is not declared in this module"
+            raise TypeCheckError(n.loc, "missing-symbol", message)
+    return {n.name: own[n.name] for n in names}
 
 
 def imported_names(

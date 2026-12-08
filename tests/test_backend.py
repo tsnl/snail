@@ -1770,6 +1770,10 @@ class BackendTests(unittest.TestCase):
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
                 compile_files({**files, "main.snail": main})
             self.assertEqual(raised.exception.id, id_)
+        # A name that is not declared is reported where it is exported.
+        with self.assertRaises(UserError) as raised:
+            compile_text("export { main, nothing }\ndef main(): unit = ();")
+        self.assertEqual(raised.exception.loc.span.beg.column, len("export { main, "))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_span_index_is_checked(self) -> None:

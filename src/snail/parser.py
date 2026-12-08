@@ -355,9 +355,12 @@ class Builder:
         )
 
     def export(self, node: tree_sitter.Node) -> ast.Export:
+        names = node.children_by_field_name("name")
         return ast.Export(
             loc=self.loc(node),
-            names=self.names(node),
+            names=tuple(
+                ast.NameExpr(loc=self.loc(n), name=self.text(n)) for n in names
+            ),
             trailing_comma=written(node, "trailing_comma"),
         )
 

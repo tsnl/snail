@@ -39,7 +39,10 @@ def format_module(module: ast.Module) -> str:
 
 def clauses(module: ast.Module) -> str:
     """The export clause, then the import clause with a group on each line."""
-    lines = [f"export {braces(e.names, e.trailing_comma)}" for e in module.exports]
+    lines = [
+        f"export {braces([n.name for n in e.names], e.trailing_comma)}"
+        for e in module.exports
+    ]
     if module.imports:
         groups = (
             f"{i.module} {braces(i.names, i.trailing_comma)}" for i in module.imports

@@ -373,7 +373,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(len(expect(pair.value, ast.ArrayExpr).elements), 2)
         # A const is exported and imported by its name, as a type is.
         (export,) = module.exports
-        self.assertEqual(export.names, ("Main", "tau", "pair"))
+        self.assertEqual(names(export.names), ["Main", "tau", "pair"])
         self.assertTrue(export.trailing_comma)
         tables, points = module.imports
         self.assertEqual(tables.names, ("powers", "Table"))

@@ -131,7 +131,7 @@ class Module(BaseNode):
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Export(BaseNode):
-    names: tuple[str, ...] = ()
+    names: tuple[NameExpr, ...] = ()
     trailing_comma: bool = False
 
 
