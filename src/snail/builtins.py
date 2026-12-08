@@ -24,8 +24,9 @@ from . import lir, types, vocab
 __all__ = [
     "BITS",
     "BYTES",
+    "FLOATS",
+    "INTEGERS",
     "SIGNED",
-    "VALTYPES",
     "binary",
     "conversion",
     "float_fits",
@@ -41,22 +42,6 @@ __all__ = [
 # Public API
 #
 
-
-# Every primitive but string is a Wasm scalar.
-VALTYPES: Mapping[vocab.PrimitiveType, lir.ValType] = {
-    "i8": "i32",
-    "i16": "i32",
-    "i32": "i32",
-    "i64": "i64",
-    "u8": "i32",
-    "u16": "i32",
-    "u32": "i32",
-    "u64": "i64",
-    "f32": "f32",
-    "f64": "f64",
-    "bool": "i32",
-    "unit": "i32",
-}
 
 # How many bits a value takes in memory. A narrow integer and a bool take
 # fewer than the Wasm i32 that holds them in a local; usize takes a pointer's.
@@ -242,6 +227,21 @@ UNSIGNED: tuple[vocab.PrimitiveType, ...] = (
 INTEGERS = SIGNED + UNSIGNED
 FLOATS: tuple[vocab.PrimitiveType, ...] = ("f32", "f64")
 NUMBERS = INTEGERS + FLOATS
+
+VALTYPES: Mapping[vocab.PrimitiveType, lir.ValType] = {
+    "i8": "i32",
+    "i16": "i32",
+    "i32": "i32",
+    "i64": "i64",
+    "u8": "i32",
+    "u16": "i32",
+    "u32": "i32",
+    "u64": "i64",
+    "f32": "f32",
+    "f64": "f64",
+    "bool": "i32",
+    "unit": "i32",
+}
 
 OPCODES: Mapping[vocab.BinaryOperator, str] = {
     "==": "eq",
