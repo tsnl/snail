@@ -8,6 +8,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from collections.abc import Mapping
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from fractions import Fraction
 from pathlib import Path
@@ -20,18 +21,12 @@ import fuzz
 from snail import (
     ast,
     dist,
-    feedback,
     hir,
-    hir_lower,
     lir,
-    lir_lower,
     mir,
-    mir_lower,
-    scopes,
     vocab,
-    wasm,
 )
-from snail.compiler import Compiler, Session, SessionConfig, pointer_type
+from snail.compiler import Compiler, Session, SessionConfig
 from snail.excepts import UserError
 from snail.parser import ParseError
 
@@ -50,7 +45,7 @@ ARCHES: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
 
 class BackendTests(unittest.TestCase):
     def test_browser_runner(self) -> None:
-        loc = parse("struct Main impl Main = def main() = 0").loc
+        loc = compile_text("struct Main impl Main = def main() = ()").loc
         bundle = dist.Bundle(Path("build/main.wasm"), Path("build/main.html"))
         serve = Mock(side_effect=KeyboardInterrupt)
         instance = SimpleNamespace(server_port=12345, serve_forever=serve)
@@ -67,17 +62,18 @@ class BackendTests(unittest.TestCase):
             serve.assert_called_once()
 
     def test_static_calls_and_extern_signatures(self) -> None:
-        parsed = load(
+        session = compile_text(
             'struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "print" struct Main impl Main = def main() = Print.print_utf8("hello".utf8())'
         )
-        _, print_impl, _, main_impl = parsed[0].definitions
+        _, print_impl, _, main_impl = session.parsed[0].definitions
         assert isinstance(print_impl, ast.Impl)
         assert isinstance(main_impl, ast.Impl)
         self.assertEqual(print_impl.def_list[0].link_name, "print")
         self.assertIsNone(print_impl.def_list[0].body)
         self.assertIsInstance(main_impl.def_list[0].body, ast.StaticMethodCallExpr)
-        lowered = lower(parsed)
-        extern = next(f for f in lowered.functions if f.link_name is not None)
+        extern = next(
+            f for f in session.executable.functions if f.link_name is not None
+        )
         self.assertEqual(extern.result, lir.Empty())
         # A struct holds fields alone, and a trait declares no imports.
         for text in (
@@ -89,7 +85,7 @@ class BackendTests(unittest.TestCase):
             "extern Print = print(text: Text)",
         ):
             with self.subTest(text=text), self.assertRaises(ParseError):
-                parse(text)
+                compile_text(text)
         # The host supplies one function for an import, not one per type.
         for text in (
             'struct A impl A = extern def f<T: Any>(x: T) from "f"',
@@ -119,9 +115,9 @@ class BackendTests(unittest.TestCase):
         text = main_program('G.twice(Null {}, "to a trait")', declarations)
         self.assertEqual(run(text), "to a trait\nto a trait\n")
         # The host is handed `self` first, then the text, each by its address.
-        wat = wasm.emit(
-            compile_text(main_program('Console { tag = 1 }.line("x")', declarations))
-        )
+        wat = compile_text(
+            main_program('Console { tag = 1 }.line("x")', declarations)
+        ).wat
         self.assertIn(
             '(import "snail_runtime" "snail_runtime__write_to" (func $"main.Console as main.Sink.write" (param $"self" i32) (param $"text" i32)))',
             wat,
@@ -138,7 +134,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
 
     def test_only_reachable_specializations_are_lowered(self) -> None:
-        lowered = compile_text(
+        session = compile_text(
             textwrap.dedent("""\
             struct Main
             impl Main =
@@ -150,12 +146,12 @@ class BackendTests(unittest.TestCase):
             """)
         )
         self.assertEqual(
-            [f.name for f in lowered.functions],
+            [f.name for f in session.executable.functions],
             ["main.Main.main", "main.Identity.id<Int32>"],
         )
-        text = lir.format_lir(lowered)
+        text = lir.format_lir(session.executable)
         self.assertIn("(call main.Identity.id<Int32> 1)", text)
-        self.assertIn('(func $"main.Identity.id<Int32>"', wasm.emit(lowered))
+        self.assertIn('(func $"main.Identity.id<Int32>"', session.wat)
 
     def test_rule_diagnostics(self) -> None:
         cases = (
@@ -524,10 +520,10 @@ class BackendTests(unittest.TestCase):
                     let none: Arr<Int32, 0> = [] in
                     m.sum() * 1000 + Main.count(units.span()) * 100 + Main.payload(Maybe.Some { value = () }) * 10 + Int32(none.len())
             """)
-        lowered = compile_text(program)
-        self.assertEqual(execute(lowered), "7370")
+        session = compile_text(program)
+        self.assertEqual(execute(session), "7370")
         # In a Mixed, `d` sits right after `b`: `a` and `c` take no room.
-        wat = wasm.emit(lowered)
+        wat = session.wat
         total = next(
             f for f in wat.split("(func ") if f.startswith('$"main.Mixed.sum"')
         )
@@ -798,9 +794,9 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(run(program, arch), expected)
         # Handing a value on counts nothing: a loop that passes its text along
         # neither counts an owner of it nor gives one up.
-        loop = wasm.emit(
-            compile_text(main_program("show(K.loop(3, K.make(7)))", declarations))
-        )
+        loop = compile_text(
+            main_program("show(K.loop(3, K.make(7)))", declarations)
+        ).wat
         start = loop.index('(func $"main.K.loop"')
         code = loop[start : loop.index("(func ", start + 1)]
         self.assertIn("return_call", code)
@@ -1182,7 +1178,7 @@ class BackendTests(unittest.TestCase):
         for arch in ARCHES:
             with self.subTest(arch=arch):
                 self.assertEqual(run(program, arch), expected)
-        wat = wasm.emit(compile_text(program))
+        wat = compile_text(program).wat
 
         def code(name: str) -> str:
             start = wat.index(f'(func $"main.C.{name}"')
@@ -1345,7 +1341,7 @@ class BackendTests(unittest.TestCase):
             with self.subTest(arch=arch):
                 self.assertEqual(run(program, arch), expected)
         # A method is lowered once for each length it is used at.
-        wat = wasm.emit(compile_text(program))
+        wat = compile_text(program).wat
         for name in ("main.Lists.sum<2>", "main.Lists.sum<4>", "main.Lists.double<21>"):
             with self.subTest(name=name):
                 self.assertIn(f'(func $"{name}"', wat)
@@ -1541,7 +1537,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(run(program, arch), expected)
         # A const that is never read costs nothing, and one that is read is
         # in the module's data once.
-        wat = wasm.emit(compile_text(main_program("show(powers[1])", declarations)))
+        wat = compile_text(main_program("show(powers[1])", declarations)).wat
         self.assertEqual(wat.count("\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff"), 1)
         failures = {
             # For now a const is a literal, and its type is Pod.
@@ -1583,7 +1579,7 @@ class BackendTests(unittest.TestCase):
                     def main() -> Int32 = powers[1] + Table.last() + hidden
                 """,
         }
-        self.assertEqual(execute(load_program(files)), "1117")
+        self.assertEqual(execute(compile_files(files)), "1117")
         mistakes = {
             "import { tables { hidden } } struct Main": "missing-symbol",
             "export { nothing } struct Main": "missing-symbol",
@@ -1591,7 +1587,7 @@ class BackendTests(unittest.TestCase):
         }
         for main, id_ in mistakes.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
-                load_program({**files, "main.snail": main})
+                compile_files({**files, "main.snail": main})
             self.assertEqual(raised.exception.id, id_)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
@@ -1817,7 +1813,7 @@ class BackendTests(unittest.TestCase):
                         p.sum() * 1000 + Main.total(p) * 10 + Maker.z(Maker.make())
                 """,
         }
-        self.assertEqual(execute(load_program(files)), "5067")
+        self.assertEqual(execute(compile_files(files)), "5067")
         failures = {
             "import { geo.points { Hidden } } struct Main": "missing-symbol",
             "import { nowhere { Thing } } struct Main": "missing-module",
@@ -1831,7 +1827,7 @@ class BackendTests(unittest.TestCase):
         }
         for main, id_ in failures.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
-                load_program({**files, "main.snail": main})
+                compile_files({**files, "main.snail": main})
             self.assertEqual(raised.exception.id, id_)
         # A generic method's parameter types mean what they do where they
         # are written: `Hidden` and `Self` are not the caller's.
@@ -1853,7 +1849,7 @@ class BackendTests(unittest.TestCase):
                         Int32(Lib { n = 1 }.sum(Lib.hidden(), Lib { n = 2 }, true))
                 """,
         }
-        self.assertEqual(execute(load_program(hints)), "7")
+        self.assertEqual(execute(compile_files(hints)), "7")
         # `common` and the names under it are the library's. A file beside the
         # entry is never read for one, and no module of the program has one;
         # any other name is free, the last part of a library module's too.
@@ -1871,17 +1867,17 @@ class BackendTests(unittest.TestCase):
             """
         self.assertEqual(
             execute(
-                load_program({"main.snail": main % "prelude", "prelude.snail": thing})
+                compile_files({"main.snail": main % "prelude", "prelude.snail": thing})
             ),
             "7",
         )
         with self.assertRaises(UserError) as raised:
-            load_program(
+            compile_files(
                 {"main.snail": main % "common.mine", "common/mine.snail": thing}
             )
         self.assertEqual(raised.exception.id, "missing-module")
         with self.assertRaises(UserError) as raised:
-            declare(load("struct Main", Path("common.snail")))
+            compile_files({"common.snail": "struct Main"}, path="common.snail")
         self.assertEqual(raised.exception.id, "duplicate-name")
         # Nor does a declaration or a type parameter take a name a type has.
         for text in (
@@ -1958,7 +1954,7 @@ class BackendTests(unittest.TestCase):
         for literal in ('"{x}"', '"{"', '"}"', '"{0}"', '"{} }"'):
             with self.subTest(literal=literal):
                 with self.assertRaises(ParseError) as raised:
-                    parse(main_program(f"Print.print(fmt({literal}, 1))"))
+                    compile_text(main_program(f"Print.print(fmt({literal}, 1))"))
                 self.assertEqual(raised.exception.id, "invalid-format")
         # `<<` shifts integers, and nothing else.
         shift = "struct Main impl Main = def main() -> Int32 = 1 << 4"
@@ -2001,7 +1997,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(run(program, arch), expected)
         # The digits are worked out by the library, in Snail: the module asks
         # its host for no number's text.
-        wat = wasm.emit(compile_text(program))
+        wat = compile_text(program).wat
         self.assertIn('"snail_runtime__print_utf8"', wat)
         self.assertNotIn("snail_runtime__format", wat)
         # A program can name the library's modules, and its own types can
@@ -2163,16 +2159,16 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(spell_float(1e21, 53), "1e+21")
         # No number's text comes from the host, and a program that prints no
         # float does not carry the powers of ten, of which `10^0` is `2^127`.
-        wat = wasm.emit(compile_text(main_program(body)))
+        wat = compile_text(main_program(body)).wat
         self.assertNotIn("snail_runtime__format", wat)
         self.assertIn("\\00" * 15 + "\\80", wat)
-        without = wasm.emit(compile_text(main_program("show(1)")))
+        without = compile_text(main_program("show(1)")).wat
         self.assertLess(len(without), len(wat) // 4)
         # The powers are what their module says they are: each power of ten
         # from `2^127` up to `2^128`, rounded up.
-        powers = next(
-            m for m in load("struct Main") if m.loc.module.path.stem == "powers"
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            modules = session_in(Path(directory), {"main.snail": "struct Main"}).parsed
+        powers = next(m for m in modules if m.loc.module.path.stem == "powers")
         (table,) = (c.value for c in powers.constants)
         assert isinstance(table, ast.ArrayExpr)
         found: list[int] = []
@@ -2378,7 +2374,7 @@ class BackendTests(unittest.TestCase):
         long = "x" * 20000
         text = main_program(f'Print.print("{long}\\n"); Print.print("{long}\\n")')
         self.assertEqual(run(text), (long + "\n") * 2)
-        self.assertEqual(wasm.emit(compile_text(text)).count("(data "), 1)
+        self.assertEqual(compile_text(text).wat.count("(data "), 1)
         escapes = r'Print.print("\t|\\|\"|\u{e9}|\u{1F40C}|\0|\n")'
         self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐌|\0|\n')
         for literal in (
@@ -2390,10 +2386,10 @@ class BackendTests(unittest.TestCase):
             r'"\N{BULLET}"',
         ):
             with self.subTest(literal=literal), self.assertRaises(ParseError) as raised:
-                parse(main_program(f"Print.print({literal})"))
+                compile_text(main_program(f"Print.print({literal})"))
             self.assertEqual(raised.exception.id, "invalid-escape")
         with self.assertRaises(ParseError) as raised:
-            parse(r'struct E impl E = extern def f() from "\x"')
+            compile_text(r'struct E impl E = extern def f() from "\x"')
         self.assertEqual(raised.exception.id, "invalid-escape")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
@@ -2706,10 +2702,9 @@ class BackendTests(unittest.TestCase):
             ):
                 with self.subTest(path=path.name, arch=arch):
                     entry, expected = entries[path.stem]
-                    parsed = load(path.read_text(encoding="utf-8"), path)
-                    wat = wasm.emit(lower(parsed, arch, entry))
                     output = Path(directory) / arch / path.stem
-                    bundle = dist.build(wat, output, "nodejs", parsed[0].loc)
+                    config = SessionConfig(path, entry, output, arch)
+                    bundle = Session(COMPILER, config).bundle
                     self.assertEqual(run_bundle(bundle), expected)
 
     def test_session_writes_each_stage_as_it_is_made(self) -> None:
@@ -2752,15 +2747,12 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
         text = 'struct Main impl Main = def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print impl Print = extern def print_utf8(text: Span<UInt8>) from "snail_runtime__print_utf8"'
-        parsed = load(text)
-        lowered = lower(parsed)
         assert NODE is not None
-        with tempfile.TemporaryDirectory() as directory:
-            targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
-            for target in targets:
-                bundle = dist.build(
-                    wasm.emit(lowered), Path(directory) / target, target, parsed[0].loc
-                )
+        targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
+        for target in targets:
+            with tempfile.TemporaryDirectory() as directory:
+                files = {"main.snail": text}
+                bundle = session_in(Path(directory), files, target=target).bundle
                 command = (NODE, str(bundle.entry))
                 if target == "browser":
                     runtime = bundle.entry.with_name("snail_runtime_browser.mjs")
@@ -2779,6 +2771,7 @@ class BackendTests(unittest.TestCase):
                     command, capture_output=True, text=True, check=True
                 )
                 self.assertEqual(result.stdout, "héllo 🌍\ndone")
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.snail"
             path.write_text(text)
             result = subprocess.run(
@@ -2826,14 +2819,14 @@ class BackendTests(unittest.TestCase):
 #
 
 
-def execute(executable: lir.Executable, host: str = "") -> str:
-    """Run an executable's `main` and answer what it answers. `host` is more
+def execute(session: Session, host: str = "") -> str:
+    """Run a session's `main` and answer what it answers. `host` is more
     imports, as the methods of a JavaScript object; they may read `instance`."""
     assert WASM_AS is not None and NODE is not None
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
         wat, binary = path / "input.wat", path / "input.wasm"
-        wat.write_text(wasm.emit(executable))
+        wat.write_text(session.wat)
         subprocess.run(
             (
                 WASM_AS,
@@ -2908,12 +2901,9 @@ def spell_float(value: float, bits: int) -> str:
 
 def run(text: str, arch: vocab.Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
-    assert NODE is not None
-    parsed = load(text)
-    wat = wasm.emit(lower(parsed, arch))
     with tempfile.TemporaryDirectory() as directory:
-        bundle = dist.build(wat, Path(directory) / "main", "nodejs", parsed[0].loc)
-        return run_bundle(bundle)
+        session = session_in(Path(directory), {"main.snail": text}, arch)
+        return run_bundle(session.bundle)
 
 
 def run_bundle(bundle: dist.Bundle) -> str:
@@ -2966,52 +2956,36 @@ def main_program(body: str, declarations: str = "") -> str:
     )
 
 
-def compile_text(text: str) -> lir.Executable:
-    return lower(load(text))
+def compile_text(text: str) -> Session:
+    return compile_files({"main.snail": text})
 
 
-def load_program(files: dict[str, str]) -> lir.Executable:
-    """Write the files to a directory, then lower from its main.snail."""
+def compile_files(files: Mapping[str, str], path: str = "main.snail") -> Session:
+    """The session of a program, which has made every stage as far as its Wasm
+    text while the directory they are written to was there."""
     with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        for name, text in files.items():
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(textwrap.dedent(text))
-        entry = root / "main.snail"
-        parsed = load(entry.read_text(encoding="utf-8"), entry)
-        return lower(parsed)
+        session = session_in(Path(directory), files, path=path)
+        _ = session.wat
+    return session
 
 
-def lower(
-    parsed: tuple[ast.Module, ...],
+def session_in(
+    directory: Path,
+    files: Mapping[str, str],
     arch: vocab.Arch = "wasm32",
-    entry: str = "Main",
-) -> lir.Executable:
-    """A parsed program through every stage that lowers it."""
-    context = declare(parsed, arch)
-    elaborated = mir_lower.lower(context, hir_lower.lower(context))
-    return lir_lower.lower(context, elaborated, entry)
-
-
-def declare(
-    parsed: tuple[ast.Module, ...],
-    arch: vocab.Arch = "wasm32",
-) -> scopes.Context:
-    return scopes.declare(parsed, pointer_type(arch))
+    target: vocab.Target = "nodejs",
+    path: str = "main.snail",
+) -> Session:
+    """The session of the program the files make, from the one at `path`. The
+    files are written to the directory, and so is each stage as it is made."""
+    for name, text in files.items():
+        (directory / name).parent.mkdir(parents=True, exist_ok=True)
+        (directory / name).write_text(textwrap.dedent(text))
+    config = SessionConfig(directory / path, "Main", directory / "build", arch, target)
+    return Session(COMPILER, config)
 
 
 COMPILER = Compiler()
-PARSER = COMPILER.parser
-MAIN = Path("main.snail")
-
-
-def load(text: str, path: Path = MAIN) -> tuple[ast.Module, ...]:
-    """A program from its entry's text: that module, then all it imports."""
-    return PARSER.load(feedback.Module(path=path, text=text))
-
-
-def parse(text: str) -> ast.Module:
-    return PARSER.parse(feedback.Module(path=MAIN, text=text))
 
 
 if __name__ == "__main__":
