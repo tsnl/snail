@@ -13,8 +13,6 @@ __all__ = [
     "Cursor",
     "DiagnosticId",
     "ErrorId",
-    "FeedbackKind",
-    "InfoId",
     "Loc",
     "Module",
     "Span",
@@ -27,8 +25,6 @@ __all__ = [
 # Public API
 #
 
-
-type FeedbackKind = Literal["info", "error"]
 
 type DiagnosticId = ErrorId | InfoId
 
@@ -138,6 +134,8 @@ InfoId = Literal["serving-page"]
 def ids_of(ids: object) -> tuple[str, ...]:
     return cast(tuple[str, ...], get_args(ids))
 
+
+type FeedbackKind = Literal["info", "error"]
 
 KINDS: dict[str, FeedbackKind] = {
     **dict.fromkeys(ids_of(ErrorId), "error"),
