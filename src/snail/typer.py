@@ -17,6 +17,7 @@ from . import ast, builtins, hir, lir, modules, types, vocab
 from .feedback import Loc, UserError
 from .scopes import (
     Builtin,
+    Cases,
     Cast,
     Context,
     Method,
@@ -340,11 +341,8 @@ class Typer:
         declaration, seed = self.case_enum(case, head, expected)
         type_ = rigid_declared_type(declaration.module, declaration.node)
         assert isinstance(type_, types.EnumType)
-        cases = dict(self.context.cases(type_))
-        if case.name not in cases:
-            message = f"{declaration.name} has no case {case.name}"
-            raise UserError(case.loc, "missing-case", message)
-        declared = cases[case.name]
+        cases = self.context.cases(type_)
+        declared = cases[case_tag(cases, case.name, declaration.name, case.loc)][1]
         if fields_differ(case.fields, declared):
             names = ", ".join(f.name for f in declared) or "none"
             message = f"{case.name} is built from exactly its fields: {names}"
@@ -384,7 +382,7 @@ class Typer:
         self.context.require_type_bounds(type_, case.loc)
         callee.expect_argument_types(tuple(f.value for f in case.fields), values)
         cases = self.context.cases(type_)
-        tag = next(i for i, (name, _) in enumerate(cases) if name == case.name)
+        tag = case_tag(cases, case.name, types.describe(type_), case.loc)
         fields = cases[tag][1]
         names = [f.name for f in fields]
         chosen = tuple(names.index(f.name) for f in case.fields)
@@ -646,10 +644,7 @@ class Typer:
             message = f"a {types.describe(subject)} is never a {spelled}"
             raise UserError(pattern.loc, "pattern-mismatch", message)
         cases = self.context.cases(subject)
-        tag = next((i for i, c in enumerate(cases) if c[0] == pattern.case), None)
-        if tag is None:
-            message = f"{types.describe(subject)} has no case {pattern.case}"
-            raise UserError(pattern.loc, "missing-case", message)
+        tag = case_tag(cases, pattern.case, types.describe(subject), pattern.loc)
         of = f"{types.describe(subject)}.{pattern.case}"
         return Parts(
             subject, cases[tag][1], chosen_fields(pattern, cases[tag][1], of), tag
@@ -1034,6 +1029,13 @@ def constructor_callee(
     formals = tuple(f.name for f in type_.declaration.node.formals)
     parameters = tuple(declared_types[f.name] for f in written)
     return Callee(formals, parameters, type_, {})
+
+
+def case_tag(cases: Cases, name: str, of: str, loc: Loc) -> int:
+    for tag, (case, _) in enumerate(cases):
+        if case == name:
+            return tag
+    raise UserError(loc, "missing-case", f"{of} has no case {name}")
 
 
 def chosen_fields(
