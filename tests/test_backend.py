@@ -1775,14 +1775,13 @@ class BackendTests(unittest.TestCase):
         mistakes = {
             "import { tables { hidden } } def main(): unit = ();": "missing-symbol",
             "export { nothing } def main(): unit = ();": "missing-symbol",
-            "import { tables { powers } } def powers: i32 = 1; def main(): unit = ();": "duplicate-name",
         }
         for main, id_ in mistakes.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
                 compile_files({**files, "main.snail": main})
             self.assertEqual(raised.exception.id, id_)
         # A name that is not declared is reported where it is exported, and
-        # one that is not exported where it is imported.
+        # one that is not exported, or is declared again, where it is imported.
         with self.assertRaises(UserError) as raised:
             compile_text("export { main, nothing }\ndef main(): unit = ();")
         self.assertEqual(raised.exception.loc.span.beg.column, len("export { main, "))
@@ -1791,6 +1790,15 @@ class BackendTests(unittest.TestCase):
             compile_files({**files, "main.snail": main})
         self.assertEqual(
             raised.exception.loc.span.beg.column, len("import { tables { powers, ")
+        )
+        main = (
+            "import { tables { powers } }\ndef powers: i32 = 1;\ndef main(): unit = ();"
+        )
+        with self.assertRaises(UserError) as raised:
+            compile_files({**files, "main.snail": main})
+        self.assertEqual(
+            (raised.exception.id, raised.exception.loc.span.beg.column),
+            ("duplicate-name", len("import { tables { ")),
         )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
