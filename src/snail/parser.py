@@ -59,7 +59,11 @@ class Parser:
         """Parse the supplied text without performing file I/O."""
         root = self.tree_sitter_parser.parse(module.text.encode("utf-8")).root_node
         builder = Builder(module, place_comments(root))
-        check_syntax(root, builder)
+        if root.has_error:
+            bad = innermost_error(root)
+            raise ParseError(
+                builder.loc(bad), "invalid-syntax", syntax_error_message(bad)
+            )
         return builder.build_module(root)
 
     def _read(self, path: Path, cause: ast.Import | None) -> ast.Module:
@@ -85,28 +89,25 @@ def read_source(path: Path, cause: ast.Import | None) -> feedback.Module:
 
 
 #
-# Syntax validation
+# Syntax errors
 #
 
 
-def check_syntax(root: tree_sitter.Node, builder: Builder) -> None:
-    """Raise a located error for the first invalid or missing node.
+def innermost_error(node: tree_sitter.Node) -> tree_sitter.Node:
+    """The first invalid or missing node in one that has an error, the
+    innermost: an error node may hold all the parser gave up on, a whole def,
+    with a smaller one inside it nearer the mistake."""
+    inner = next((child for child in node.children if child.has_error), None)
+    return node if inner is None else innermost_error(inner)
 
-    The innermost one is reported: an error node may hold all the parser gave
-    up on, a whole def, with a smaller one inside it nearer the mistake.
-    """
-    if not root.has_error:
-        return
-    for child in root.children:
-        check_syntax(child, builder)
-    if root.is_missing:
-        message = f"expected {root.type}"
-    elif root.is_error and not root.named_children:
+
+def syntax_error_message(node: tree_sitter.Node) -> str:
+    if node.is_missing:
+        return f"expected {node.type}"
+    if node.is_error and not node.named_children:
         # Nothing but tokens the parser had to skip.
-        message = f"unexpected {builder.text(root)}"
-    else:
-        message = "invalid syntax"
-    raise ParseError(builder.loc(root), "invalid-syntax", message)
+        return f"unexpected {Builder.text(node)}"
+    return "invalid syntax"
 
 
 #
@@ -723,12 +724,14 @@ class Builder:
         return ESCAPE.sub(lambda found: self.escaped(found.group(1), loc), text[1:-1])
 
     def escaped(self, escape: str, loc: feedback.Loc) -> str:
-        if escape in vocab.STRING_ESCAPES:
+        """What an escape stands for, read without its backslash."""
+        if escape.startswith("u{"):
+            code = int(escape[2:-1], 16)
+            if code < 0xD800 or 0xE000 <= code <= 0x10FFFF:
+                return chr(code)
+        elif escape in vocab.STRING_ESCAPES:
             return vocab.STRING_ESCAPES[escape]
-        code = int(escape[2:-1], 16) if len(escape) > 1 else -1
-        if not (0 <= code < 0xD800 or 0xE000 <= code <= 0x10FFFF):
-            raise ParseError(loc, "invalid-escape", f"invalid string escape \\{escape}")
-        return chr(code)
+        raise ParseError(loc, "invalid-escape", f"invalid string escape \\{escape}")
 
     def format(self, text: str, loc: feedback.Loc) -> tuple[str, ...]:
         """The text around a format's holes: `{}` is a hole, and `{{` and `}}`
@@ -782,6 +785,9 @@ class Builder:
     def text(node: tree_sitter.Node) -> str:
         assert node.text is not None
         return node.text.decode("utf-8")
+
+
+DECLARED = ("struct_expr", "enum_expr", "trait_expr")
 
 
 def declares(node: tree_sitter.Node, body: tree_sitter.Node) -> bool:
@@ -900,8 +906,6 @@ def comment_lines(comment: tree_sitter.Node) -> tuple[str, ...]:
 # String escapes and formats
 #
 
-
-DECLARED = ("struct_expr", "enum_expr", "trait_expr")
 
 FORMAT = re.compile(r"(\{\{|\}\}|\{\})")
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]{1,6}\}|.)")
