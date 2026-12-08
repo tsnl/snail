@@ -786,15 +786,11 @@ class Layout:
 
 def declare_visible_names(
     declared: tuple[types.Module, ...],
-    own: Mapping[str, Mapping[str, types.Declaration]],
+    own: Mapping[str, Mapping[str, Named]],
 ) -> None:
-    named: dict[str, Mapping[str, Named]] = {
-        m.name: {**own[m.name], **declare_constants(m), **declare_functions(m)}
-        for m in declared
-    }
-    exported = {m.name: exported_names(m, named[m.name]) for m in declared}
+    exported = {m.name: exported_names(m, own[m.name]) for m in declared}
     for m in declared:
-        for name, seen in visible_names(m, named, exported).items():
+        for name, seen in visible_names(m, own, exported).items():
             match seen:
                 case types.ConstDecl():
                     m.constants[name] = seen
@@ -804,19 +800,20 @@ def declare_visible_names(
                     m.visible[name] = seen
 
 
-def declare_names(module: types.Module) -> dict[str, types.Declaration]:
-    """A module's types and traits. A type, a trait, a const and a function
+def declare_names(module: types.Module) -> dict[str, Named]:
+    """Every name a module declares. A type, a trait, a const and a function
     are named alike, so no two of them share a name."""
     node = module.node
-    named = tuple(n for n in node.definitions if not isinstance(n, ast.Impl))
-    every = (*named, *node.constants, *node.functions)
+    every = tuple(n for n in node.items if not isinstance(n, ast.Impl))
     require_unique_names(tuple((n.name, n.loc) for n in every), "definition")
-    return {n.name: declare_name(n, module) for n in named}
+    require_one_import_per_extern(node.functions, ())
+    return {n.name: declare_name(n, module) for n in every}
 
 
 def declare_name(
-    node: ast.Struct | ast.Enum | ast.Trait, module: types.Module
-) -> types.Declaration:
+    node: ast.Struct | ast.Enum | ast.Trait | ast.Constant | ast.Def,
+    module: types.Module,
+) -> Named:
     require_free_type_name(node.name, node.loc)
     match node:
         case ast.Trait():
@@ -825,20 +822,10 @@ def declare_name(
             return types.StructDecl(node, module)
         case ast.Enum():
             return types.EnumDecl(node, module)
-
-
-def declare_constants(module: types.Module) -> dict[str, types.ConstDecl]:
-    for c in module.node.constants:
-        require_free_type_name(c.name, c.loc)
-    return {c.name: types.ConstDecl(c, module) for c in module.node.constants}
-
-
-def declare_functions(module: types.Module) -> dict[str, types.FunctionDecl]:
-    functions = module.node.functions
-    for d in functions:
-        require_free_type_name(d.name, d.loc)
-    require_one_import_per_extern(functions, ())
-    return {d.name: types.FunctionDecl(d, module) for d in functions}
+        case ast.Constant():
+            return types.ConstDecl(node, module)
+        case ast.Def():
+            return types.FunctionDecl(node, module)
 
 
 def exported_names(
