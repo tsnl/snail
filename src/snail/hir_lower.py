@@ -389,7 +389,7 @@ class Body:
                 method=found.node.name,
                 arguments=(node.right,),
             )
-            return self.called(found, left, call, types.BOOL)
+            return self.method_call(left.type, found, left, call, types.BOOL)
         right = later or self.expr(node.right, left.type)
         operation = self.typer.visit_binary_expr(
             node, found, left.type, right.type, first

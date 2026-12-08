@@ -279,6 +279,11 @@ class BackendTests(unittest.TestCase):
                 "def S := struct { f: Fn(i32) -> i32 }; def same(a: S, b: S): bool = a == b;",
                 "undefined-operator",
             ),
+            # `a == b` is `a.eq(b)`, so its `eq` takes a receiver.
+            (
+                "def S := struct { x: i32 }; impl S { def eq(other: S): bool = true; } def same(a: S, b: S): bool = a == b;",
+                "receiver-mismatch",
+            ),
             (
                 "def main(): unit = { let r = {a = 1} == {a = 1}; () };",
                 "undefined-operator",
