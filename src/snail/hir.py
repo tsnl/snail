@@ -49,7 +49,6 @@ __all__ = [
     "Wildcard",
     "format_hir",
     "format_trees",
-    "spell",
 ]
 
 
@@ -73,23 +72,6 @@ def format_trees(
     for function in functions:
         format_tree(function, 0, lines, spell)
     return "\n".join(lines) + "\n"
-
-
-def spell(value: object) -> str:
-    """A field that is no node, as it is written out."""
-    match value:
-        case Method():
-            return value.name
-        case Builtin():
-            return f"{types.describe(value.receiver)}.{value.name}"
-        case types.ConstDecl():
-            return f"{value.module.name}.{value.name}"
-        case tuple():
-            return f"({', '.join(map(spell, cast(tuple[object, ...], value)))})"
-        case None | bool() | int() | float() | str():
-            return repr(value)
-        case _:
-            return types.describe(cast(types.Type, value))
 
 
 @dataclass(frozen=True)
@@ -320,3 +302,25 @@ class FieldsPattern(Pattern):
     tag: int | None
     chosen: tuple[int, ...]
     fields: tuple[Pattern, ...]
+
+
+#
+# Spelling
+#
+
+
+def spell(value: object) -> str:
+    """A field that is no node, as it is written out."""
+    match value:
+        case Method():
+            return value.name
+        case Builtin():
+            return f"{types.describe(value.receiver)}.{value.name}"
+        case types.ConstDecl():
+            return f"{value.module.name}.{value.name}"
+        case tuple():
+            return f"({', '.join(map(spell, cast(tuple[object, ...], value)))})"
+        case None | bool() | int() | float() | str():
+            return repr(value)
+        case _:
+            return types.describe(cast(types.Type, value))
