@@ -1388,9 +1388,7 @@ def resolve_length(node: ast.Expr, scope: Scope) -> types.LengthType | types.Par
             return types.LengthType(value)
         case ast.NameExpr(name=name):
             found = scope.get(name)
-            if isinstance(found, types.LengthType) or (
-                isinstance(found, types.ParamType) and found.const
-            ):
+            if isinstance(found, types.ParamType) and found.const:
                 return found
             message = (
                 f"unknown length {name!r}: a length is a number or a const parameter"
