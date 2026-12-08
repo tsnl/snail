@@ -76,7 +76,7 @@ BITS: Mapping[vocab.PrimitiveType, Literal[0, 8, 16, 32, 64]] = {
 }
 
 # A string wraps a span of its UTF-8 bytes, and is represented as one.
-BYTES = types.SpanType(types.PrimitiveType("u8"))
+BYTES = types.SpanType(types.UINT8)
 
 
 def valtype(name: vocab.PrimitiveType, pointer: lir.ValType) -> lir.ValType:
@@ -264,10 +264,7 @@ OPCODES: Mapping[vocab.BinaryOperator, str] = {
 
 # The integers narrower than the i32 that holds them.
 WIDTHS: Mapping[vocab.PrimitiveType, int] = {
-    "i8": 8,
-    "u8": 8,
-    "i16": 16,
-    "u16": 16,
+    name: bits for name, bits in BITS.items() if name in INTEGERS and bits < 32
 }
 
 
