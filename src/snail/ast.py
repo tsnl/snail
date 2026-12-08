@@ -21,7 +21,6 @@ from .tree import Node, format_tree
 
 __all__ = [
     "ArrayExpr",
-    "BaseNode",
     "BinaryExpr",
     "BindPattern",
     "Block",
@@ -90,11 +89,6 @@ def format_ast(modules: tuple[Module, ...]) -> str:
     return "\n".join(lines) + "\n"
 
 
-@dataclass(frozen=True, kw_only=True, eq=False)
-class BaseNode(Node):
-    pass
-
-
 #
 # Module
 #
@@ -104,7 +98,7 @@ type Item = Struct | Enum | Trait | Impl | Def | Constant
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Module(BaseNode):
+class Module(Node):
     """A module's syntax: what it exports, what it imports, and what it
     declares, in the order it is written: types, traits and impls,
     functions, and consts."""
@@ -130,13 +124,13 @@ class Module(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Export(BaseNode):
+class Export(Node):
     names: tuple[NameExpr, ...] = ()
     trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Import(BaseNode):
+class Import(Node):
     """Names from one module: `geo.points { Point }`."""
 
     module: str
@@ -150,7 +144,7 @@ class Import(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Constant(BaseNode):
+class Constant(Node):
     """`def name: T = value;`: a value named for the whole module, worked
     out when the program is compiled."""
 
@@ -161,7 +155,7 @@ class Constant(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Struct(BaseNode):
+class Struct(Node):
     """`def Name(T: Type) := struct { .. };`: a record type, named. Its
     methods are in impl blocks."""
 
@@ -174,7 +168,7 @@ class Struct(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Enum(BaseNode):
+class Enum(Node):
     """`def Name := enum { .. };`: a value that is one of its cases, each with
     fields of its own."""
 
@@ -187,7 +181,7 @@ class Enum(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class EnumCase(BaseNode):
+class EnumCase(Node):
     """`Rgb { r: u8, g: u8, b: u8 }`, or `Red` with no fields."""
 
     comments: tuple[str, ...] = ()
@@ -197,7 +191,7 @@ class EnumCase(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Trait(BaseNode):
+class Trait(Node):
     """`def Name := trait { .. };`: methods; those without a body are
     required of each impl.
 
@@ -211,7 +205,7 @@ class Trait(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Impl(BaseNode):
+class Impl(Node):
     """Methods for a type: its own, or with `trait`, a trait's for it."""
 
     comments: tuple[str, ...] = ()
@@ -223,7 +217,7 @@ class Impl(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Formal(BaseNode):
+class Formal(Node):
     """A type parameter and the traits its argument must implement, or a
     const parameter, `n: usize`, which has a type and no bounds."""
 
@@ -233,13 +227,13 @@ class Formal(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Field(BaseNode):
+class Field(Node):
     comments: tuple[str, ...] = ()
     declaration: Param
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Def(BaseNode):
+class Def(Node):
     """A method or a function, an extern (with a link name), or an abstract
     method (neither). An extern with no result type answers unit."""
 
@@ -261,7 +255,7 @@ class Def(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Expr(BaseNode):
+class Expr(Node):
     comments: tuple[str, ...] = ()
 
 
@@ -283,7 +277,7 @@ class RecordExpr(Expr):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class RecordField(BaseNode):
+class RecordField(Node):
     name: str
     value: Expr
 
@@ -325,7 +319,7 @@ class Block(Expr):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class LetStatement(BaseNode):
+class LetStatement(Node):
     """`let pattern = init;`; the pattern matches every value."""
 
     comments: tuple[str, ...] = ()
@@ -335,7 +329,7 @@ class LetStatement(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class ExprStatement(BaseNode):
+class ExprStatement(Node):
     """`expr;`: an expression run for its effect, which is unit."""
 
     comments: tuple[str, ...] = ()
@@ -359,7 +353,7 @@ class MatchExpr(Expr):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class MatchArm(BaseNode):
+class MatchArm(Node):
     comments: tuple[str, ...] = ()
     pattern: Pattern
     body: Expr
@@ -384,7 +378,7 @@ class LambdaExpr(Expr):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class LambdaParam(BaseNode):
+class LambdaParam(Node):
     name: str
     type: Expr | None = None
 
@@ -489,7 +483,7 @@ class FnType(Expr):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Param(BaseNode):
+class Param(Node):
     name: str
     type: Expr
 
@@ -500,7 +494,7 @@ class Param(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class Pattern(BaseNode):
+class Pattern(Node):
     pass
 
 
@@ -543,7 +537,7 @@ class StructPattern(Pattern):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class FieldPattern(BaseNode):
+class FieldPattern(Node):
     """`name = pattern`, or `name` alone to bind the field to its own name."""
 
     name: str

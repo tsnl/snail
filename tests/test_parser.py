@@ -11,7 +11,7 @@ from typing import cast
 
 from test_backend import HAS_TOOLS
 
-from snail import ast, feedback
+from snail import ast, feedback, tree
 from snail.parser import ParseError, Parser
 
 __all__ = ["ParserTests"]
@@ -1211,7 +1211,7 @@ def in_def(body: str) -> str:
     return f"def f(): unit = {body};"
 
 
-def written(node: ast.BaseNode) -> str:
+def written(node: tree.Node) -> str:
     """The text a node on one line is parsed from."""
     beg, end = node.loc.span.beg, node.loc.span.end
     assert beg.line == end.line

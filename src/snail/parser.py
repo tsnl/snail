@@ -11,7 +11,7 @@ from typing import cast
 import tree_sitter
 import tree_sitter_snail
 
-from . import ast, feedback, modules, vocab
+from . import ast, feedback, modules, tree, vocab
 from .excepts import UserError
 
 __all__ = ["ParseError", "Parser"]
@@ -373,7 +373,7 @@ class Builder:
             trailing_comma=written(group, "trailing_comma"),
         )
 
-    def commented[T: ast.BaseNode](self, node: tree_sitter.Node, built: T) -> T:
+    def commented[T: tree.Node](self, node: tree_sitter.Node, built: T) -> T:
         """A node with the lines of the comment above it, if one is."""
         lines = self.comments.get(node.id)
         return built if lines is None else replace(built, comments=lines)
