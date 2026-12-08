@@ -419,6 +419,12 @@ class BackendTests(unittest.TestCase):
                 "def Box(T: Type) := struct { value: T }; for[T: Type] def grow(x: T): unit = grow(Box { value = x }); def main(): unit = grow(1);",
                 "specialization-limit",
             ),
+            (
+                "struct Pair<T: Any> { a: T, b: T } "
+                "enum Nest<T: Any> = Leaf { v: T } | More { x: &Nest<Pair<T>> } "
+                "struct Main impl Main = def main() = let n: Nest<Int32> = Nest.Leaf { v = 1 } in ()",
+                "specialization-limit",
+            ),
         )
         for text, id_ in cases:
             with self.subTest(text=text):

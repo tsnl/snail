@@ -73,13 +73,21 @@ class Program:
     """Everything lowered so far, and the specializations still to lower.
 
     This is the pass's one mutable object. Its caches are keyed by name, and a
-    call requests a specialization that `lower_requested` lowers later.
+    call requests a specialization that `lower_requested` lowers later; so is
+    the body of a function the compiler writes made after it is named.
     """
 
     context: Context
     elaborated: mir.Program
     functions: dict[str, lir.Function] = field(default_factory=dict)
-    started: set[str] = field(default_factory=set)
+    # How many specializations are lowered, and how many functions the
+    # compiler writes: a type that grows without end stops at a bound.
+    specialized: int = 0
+    generated: int = 0
+    # The functions the compiler writes whose bodies are still to make.
+    generating: list[tuple[str, Callable[[], lir.Expr]]] = field(
+        default_factory=lambda: list[tuple[str, Callable[[], lir.Expr]]]()
+    )
     # The module's data: each text literal's address, and the bytes so far.
     texts: dict[bytes, int] = field(default_factory=dict)
     blocks: dict[bytes, int] = field(default_factory=dict)
@@ -104,20 +112,24 @@ class Program:
         self.pending.append(specialization)
 
     def lower_requested(self) -> None:
-        while self.pending:
-            specialization = self.pending.pop()
-            if specialization.name not in self.started:
+        """Lower each specialization requested, and make the body of each
+        function the compiler writes, until none is left of either."""
+        while self.pending or self.generating:
+            if self.generating:
+                name, body = self.generating.pop()
+                self.functions[name] = replace(self.functions[name], body=body())
+            elif (specialization := self.pending.pop()).name not in self.functions:
                 self.lower_specialization(specialization)
 
     def lower_specialization(self, specialization: Specialization) -> None:
-        if len(self.started) == SPECIALIZATION_LIMIT:
+        self.specialized += 1
+        if self.specialized > SPECIALIZATION_LIMIT:
             raise TypeCheckError(
                 specialization.method.node.loc,
                 "specialization-limit",
                 f"more than {SPECIALIZATION_LIMIT} specializations;"
                 " does a generic method call itself at a growing type?",
             )
-        self.started.add(specialization.name)
         self.functions[specialization.name] = self.lower_method(specialization)
 
     def lower_entry(self) -> None:
@@ -127,6 +139,7 @@ class Program:
         self.request_specialization(root)
         self.lower_requested()
         self.export_main(root.name, function.result)
+        self.lower_requested()
 
     def lower_method(self, specialization: Specialization) -> lir.Function:
         method, function = specialization.method, specialization.function
@@ -334,11 +347,19 @@ class Program:
         self, name: str, taken: tuple[lir.Local, ...], body: Callable[[], lir.Expr]
     ) -> str:
         """Define a function the compiler writes, unless it is there. It is
-        named before its body is made: a type may reach itself through an
-        array or a box."""
+        named now and its body made later: a type may reach itself, or ever
+        larger types, through an array or a box."""
         if name not in self.functions:
+            self.generated += 1
+            if self.generated > SPECIALIZATION_LIMIT:
+                raise TypeCheckError(
+                    self.elaborated.main.node.loc,
+                    "specialization-limit",
+                    f"more than {SPECIALIZATION_LIMIT} functions to keep and drop"
+                    " blocks; does a type hold a box of a type that grows?",
+                )
             self.functions[name] = lir.Function(name, taken, lir.Empty(), lir.Nothing())
-            self.functions[name] = lir.Function(name, taken, lir.Empty(), body())
+            self.generating.append((name, body))
         return name
 
     def blocks_body(self, verb: Verb, type_: types.Type, at: lir.Local) -> lir.Expr:
