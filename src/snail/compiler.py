@@ -62,7 +62,8 @@ class Session:
 
     @cached_property
     def bundle(self) -> dist.Bundle:
-        return dist.build(self.wat, self.output, self.config.target)
+        _ = self.wat
+        return dist.build(self.output, self.config.target)
 
     @cached_property
     def wat(self) -> str:

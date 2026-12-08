@@ -4,7 +4,6 @@ import html
 import json
 import shutil
 import subprocess
-import tempfile
 import textwrap
 import webbrowser
 from contextlib import suppress
@@ -24,18 +23,14 @@ __all__ = ["FEATURES", "Bundle", "ToolFailed", "build", "execute", "output_file"
 #
 
 
-def build(
-    wat: str,
-    output: Path,
-    target: vocab.Target,
-) -> Bundle:
-    """Write <output>.wasm, the target's runtime modules, and an entry beside them.
+def build(output: Path, target: vocab.Target) -> Bundle:
+    """Assemble <output>.wat into <output>.wasm, and write the target's runtime
+    modules and an entry beside it.
 
     The entry is main.mjs for NodeJS and <output>.html for the browser.
     """
-    output.parent.mkdir(parents=True, exist_ok=True)
     wasm_path = output_file(output, ".wasm")
-    assemble(wat, wasm_path)
+    assemble(output_file(output, ".wat"), wasm_path)
     copy_runtime(output, target)
     start = START.format(target=target, wasm=json.dumps("./" + wasm_path.name))
     return Bundle(wasm_path, write_entry(output, target, start))
@@ -78,13 +73,8 @@ FEATURES = (
 )
 
 
-def assemble(wat: str, wasm_path: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="snail-") as directory:
-        source = Path(directory) / "input.wat"
-        binary = Path(directory) / "input.wasm"
-        source.write_text(wat)
-        run(("wasm-as", str(source), "-o", str(binary), *FEATURES))
-        run(("wasm-opt", str(binary), "-o", str(wasm_path), "-O1", *FEATURES))
+def assemble(wat_path: Path, wasm_path: Path) -> None:
+    run(("wasm-opt", str(wat_path), "-o", str(wasm_path), "-O1", *FEATURES))
 
 
 def copy_runtime(output: Path, target: vocab.Target) -> None:

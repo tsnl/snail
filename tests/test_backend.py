@@ -33,9 +33,9 @@ from snail.parser import ParseError
 __all__ = ["BackendTests"]
 
 
-WASM_AS = shutil.which("wasm-as")
+WASM_OPT = shutil.which("wasm-opt")
 NODE = shutil.which("node")
-HAS_TOOLS = all(shutil.which(name) for name in ("wasm-as", "wasm-opt", "node"))
+HAS_TOOLS = WASM_OPT is not None and NODE is not None
 ARCHES: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
 
 #
@@ -2996,19 +2996,13 @@ class BackendTests(unittest.TestCase):
 def execute(session: Session, host: str = "") -> str:
     """Run a session's `main` and answer what it answers. `host` is more
     imports, as the methods of a JavaScript object; they may read `instance`."""
-    assert WASM_AS is not None and NODE is not None
+    assert WASM_OPT is not None and NODE is not None
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
         wat, binary = path / "input.wat", path / "input.wasm"
         wat.write_text(session.wat)
         subprocess.run(
-            (
-                WASM_AS,
-                str(wat),
-                "-o",
-                str(binary),
-                *dist.FEATURES,
-            ),
+            (WASM_OPT, str(wat), "-o", str(binary), *dist.FEATURES),
             check=True,
             capture_output=True,
             text=True,

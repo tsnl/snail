@@ -16,10 +16,9 @@ every construct to be a feature introduced in Python 3.14.
 
 ## Compile and run
 
-Put Binaryen's `wasm-as` and `wasm-opt` on `PATH`. Node must support tail
-calls, and 64-bit memories for `--arch wasm64`. The compiler takes a source
-file. The program starts at that file's own `main`, `def main(): unit = ...;`,
-which takes nothing:
+Put Binaryen's `wasm-opt` on `PATH`. Node must support tail calls, and 64-bit
+memories for `--arch wasm64`. The compiler takes a source file. The program
+starts at that file's own `main`, `def main(): unit = ...;`, which takes nothing:
 
 ```sh
 uv run snail build examples/hello_world.snail
@@ -404,8 +403,8 @@ the library's source, and carries only the functions and methods it reaches.
   over scalars and addresses in one linear memory. It is written to `<stem>.lir`.
 - `wasm.py` prints that IR as Wasm text, with the allocator and the counting of
   owners, which are Wasm too: nothing in the runtime allocates.
-- `dist.py` assembles and optimizes the module with Binaryen and writes the
-  bundle.
+- `dist.py` assembles and optimizes `<stem>.wat` with Binaryen and writes
+  the bundle.
 
 `doc/linear-memory.md` says how values are laid out, how calls pass them on a
 stack of frames and still make tail calls, and how owners are counted.
