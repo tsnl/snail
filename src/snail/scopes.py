@@ -688,6 +688,28 @@ class Cast:
     receiver: types.Type
 
 
+def lookup_type(scope: Scope, name: str, loc: Loc) -> types.Type | types.Declaration:
+    if name not in scope:
+        raise UserError(loc, "missing-symbol", f"unknown type {name!r}")
+    return scope[name]
+
+
+@dataclass(frozen=True)
+class Layout:
+    size: int
+    align: int
+
+    @property
+    def stride(self) -> int:
+        """How far apart two of these are in an array."""
+        return lir.round_up(self.size, self.align)
+
+
+#
+# Method lookup and Pod
+#
+
+
 def builtin_methods(receiver: types.Type) -> tuple[Builtin, ...]:
     match receiver:
         case types.PrimitiveType(name="string"):
@@ -747,23 +769,6 @@ def ambiguous_method_error(
         "ambiguous-method",
         f"{types.describe(receiver)}.{name} is ambiguous: {places}",
     )
-
-
-def lookup_type(scope: Scope, name: str, loc: Loc) -> types.Type | types.Declaration:
-    if name not in scope:
-        raise UserError(loc, "missing-symbol", f"unknown type {name!r}")
-    return scope[name]
-
-
-@dataclass(frozen=True)
-class Layout:
-    size: int
-    align: int
-
-    @property
-    def stride(self) -> int:
-        """How far apart two of these are in an array."""
-        return lir.round_up(self.size, self.align)
 
 
 #
