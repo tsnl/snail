@@ -114,6 +114,7 @@ SP = '$"@sp"'
 HEAP = '$"@heap"'
 BASE = '$"@base"'
 RESULT = '$"@result"'
+LEAVE_FRAME = f"(global.set {SP} (local.get {BASE}))"
 
 # The allocator and the counting of owners. `p` is the pointer type, `word`
 # its size in bytes, `bits` in bits, `shift` the log of `word`, `header` the
@@ -272,11 +273,10 @@ def framed(
 ) -> tuple[tuple[str, ...], dict[str, lir.Type]]:
     """A body that takes a frame and gives it back, keeping the result that
     is on Wasm's stack; and the locals that needs."""
-    leave = f"(global.set {SP} (local.get {BASE}))"
     base: dict[str, lir.Type] = {"@base": lir.Scalar(context.pointer)}
     if isinstance(result, lir.Empty):
-        return (*enter_frame(context), *body, leave), base
-    kept = (f"(local.set {RESULT})", leave, f"(local.get {RESULT})")
+        return (*enter_frame(context), *body, LEAVE_FRAME), base
+    kept = (f"(local.set {RESULT})", LEAVE_FRAME, f"(local.get {RESULT})")
     return (*enter_frame(context), *body, *kept), {**base, "@result": result}
 
 
@@ -374,8 +374,7 @@ def framed_tail_call(
         isinstance(o, lir.Local | lir.Const | lir.Frame | lir.Nothing)
         for o in (*expr.arguments, *index)
     )
-    leave = f"(global.set {SP} (local.get {BASE}))"
-    return leave, one_instruction(expr, True, context)
+    return LEAVE_FRAME, one_instruction(expr, True, context)
 
 
 def call_instruction(
