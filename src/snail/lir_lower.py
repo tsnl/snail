@@ -970,7 +970,7 @@ class Program:
         box = lir.Local(site, self.pointer)
         writes, slot = self.new_span(slots, box, 0, join.total)
         made = lir.Call("@alloc_bytes", (join.total,), self.pointer)
-        copies = join.copies(box, len(values))
+        copies = join.copies(box)
         filled = lir.Let(box.name, made, effects_then_value((*copies, *writes), slot))
         return let_each(join.bindings(values), filled)
 
@@ -1225,11 +1225,12 @@ class TextJoin:
         )
         return (*held, *starts, (self.total, self.end(len(values) - 1)))
 
-    def copies(self, box: lir.Local, count: int) -> tuple[lir.Expr, ...]:
+    def copies(self, box: lir.Local) -> tuple[lir.Expr, ...]:
         program = self.program
         bytes_ = program.offset_address(box, program.boxed_array_header)
         first = self.copy_literal(0, bytes_, lir.Const(program.pointer, 0))
-        rest = (self.copy_value(index, bytes_) for index in range(count))
+        values = range(len(self.literals) - 1)
+        rest = (self.copy_value(index, bytes_) for index in values)
         return first + tuple(copy for copies in rest for copy in copies)
 
     def copy_literal(
