@@ -30,7 +30,7 @@ def main() -> None:
             case "build":
                 config = config_of(args)
                 build(parser, config)
-                print(config.output_directory)
+                print(dist.entry(config.output, "nodejs"))
             case "run":
                 config = config_of(args)
                 build(parser, config)

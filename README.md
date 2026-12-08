@@ -29,13 +29,13 @@ uv run snail run examples/hello_world.snail --arch wasm64
 
 `build` writes a bundle to a directory of the program's own,
 `build/snail/<stem>-<digest>/`, named by the source file's stem and a digest of
-its path, and prints the directory. The bundle is `<stem>.wasm`, the runtime,
-and an entry point for each target: `main.mjs` for NodeJS and `<stem>.html` for
-a browser. `run` builds the bundle and runs it under NodeJS, or with
-`--target browser` serves the page over localhost and opens the browser (Ctrl-C
-to stop). `--arch` says how wide an address is: `wasm32` (the default) or
-`wasm64`. A build empties its output directory, and writes each stage's output
-there as the stage is made, so a failure leaves only those before it:
+its path, and prints its NodeJS entry point. The bundle is `<stem>.wasm`, the
+runtime, and an entry point for each target: `main.mjs` for NodeJS and
+`<stem>.html` for a browser. `run` builds the bundle and runs it under NodeJS,
+or with `--target browser` serves the page over localhost and opens the browser
+(Ctrl-C to stop). `--arch` says how wide an address is: `wasm32` (the default)
+or `wasm64`. A build empties its output directory, and writes each stage's
+output there as the stage is made, so a failure leaves only those before it:
 `<stem>.ast` for every module of the program, `<stem>.hir`, `<stem>.mir`,
 `<stem>.lir` and `<stem>.wat`.
 

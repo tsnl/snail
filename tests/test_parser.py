@@ -1121,7 +1121,7 @@ class ParserTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 output = Path("build/snail") / f"example.part-{digest}"
-                self.assertEqual(result.stdout.strip(), str(output))
+                self.assertEqual(result.stdout.strip(), str(output / "main.mjs"))
                 # A stage's file is the whole stem, `.part` too, and its suffix.
                 suffixes = (".ast", ".hir", ".mir", ".lir", ".wat", ".wasm")
                 stages = {f"example.part{s}" for s in suffixes}

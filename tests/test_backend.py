@@ -2957,7 +2957,7 @@ class BackendTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            bundle = Path(result.stdout.strip())
+            bundle = Path(result.stdout.strip()).parent
             for name in ("hello.wasm", "main.mjs", "hello.html"):
                 self.assertTrue((bundle / name).is_file(), name)
 

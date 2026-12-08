@@ -16,7 +16,15 @@ from urllib.parse import quote
 
 from . import feedback
 
-__all__ = ["FEATURES", "Target", "ToolFailed", "build", "execute", "output_file"]
+__all__ = [
+    "FEATURES",
+    "Target",
+    "ToolFailed",
+    "build",
+    "entry",
+    "execute",
+    "output_file",
+]
 
 
 #
