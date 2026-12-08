@@ -127,12 +127,6 @@ impl &T: PartialEq {
 for[T: Eq]
 impl &T: Eq {}
 
-for[T: PartialEq]
-def equal_spans_from(left: Span(T), right: Span(T), index: usize): bool = if (index == left.len()) { true } else { left[index] == right[index] and equal_spans_from(left, right, index + 1) };
-
-for[T: PartialEq, n: usize]
-def equal_arrays_from(left: Arr(T, n), right: Arr(T, n), index: usize): bool = if (index == n) { true } else { left[index] == right[index] and equal_arrays_from(left, right, index + 1) };
-
 # Plain old data: a type that is its bytes and nothing else. Every pattern of
 # bits is one of its values, and no byte of it is padding or an address.
 #
@@ -242,3 +236,9 @@ impl f32: Display {
 impl f64: Display {
     def display(self): string = float64(self);
 }
+
+for[T: PartialEq]
+def equal_spans_from(left: Span(T), right: Span(T), index: usize): bool = if (index == left.len()) { true } else { left[index] == right[index] and equal_spans_from(left, right, index + 1) };
+
+for[T: PartialEq, n: usize]
+def equal_arrays_from(left: Arr(T, n), right: Arr(T, n), index: usize): bool = if (index == n) { true } else { left[index] == right[index] and equal_arrays_from(left, right, index + 1) };

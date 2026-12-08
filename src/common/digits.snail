@@ -42,12 +42,6 @@ def unsigned(value: u64): string = {
     string(digits.span().subspan(20 - count, count))
 };
 
-# 0 has one digit.
-def digit_count(value: u64): usize = if (value < 10) { 1 } else { 1 + digit_count(value / 10) };
-
-# The digit of an integer at a power of ten, as its ASCII byte.
-def digit(value: u64, power: u64): u8 = u8(value / power % 10) + 48;
-
 # An f64 in decimal: the fewest digits that read back as the same
 # value, spelled as JavaScript spells a number.
 def float64(value: f64): string = {
@@ -64,6 +58,12 @@ def float32(value: f32): string = {
     let mantissa = u64(bits & 8388607);
     float(bits >> 31 == 1, mantissa, i32(bits >> 23 & 255), 23, 127)
 };
+
+# 0 has one digit.
+def digit_count(value: u64): usize = if (value < 10) { 1 } else { 1 + digit_count(value / 10) };
+
+# The digit of an integer at a power of ten, as its ASCII byte.
+def digit(value: u64, power: u64): u8 = u8(value / power % 10) + 48;
 
 # A float in decimal, from its sign and its mantissa and exponent fields;
 # `width` and `bias` are as `shortest` takes them. An exponent of all
