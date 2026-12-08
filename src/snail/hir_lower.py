@@ -30,7 +30,6 @@ from .scopes import (
     resolve_type,
     rigid_declared_type,
     signature_scope,
-    with_supertraits,
 )
 from .typer import (
     Callee,
@@ -131,11 +130,8 @@ class Program:
         context.layout(type_)
 
     def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
-        """A trait's methods. What it names as its supertraits are traits,
-        whether or not it has a method to type at them."""
         trait = module.visible[node.name]
         assert isinstance(trait, types.TraitDecl)
-        with_supertraits(trait)
         for d in node.body:
             self.functions[d] = self.lower_def(trait, d)
 

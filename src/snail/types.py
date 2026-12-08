@@ -277,7 +277,11 @@ class EnumDecl(NamedDecl[ast.Enum]):
 
 @dataclass(frozen=True, eq=False)
 class TraitDecl(NamedDecl[ast.Trait]):
+    """A trait. Declaring fills `supertraits` once every name is visible:
+    each trait it requires, and each one those require."""
+
     methods: Mapping[str, ast.Def]
+    supertraits: list[TraitDecl] = field(default_factory=lambda: list[TraitDecl]())
 
 
 @dataclass(frozen=True, eq=False)

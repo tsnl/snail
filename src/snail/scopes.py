@@ -67,13 +67,16 @@ def declare(parsed: tuple[ast.Module, ...], pointer: lir.Scalar) -> Context:
     )
     own = {m.name: declare_names(m) for m in declared}
     declare_visible_names(declared, own)
+    every = tuple(d for names in own.values() for d in names.values())
+    for trait in every:
+        if isinstance(trait, types.TraitDecl):
+            trait.supertraits.extend(resolve_supertraits(trait))
     written = tuple(
         declare_impl(node, m)
         for m in declared
         for node in m.node.definitions
         if isinstance(node, ast.Impl)
     )
-    every = tuple(d for names in own.values() for d in names.values())
     fields = {d: declared_fields(d) for d in every if isinstance(d, types.StructDecl)}
     cases = {d: declared_cases(d) for d in every if isinstance(d, types.EnumDecl)}
     modules_by_name = {m.name: m for m in declared}
@@ -342,7 +345,7 @@ class Context:
         assert trait is not None
         if trait is pod and impl.module is not pod.module:
             self.require_pod(impl)
-        for super_ in supertraits(trait):
+        for super_ in trait.supertraits:
             if not self.implements(impl.head, super_):
                 raise TypeCheckError(
                     impl.node.loc,
@@ -1271,10 +1274,10 @@ def type_parameter(formal: ast.Formal, module: types.Module) -> types.ParamType:
 
 
 def with_supertraits(trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
-    return (trait, *supertraits(trait))
+    return (trait, *trait.supertraits)
 
 
-def supertraits(trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
+def resolve_supertraits(trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
     found: dict[types.TraitDecl, None] = {}
     pending = [trait_named(n, trait.module.visible) for n in trait.node.supers]
     while pending:
