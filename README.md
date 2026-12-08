@@ -10,9 +10,9 @@ explicit and inferred `Any` are reported as errors.
 
 Run `make format` to format Python files, or `uv run ruff check --fix .` to apply
 safe lint fixes. Modernization fixes that Ruff considers unsafe require manual
-review before applying `--unsafe-fixes`. Run `make typecheck` for type checking
-alone. Ruff enforces modern syntax where it has a rule; it does not require
-every construct to be a feature introduced in Python 3.14.
+review before applying `--unsafe-fixes`. Run `uv run basedpyright` for type
+checking alone. Ruff enforces modern syntax where it has a rule; it does not
+require every construct to be a feature introduced in Python 3.14.
 
 ## Compile and run
 
@@ -296,8 +296,8 @@ one that is not a single number is in the module's data, so reading it copies
 nothing and builds nothing, where an array literal in a function is built each
 time it is evaluated. For now a const's value is a literal: a number, or an
 array or a record of literals, nested as deep as needed. Its type is stated,
-and is `Pod`. In a body, a parameter, a field or a `let` of the same name comes
-first, and so does a const parameter.
+and is `Pod`. In a body, a local of the same name (a parameter, a `let` or a
+name a pattern binds) comes first, and so does a const parameter.
 
 Recursion is the only loop. A call in tail position does not grow the stack, so
 a loop over many values is written as one: it passes what it has so far to the
@@ -399,9 +399,10 @@ the library's source, and carries only the functions and methods it reaches.
 - `lir_lower.py` starts from that `main` and lowers each function and method a
   call reaches, once per set of type arguments: a type stands in the place of
   each type parameter, every value is laid out in memory, and owning becomes
-  counts and frees. What it reports depends on a layout: a type that holds
-  itself, a cast between two sizes. `builtins.py` holds the primitive types'
-  representations, operators and conversions.
+  counts and frees. What it reports depends on what each type parameter stands
+  for: a cast between two sizes, and a generic method or type that grows
+  without end (`specialization-limit`). `builtins.py` holds the primitive
+  types' representations, operators and conversions.
 - `lir.py` is the lowered program: functions whose bodies are expression trees
   over scalars and addresses in one linear memory. It is written to `<stem>.lir`.
 - `wasm.py` prints that IR as Wasm text, with the allocator and the counting of
