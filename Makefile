@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := default
 
-.PHONY: default sync tree-sitter-snail check format wheel
+.PHONY: default sync tree-sitter-snail check format wheel zed-grammar-rev
 
 default: sync check
 
@@ -32,3 +32,9 @@ check: sync
 
 format:
 	uv run --locked ruff format .
+
+# Zed
+#
+
+zed-grammar-rev:
+	sed -i 's/^rev = .*/rev = "$(shell git log -1 --format=%H origin/main -- tree-sitter-snail/src)"/' editors/zed/extension.toml
