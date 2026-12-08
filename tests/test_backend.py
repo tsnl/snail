@@ -629,7 +629,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(execute(compile_text(program)), "10044007")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
-    def test_equality_and_derive(self) -> None:
+    def test_equality_is_automatic(self) -> None:
         program = textwrap.dedent("""\
             def Point := struct
             { x: i32
@@ -2667,7 +2667,7 @@ class BackendTests(unittest.TestCase):
             "show(match (E.A { value = 3 }) { E.A => 1, E.B => 2 })": "1\n",
             # A text pattern compares with `eq`.
             'show(match ("b") { "a" => 1, "b" => 2, _ => 3 })': "2\n",
-            # The derived `eq` of an enum of one case has no arm for another.
+            # The automatic `eq` of an enum of one case has no arm for another.
             "{ show(One.Only { value = 1 } == One.Only { value = 1 }); show(One.Only { value = 1 } == One.Only { value = 2 }) }": "true\nfalse\n",
         }
         for body, expected in cases.items():
