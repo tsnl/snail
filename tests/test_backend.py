@@ -387,6 +387,26 @@ class BackendTests(unittest.TestCase):
                 "for[T: Type] def f(p: &T): unit = (); def main(): unit = f(1);",
                 "type-mismatch",
             ),
+            # Any other difference is found once the type arguments are
+            # inferred and their bounds hold.
+            (
+                "for[T: Type] def f(x: i32): Arr(T, 0) = []; def main(): unit = { let a = f(true); () };",
+                "cannot-infer",
+            ),
+            (
+                "def I := trait { def f(self): i32; }; for[T: I] def g(x: T, y: i32): unit = (); def main(): unit = g(1, true);",
+                "unsatisfied-bound",
+            ),
+            (
+                "def I := trait { def f(self): i32; }; def S := struct {}; def B(T: I) := struct { x: T, y: i32 }; def main(): unit = { let b = B { x = S {}, y = true }; () };",
+                "unsatisfied-bound",
+            ),
+            # The type expected teaches the type arguments it can, though
+            # another part of it differs.
+            (
+                "def Pair(A: Type, B: Type) := struct { a: A, b: B }; for[T: Type] def mk(): Pair(T, i32) = mk(); def main(): unit = { let p: Pair(i64, i64) = mk(); () };",
+                "type-mismatch",
+            ),
             (
                 "def main(): unit = { let f = |x| x; () };",
                 "missing-annotation",

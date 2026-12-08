@@ -46,6 +46,7 @@ __all__ = [
     "instantiate",
     "instantiation",
     "is_closed",
+    "is_instantiable",
     "is_length",
     "parameter_names",
     "parts",
@@ -161,29 +162,31 @@ def instantiate(type_: Type, arguments: Mapping[str, Type]) -> Type:
             return type_
 
 
+def is_instantiable(type_: Type, arguments: Mapping[str, Type]) -> bool:
+    """Whether `instantiate` has a type to put in place of each parameter."""
+    return parameter_names(type_) <= arguments.keys()
+
+
 def instantiation(
     pattern: Type, actual: Type, bound: Mapping[str, Type]
-) -> Mapping[str, Type] | None:
-    """What each type parameter of a pattern stands for in a type of the
-    pattern's shape, for `instantiate` to put in its place, or None for a
-    type of another shape. The first place a parameter is met binds it, to a
-    length when it is a const parameter; one `bound` holds stays as it is."""
+) -> Mapping[str, Type]:
+    """What each type parameter of a pattern stands for in a type, for
+    `instantiate` to put in its place. The first place a parameter is met
+    binds it, to a length when it is a const parameter, and one `bound`
+    holds stays as it is; a part of another shape than the pattern's
+    teaches nothing."""
     match pattern:
-        case ParamType(name=name) if name in bound:
-            return bound
-        case ParamType(name=name):
-            return (
-                {**bound, name: actual} if pattern.const == is_length(actual) else None
-            )
-        case _ if not same_shape(pattern, actual):
-            return None
-        case _:
+        case ParamType(name=name) if name not in bound and (
+            pattern.const == is_length(actual)
+        ):
+            return {**bound, name: actual}
+        case _ if same_shape(pattern, actual):
             found = bound
             for part, given in zip(parts(pattern), parts(actual), strict=True):
                 found = instantiation(part, given, found)
-                if found is None:
-                    return None
             return found
+        case _:
+            return bound
 
 
 def same_shape(pattern: Type, actual: Type) -> bool:

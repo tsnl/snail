@@ -871,29 +871,28 @@ class Callee:
     known: Mapping[str, types.Type]
 
     def seeded(self, expected: types.Type | None) -> Callee:
-        """What the type the result is expected to have says: nothing, when
-        it is not of the result's shape."""
-        found = (
-            None
-            if expected is None
-            else types.instantiation(self.result, expected, self.known)
+        """What the type the result is expected to have says."""
+        if expected is None:
+            return self
+        return replace(
+            self, known=types.instantiation(self.result, expected, self.known)
         )
-        return self if found is None else replace(self, known=found)
 
     def expected_argument_type(self, index: int) -> types.Type | None:
         parameter = self.parameters[index]
-        if types.parameter_names(parameter) <= self.known.keys():
+        if types.is_instantiable(parameter, self.known):
             return types.instantiate(parameter, self.known)
         return None
 
     def with_argument_type(self, index: int, actual: types.Type, loc: Loc) -> Callee:
-        """What an argument's type teaches. One of another shape than its
-        parameter's is no type the parameter could stand for."""
+        """What an argument's type teaches. One that leaves a type parameter
+        of its parameter's unknown, behind a part of another shape, is no
+        type the parameter could stand for. Any other difference is found
+        once the type arguments are known and their bounds hold."""
         parameter = self.parameters[index]
         known = types.instantiation(parameter, actual, self.known)
-        if known is None:
-            wanted = self.expected_argument_type(index) or parameter
-            raise type_mismatch_error(wanted, actual, loc)
+        if not types.is_instantiable(parameter, known):
+            raise type_mismatch_error(parameter, actual, loc)
         return replace(self, known=known)
 
     def type_arguments(self, loc: Loc) -> tuple[types.Type, ...]:

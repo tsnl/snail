@@ -316,7 +316,9 @@ class Context:
         where the impl does not apply: a bound the bindings do not satisfy
         makes it so."""
         bound = types.instantiation(impl.head, receiver, {})
-        if bound is None or types.instantiate(impl.head, bound) != receiver:
+        if not types.is_instantiable(impl.head, bound):
+            return None
+        if types.instantiate(impl.head, bound) != receiver:
             return None
         if not self.bounds_hold(impl, bound):
             return None
