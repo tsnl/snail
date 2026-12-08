@@ -58,13 +58,12 @@ class Parser:
     def parse(self, module: feedback.Module) -> ast.Module:
         """Parse the supplied text without performing file I/O."""
         root = self.tree_sitter_parser.parse(module.text.encode("utf-8")).root_node
-        builder = Builder(module, place_comments(root))
         if root.has_error:
             bad = innermost_error(root)
             raise ParseError(
-                builder.loc(bad), "invalid-syntax", syntax_error_message(bad)
+                node_loc(module, bad), "invalid-syntax", syntax_error_message(bad)
             )
-        return builder.build_module(root)
+        return Builder(module, place_comments(root)).build_module(root)
 
     def _read(self, path: Path, cause: ast.Import | None) -> ast.Module:
         if path not in self.modules_by_path:
@@ -775,14 +774,7 @@ class Builder:
         return found
 
     def loc(self, node: tree_sitter.Node) -> feedback.Loc:
-        beg, end = node.start_point, node.end_point
-        return feedback.Loc(
-            self.module,
-            feedback.Span(
-                feedback.Cursor(beg.row, beg.column),
-                feedback.Cursor(end.row, end.column),
-            ),
-        )
+        return node_loc(self.module, node)
 
     @staticmethod
     def text(node: tree_sitter.Node) -> str:
@@ -806,6 +798,17 @@ def article(word: str) -> str:
 
 def written(node: tree_sitter.Node, name: str) -> bool:
     return node.child_by_field_name(name) is not None
+
+
+def node_loc(module: feedback.Module, node: tree_sitter.Node) -> feedback.Loc:
+    beg, end = node.start_point, node.end_point
+    return feedback.Loc(
+        module,
+        feedback.Span(
+            feedback.Cursor(beg.row, beg.column),
+            feedback.Cursor(end.row, end.column),
+        ),
+    )
 
 
 #
