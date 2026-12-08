@@ -7,7 +7,7 @@ its parameters standing for nothing, and lowered once for each set of types
 declarations compare by identity, so types are nominal.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -44,9 +44,9 @@ __all__ = [
     "Type",
     "describe",
     "instantiate",
-    "is_rigid",
-    "number",
+    "is_closed",
     "parts",
+    "record_type",
 ]
 
 
@@ -88,9 +88,13 @@ def describe(type_: Type, qualified: bool = False) -> str:
             return name
 
 
-def is_rigid(type_: Type) -> bool:
-    """Whether a type mentions a type parameter."""
-    return isinstance(type_, ParamType) or any(map(is_rigid, parts(type_)))
+def is_closed(type_: Type) -> bool:
+    """Whether a type mentions no type parameter."""
+    return not isinstance(type_, ParamType) and all(map(is_closed, parts(type_)))
+
+
+def record_type(fields: Iterable[Field]) -> RecordType:
+    return RecordType(tuple(sorted(fields, key=lambda f: f.name)))
 
 
 def parts(type_: Type) -> tuple[Type, ...]:
@@ -108,11 +112,6 @@ def parts(type_: Type) -> tuple[Type, ...]:
             return (*params, result)
         case PrimitiveType() | ParamType() | LengthType():
             return ()
-
-
-def number(length: LengthType | ParamType) -> int:
-    """The number a length is. A const parameter counts as none."""
-    return 0 if isinstance(length, ParamType) else length.value
 
 
 def instantiate(type_: Type, arguments: Mapping[str, Type]) -> Type:
@@ -194,8 +193,10 @@ type Declaration = StructDecl | EnumDecl | TraitDecl
 
 
 @dataclass(frozen=True, eq=False)
-class StructDecl:
-    node: ast.Struct
+class NamedDecl[Node: ast.Struct | ast.Enum | ast.Trait]:
+    """A struct, an enum or a trait: named by its node, in its module."""
+
+    node: Node
     module: Module
 
     @property
@@ -207,33 +208,17 @@ class StructDecl:
         return f"{self.module.name}.{self.node.name}"
 
 
-@dataclass(frozen=True, eq=False)
-class EnumDecl:
-    node: ast.Enum
-    module: Module
+class StructDecl(NamedDecl[ast.Struct]):
+    pass
 
-    @property
-    def name(self) -> str:
-        return self.node.name
 
-    @property
-    def qualified(self) -> str:
-        return f"{self.module.name}.{self.node.name}"
+class EnumDecl(NamedDecl[ast.Enum]):
+    pass
 
 
 @dataclass(frozen=True, eq=False)
-class TraitDecl:
-    node: ast.Trait
-    module: Module
+class TraitDecl(NamedDecl[ast.Trait]):
     methods: Mapping[str, ast.Def]
-
-    @property
-    def name(self) -> str:
-        return self.node.name
-
-    @property
-    def qualified(self) -> str:
-        return f"{self.module.name}.{self.node.name}"
 
 
 @dataclass(frozen=True, eq=False)
@@ -289,8 +274,8 @@ class ArrayType:
 
     @property
     def count(self) -> int:
-        """How many values the array holds."""
-        return number(self.length)
+        """How many values the array holds. A const parameter counts as none."""
+        return 0 if isinstance(self.length, ParamType) else self.length.value
 
 
 @dataclass(frozen=True)
@@ -310,13 +295,10 @@ class BoxType:
 
 @dataclass(frozen=True)
 class RecordType:
-    """A structural record; its fields are kept sorted by name."""
+    """A structural record; its fields are kept sorted by name, as
+    `record_type` sorts them."""
 
     fields: tuple[Field, ...]
-
-    def __post_init__(self) -> None:
-        if list(self.fields) != sorted(self.fields, key=lambda f: f.name):
-            raise ValueError("record fields must be sorted by name")
 
 
 @dataclass(frozen=True)

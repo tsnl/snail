@@ -311,7 +311,7 @@ class Typer:
         fields = (
             types.Field(f.name, v) for f, v in zip(node.fields, values, strict=True)
         )
-        return types.RecordType(tuple(sorted(fields, key=lambda f: f.name)))
+        return types.record_type(fields)
 
     def construction_signature(
         self, node: ast.ConstructionExpr, expected: types.Type | None, scope: Scope

@@ -280,7 +280,7 @@ class Context:
                 raise TypeCheckError(
                     loc, "unsatisfied-bound", f"{message}, which a cast requires"
                 )
-        if not (types.is_rigid(source) or types.is_rigid(target)):
+        if types.is_closed(source) and types.is_closed(target):
             was, now = self.layout(source).size, self.layout(target).size
             if was != now:
                 raise TypeCheckError(
@@ -1300,7 +1300,7 @@ def resolve_result_type(node: ast.Def, scope: Scope) -> types.Type:
 def resolve_record_type(node: ast.RecordType, scope: Scope) -> types.RecordType:
     require_unique_names(tuple((p.name, p.loc) for p in node.fields), "field")
     fields = (types.Field(p.name, resolve_type(p.type, scope)) for p in node.fields)
-    return types.RecordType(tuple(sorted(fields, key=lambda f: f.name)))
+    return types.record_type(fields)
 
 
 def resolve_named_type(
