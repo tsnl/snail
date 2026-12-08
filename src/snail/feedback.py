@@ -51,15 +51,13 @@ class Loc:
     span: Span
 
     def __repr__(self) -> str:
-        """Where the span is, from the working directory, in one-based
-        display coordinates: path:line:column-line:column."""
-        beg, end = self.span.beg, self.span.end
-        path = os.path.relpath(self.module.path)
-        return f"{path}:{beg.line + 1}:{beg.column + 1}-{end.line + 1}:{end.column + 1}"
+        """Where the span is, from the working directory:
+        path:line:column-line:column."""
+        return f"{os.path.relpath(self.module.path)}:{self.span.beg}-{self.span.end}"
 
     def as_link(self) -> str:
-        """Return path:line:column, using one-based display coordinates."""
-        return f"{self.module.path}:{self.span.beg.line + 1}:{self.span.beg.column + 1}"
+        """path:line:column."""
+        return f"{self.module.path}:{self.span.beg}"
 
 
 #
@@ -169,6 +167,10 @@ class Cursor:
 
     line: int
     column: int
+
+    def __str__(self) -> str:
+        """One-based, as an editor shows it: line:column."""
+        return f"{self.line + 1}:{self.column + 1}"
 
 
 @dataclass(frozen=True)

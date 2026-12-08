@@ -2345,4 +2345,4 @@ I32 = lir.Scalar("i32")
 def binding_site(name: str, loc: Loc) -> str:
     """Name a local by where it is bound. A site may bind in one function
     more than once, as `f(1)(2)` does, and the emitter numbers them apart."""
-    return f"{name}@{loc.span.beg.line + 1}:{loc.span.beg.column + 1}"
+    return f"{name}@{loc.span.beg}"
