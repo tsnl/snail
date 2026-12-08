@@ -4,8 +4,8 @@ go of (mir.py).
 
 One walk of a typed body, `Body`, visits each expression's parts and hands
 what they came to to the `Owner`, which answers the expression's elaborated
-form. A method is elaborated whether or not `main` reaches it, once for each
-way a call passes it its arguments.
+form. Each method `main` reaches is elaborated, once for each way a call
+passes it its arguments.
 """
 
 import dataclasses
@@ -15,6 +15,7 @@ from functools import partial, reduce
 from typing import TypeIs, cast
 
 from . import ast, hir, mir, types
+from .excepts import UserError
 from .scopes import Builtin, Context, Method
 
 __all__ = ["lower"]
@@ -26,15 +27,34 @@ __all__ = ["lower"]
 
 
 def lower(context: Context, typed: hir.Program) -> mir.Program:
+    main = entry_main(context)
     program = Program(context, typed)
-    definitions = reversed(tuple(typed.functions))
-    program.pending.extend((definition, ()) for definition in definitions)
+    program.pending.append((main.node, ()))
     program.lower_requested()
     constants = {
         declared: program.lower_constant(value)
         for declared, value in typed.constants.items()
     }
-    return mir.Program(program.functions, constants)
+    return mir.Program(main, program.functions, constants)
+
+
+#
+# The entry
+#
+
+
+def entry_main(context: Context) -> Method:
+    """The entry's own function `main`, which takes nothing."""
+    module = context.entry
+    main = module.functions.get("main")
+    if main is None or main.impl.module is not module:
+        message = "a program starts at its own main: def main(): unit = ..;"
+        raise UserError(module.node.loc, "invalid-entry", message)
+    node = main.node
+    if node.formals or node.params or node.link_name is not None:
+        message = "main takes no arguments and no type parameters"
+        raise UserError(node.loc, "invalid-entry", message)
+    return context.function(main)
 
 
 #

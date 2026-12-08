@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 
 from . import builtins, lir, mir, types
-from .excepts import TypeCheckError, UserError
+from .excepts import TypeCheckError
 from .feedback import Loc
 from .scopes import Builtin, Context, Layout, Method, round_up
 
@@ -28,7 +28,7 @@ __all__ = ["lower"]
 
 def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
     program = Program(context, elaborated)
-    program.lower_entry(entry_main(context))
+    program.lower_entry()
     return lir.Executable(
         tuple(program.functions.values()),
         tuple(program.statics),
@@ -36,20 +36,6 @@ def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
         program.pointer.valtype,
         program.data_end,
     )
-
-
-def entry_main(context: Context) -> Method:
-    """The entry's own function `main`, which takes nothing."""
-    module = context.entry
-    main = module.functions.get("main")
-    if main is None or main.impl.module is not module:
-        message = "a program starts at its own main: def main(): unit = ..;"
-        raise UserError(module.node.loc, "invalid-entry", message)
-    node = main.node
-    if node.formals or node.params or node.link_name is not None:
-        message = "main takes no arguments and no type parameters"
-        raise UserError(node.loc, "invalid-entry", message)
-    return context.function(main)
 
 
 @dataclass(frozen=True)
@@ -133,7 +119,8 @@ class Program:
         self.started.add(specialization.name)
         self.functions[specialization.name] = self.lower_method(specialization)
 
-    def lower_entry(self, main: Method) -> None:
+    def lower_entry(self) -> None:
+        main = self.elaborated.main
         function = self.elaborated.functions[main.node, ()]
         root = Specialization(function, main, ())
         self.request_specialization(root)

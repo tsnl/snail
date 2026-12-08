@@ -68,9 +68,10 @@ def format_mir(program: Program) -> str:
 
 @dataclass(frozen=True)
 class Program:
-    """Every method, by its definition and by which of its arguments it is
-    lent, and every const's value by its declaration."""
+    """Every method `main` reaches, by its definition and by which of its
+    arguments it is lent, and every const's value by its declaration."""
 
+    main: Method
     functions: Mapping[tuple[ast.Def, tuple[bool, ...]], Function]
     constants: Mapping[ast.Constant, Expr]
 

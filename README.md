@@ -388,17 +388,18 @@ the library's source, and carries only the functions and methods it reaches.
   call names. Every declaration is lowered where it is written, with its type
   parameters standing for nothing, which reports every type error. Nothing
   only checks. It is written to `<stem>.hir`.
-- `mir_lower.py` works out who owns each value, and writes it into the tree
-  of `mir.py`: where a value is handed on, where it counts one more owner,
+- `mir_lower.py` finds the entry's `main`, and for each function and method a
+  call from it reaches works out who owns each value, and writes it into the
+  tree of `mir.py`: where a value is handed on, where it counts one more owner,
   where it is let go of, and which arguments a call is only lent. A method is
   still one tree for every type it is called at. It is written to
   `<stem>.mir`.
-- `lir_lower.py` starts from the entry's `main` and lowers each function and
-  method a call reaches, once per set of type arguments: a type stands in the
-  place of each type parameter, every value is laid out in memory, and owning
-  becomes counts and frees. What it reports depends on a layout: a type that
-  holds itself, a cast between two sizes. `builtins.py` holds the primitive
-  types' representations, operators and conversions.
+- `lir_lower.py` starts from that `main` and lowers each function and method a
+  call reaches, once per set of type arguments: a type stands in the place of
+  each type parameter, every value is laid out in memory, and owning becomes
+  counts and frees. What it reports depends on a layout: a type that holds
+  itself, a cast between two sizes. `builtins.py` holds the primitive types'
+  representations, operators and conversions.
 - `lir.py` is the lowered program: functions whose bodies are expression trees
   over scalars and addresses in one linear memory. It is written to `<stem>.lir`.
 - `wasm.py` prints that IR as Wasm text, with the allocator and the counting of
