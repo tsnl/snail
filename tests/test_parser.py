@@ -263,6 +263,7 @@ class ParserTests(unittest.TestCase):
             "impl A { def f: i32 = 1; }",
             "def Box(self) := struct {};",
             "def f(self): i32 = 1;",
+            'extern def f(self): i32 from "x";',
         )
 
     def test_every_name_is_one_kind_of_identifier(self) -> None:

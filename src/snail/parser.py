@@ -137,8 +137,6 @@ class Builder:
         match node.type:
             case "impl":
                 return self.impl(node)
-            case "extern_def":
-                return self.extern_def(node)
             case _ if body is not None and declares(node, body):
                 return self.declaration(node, body)
             case _ if node.child_by_field_name("params") is None:
