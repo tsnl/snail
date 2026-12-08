@@ -168,7 +168,9 @@ def is_instantiable(type_: Type, arguments: Mapping[str, Type]) -> bool:
 
 
 def instantiation(
-    pattern: Type, actual: Type, bound: Mapping[str, Type]
+    pattern: Type,
+    actual: Type,
+    bound: Mapping[str, Type],
 ) -> Mapping[str, Type]:
     """What each type parameter of a pattern stands for in a type, for
     `instantiate` to put in its place. The first place a parameter is met

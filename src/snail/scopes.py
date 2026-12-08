@@ -161,7 +161,10 @@ class Context:
         )
 
     def builtin_candidates(
-        self, receiver: types.Type, name: str, only: types.TraitDecl | None
+        self,
+        receiver: types.Type,
+        name: str,
+        only: types.TraitDecl | None,
     ) -> tuple[Builtin | Cast, ...]:
         found = next((m for m in builtin_methods(receiver) if m.name == name), None)
         pod = self.prelude_trait("Pod")
@@ -251,7 +254,10 @@ class Context:
         )
 
     def instantiate_method(
-        self, method: Method, arguments: Mapping[str, types.Type], loc: Loc
+        self,
+        method: Method,
+        arguments: Mapping[str, types.Type],
+        loc: Loc,
     ) -> Method:
         """A method at what its caller's type parameters stand for. What a
         bound promised comes from the impl of its trait for the receiver:
@@ -297,7 +303,10 @@ class Context:
         return Builtin("cast", source, target)
 
     def impl_method(
-        self, impl: types.ImplDecl, receiver: types.Type, name: str
+        self,
+        impl: types.ImplDecl,
+        receiver: types.Type,
+        name: str,
     ) -> tuple[Method, ...]:
         inherited = impl.trait.methods.get(name) if impl.trait else None
         node = impl.methods.get(name) or inherited
@@ -307,7 +316,9 @@ class Context:
         return () if bindings is None else (Method(receiver, node, impl, bindings),)
 
     def match_impl(
-        self, impl: types.ImplDecl, receiver: types.Type
+        self,
+        impl: types.ImplDecl,
+        receiver: types.Type,
     ) -> tuple[tuple[str, types.Type], ...] | None:
         """Bind the impl's type parameters to the receiver, or answer None
         where the impl does not apply: a bound the bindings do not satisfy
@@ -515,7 +526,8 @@ class Context:
         return None
 
     def layout_in_sequence(
-        self, sequence: tuple[types.Type, ...]
+        self,
+        sequence: tuple[types.Type, ...],
     ) -> tuple[tuple[int, ...], Layout]:
         """Where each of some values sits when they are stored one after
         another, each at its own alignment, and the layout of the whole."""
@@ -546,7 +558,8 @@ class Context:
                 return ()
 
     def held_fields(
-        self, type_: types.StructType | types.EnumType
+        self,
+        type_: types.StructType | types.EnumType,
     ) -> tuple[types.Field, ...]:
         """A struct's fields, or the fields of every case of an enum."""
         if isinstance(type_, types.StructType):
@@ -554,7 +567,9 @@ class Context:
         return tuple(f for _, fields in self.cases(type_) for f in fields)
 
     def case_fields(
-        self, type_: types.Type, tag: int | None
+        self,
+        type_: types.Type,
+        tag: int | None,
     ) -> tuple[types.Field, ...]:
         """The fields of a struct or a record, or of one case of an enum."""
         if tag is None:
@@ -643,7 +658,8 @@ class Method:
         return module_of(self.trait or self.home)
 
     def type_arguments(
-        self, arguments: tuple[types.Type, ...]
+        self,
+        arguments: tuple[types.Type, ...],
     ) -> Mapping[str, types.Type]:
         """What each type parameter in the method's body stands for at its type
         arguments: the impl's, the method's own, and in a trait's own method
@@ -885,7 +901,9 @@ def declare_impl(node: ast.Impl, module: types.Module) -> types.ImplDecl:
 
 
 def impl_declaration(
-    node: ast.Impl, trait: types.TraitDecl | None, module: types.Module
+    node: ast.Impl,
+    trait: types.TraitDecl | None,
+    module: types.Module,
 ) -> types.ImplDecl:
     """An impl, with its type at its type parameters."""
     scope = with_rigid_parameters(module.visible, module, node.formals)
@@ -914,7 +932,8 @@ def rigid_scope(declaration: types.StructDecl | types.EnumDecl) -> Scope:
 
 
 def resolve_fields(
-    fields: tuple[ast.Field, ...], scope: Scope
+    fields: tuple[ast.Field, ...],
+    scope: Scope,
 ) -> tuple[types.Field, ...]:
     require_unique_names(tuple((f.declaration.name, f.loc) for f in fields), "field")
     return tuple(
@@ -924,7 +943,8 @@ def resolve_fields(
 
 
 def substituted(
-    fields: tuple[types.Field, ...], type_: types.StructType | types.EnumType
+    fields: tuple[types.Field, ...],
+    type_: types.StructType | types.EnumType,
 ) -> tuple[types.Field, ...]:
     """Fields as declared, at a type's arguments."""
     formals = (f.name for f in type_.declaration.node.formals)
@@ -935,7 +955,8 @@ def substituted(
 
 
 def require_one_import_per_extern(
-    defs: tuple[ast.Def, ...], enclosing: tuple[ast.Formal, ...]
+    defs: tuple[ast.Def, ...],
+    enclosing: tuple[ast.Formal, ...],
 ) -> None:
     """The host supplies one function for an import, not one per type."""
     for d in defs:
@@ -1169,7 +1190,9 @@ def all_equal(pairs: tuple[tuple[ast.Expr, ast.Expr], ...], loc: Loc) -> ast.Exp
 
 
 def with_rigid_parameters(
-    scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
+    scope: Scope,
+    module: types.Module,
+    formals: tuple[ast.Formal, ...],
 ) -> Scope:
     return {**scope, **rigid_parameters(scope, module, formals)}
 
@@ -1214,7 +1237,9 @@ def rigid_declared_type(
 
 
 def rigid_parameters(
-    scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
+    scope: Scope,
+    module: types.Module,
+    formals: tuple[ast.Formal, ...],
 ) -> dict[str, types.ParamType]:
     found: dict[str, types.ParamType] = {}
     for formal in formals:
@@ -1321,7 +1346,9 @@ def resolve_record_type(node: ast.RecordType, scope: Scope) -> types.RecordType:
 
 
 def resolve_named_type(
-    node: ast.NameExpr, arguments: tuple[ast.Expr, ...], scope: Scope
+    node: ast.NameExpr,
+    arguments: tuple[ast.Expr, ...],
+    scope: Scope,
 ) -> types.Type:
     """A builtin type by its name, or the type the scope names, with its
     arguments. `Arr(i32, 3)` holds three values and `Span(i32)` is a view of
@@ -1401,7 +1428,9 @@ def resolve_length(node: ast.Expr, scope: Scope) -> types.LengthType | types.Par
 
 
 def require_kinds(
-    formals: tuple[ast.Formal, ...], arguments: tuple[types.Type, ...], loc: Loc
+    formals: tuple[ast.Formal, ...],
+    arguments: tuple[types.Type, ...],
+    loc: Loc,
 ) -> None:
     """A const parameter takes a length, and a type parameter takes a type."""
     for formal, argument in zip(formals, arguments, strict=True):

@@ -71,7 +71,9 @@ def valtype(name: vocab.PrimitiveType, pointer: lir.ValType) -> lir.ValType:
 
 
 def unary(
-    operator: vocab.UnaryOperator, name: vocab.PrimitiveType, pointer: lir.ValType
+    operator: vocab.UnaryOperator,
+    name: vocab.PrimitiveType,
+    pointer: lir.ValType,
 ) -> str | None:
     if name not in NUMBERS:
         return "(i32.eqz {0})" if operator == "!" and name == "bool" else None
@@ -112,7 +114,9 @@ def binary(
 
 
 def arithmetic(
-    operator: vocab.BinaryOperator, name: vocab.PrimitiveType, v: lir.ValType
+    operator: vocab.BinaryOperator,
+    name: vocab.PrimitiveType,
+    v: lir.ValType,
 ) -> str | None:
     if operator in ("+", "-", "*"):
         return wrap(name, f"({v}.{OPCODES[operator]} {{0}} {{1}})")
@@ -123,7 +127,9 @@ def arithmetic(
 
 
 def integer_operation(
-    operator: vocab.BinaryOperator, name: vocab.PrimitiveType, v: lir.ValType
+    operator: vocab.BinaryOperator,
+    name: vocab.PrimitiveType,
+    v: lir.ValType,
 ) -> str | None:
     # Wasm takes a shift count modulo 32 or 64; a narrow type has its own width.
     count = (
@@ -160,7 +166,9 @@ def overflow(operator: vocab.BinaryOperator, name: vocab.PrimitiveType) -> str |
 
 
 def conversion(
-    source: vocab.PrimitiveType, target: vocab.PrimitiveType, pointer: lir.ValType
+    source: vocab.PrimitiveType,
+    target: vocab.PrimitiveType,
+    pointer: lir.ValType,
 ) -> str | None:
     """Convert between numbers.
 
@@ -185,7 +193,9 @@ def conversion(
 
 
 def from_float(
-    s: lir.ValType, target: vocab.PrimitiveType, pointer: lir.ValType
+    s: lir.ValType,
+    target: vocab.PrimitiveType,
+    pointer: lir.ValType,
 ) -> str:
     v = valtype(target, pointer)
     if target in FLOATS:
@@ -199,7 +209,9 @@ def from_float(
 
 
 def reinterpret(
-    source: vocab.PrimitiveType, target: vocab.PrimitiveType, pointer: lir.ValType
+    source: vocab.PrimitiveType,
+    target: vocab.PrimitiveType,
+    pointer: lir.ValType,
 ) -> str:
     """The bits of one number as another number of the same size."""
     s, v = valtype(source, pointer), valtype(target, pointer)
