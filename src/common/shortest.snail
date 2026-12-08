@@ -37,7 +37,7 @@ def shortest(mantissa: u64, exponent: i32, width: i32, bias: i32): Decimal = {
     let ten = tens[usize(292 - k)];
     # Four times the float and the ends of its interval, so that all three
     # are whole. An end is in the interval only for an even mantissa.
-    let odd: u64 = if (c & 1 == 0) { 0 } else { 1 };
+    let odd = c & 1;
     let below = (4 * c - (if (near) { 1 } else { 2 })) << h;
     let above = (4 * c + 2) << h;
     pick(
