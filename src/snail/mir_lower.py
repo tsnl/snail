@@ -97,19 +97,22 @@ class Program:
         parameters = tuple(
             mir.Parameter(loc=p.loc, name=p.name, type=p.type) for p in typed.parameters
         )
-        body = None if typed.body is None else self.lower_body(typed, typed.body, lent)
         return mir.Function(
             loc=typed.loc,
             name=typed.name,
             parameters=parameters,
             result=typed.result,
-            body=body,
+            body=self.lower_body(typed, lent),
             lent=lent,
         )
 
     def lower_body(
-        self, typed: hir.Function, body: hir.Expr, lent: tuple[bool, ...]
-    ) -> mir.Expr:
+        self, typed: hir.Function, lent: tuple[bool, ...]
+    ) -> mir.Expr | None:
+        """An extern and an abstract method have no body."""
+        body = typed.body
+        if body is None:
+            return None
         kept = dict(zip((p.name for p in typed.parameters), lent, strict=False))
         variables = {
             p.name: Value(
@@ -127,9 +130,7 @@ class Program:
         return unnamed(Body(Owner(self, Names()), {}).expr(value).expr)
 
     def trace_body(self, body: hir.Expr, parameters: tuple[str, ...]) -> None:
-        """Find where each variable of a body is used last, once for the body."""
-        if id(body) in self.uses.dead:
-            return
+        """Find where each variable of a body is used last."""
         scope = {n: Var(n) for n in parameters}
         before = LastUses(self.uses, scope).before(body, frozenset())
         unused = frozenset(scope.values()) - before
@@ -357,8 +358,8 @@ class Body:
         of its field: the value's one owner moves its parts out instead of
         counting them. None unless the call owns the value, and the pattern
         names fields and nothing deeper."""
-        owner, owned = self.owner, subject.owned
-        if not names_fields(pattern) or not owner.owns_whole(subject):
+        owner = self.owner
+        if not names_fields(pattern) or not owner.owns_whole(subject, pattern):
             return None
         fields = owner.context.case_fields(pattern.type, pattern.tag)
         unused = self.uses.unused.get(id(body), frozenset())
@@ -366,7 +367,7 @@ class Body:
         for index, written in zip(pattern.chosen, pattern.fields, strict=True):
             if isinstance(written, hir.Bind) and written.name not in unused:
                 inner, names[index] = inner.with_name(written, fields[index].type)
-        owner.claim(subject)
+        owned = owner.claim(subject)
         assert owned is not None
         return inner, partial(take, owned.name, pattern.tag, tuple(names))
 
@@ -661,15 +662,11 @@ class Owner:
             return value
         return self.counted_copy(value)
 
-    def owns_whole(self, subject: Value) -> bool:
-        """Whether the call owns a value it can take apart: a box of one
-        value, or a struct, a record or an enum."""
-        type_ = subject.type
-        if not self.owns(subject):
-            return False
-        if isinstance(type_, types.BoxType):
-            return not isinstance(type_.element, types.ArrayType | types.BoxType)
-        return isinstance(type_, types.StructType | types.RecordType | types.EnumType)
+    def owns_whole(self, subject: Value, pattern: hir.FieldsPattern) -> bool:
+        """Whether the call owns a value a pattern can take apart: one of
+        the pattern's type, or a box of one."""
+        type_ = pattern.type
+        return self.owns(subject) and subject.type in (type_, types.BoxType(type_))
 
     #
     # Closures and calls
@@ -873,19 +870,21 @@ class Owner:
         """Whether this call owns a value and has yet to hand it on."""
         return value.owned is not None and value.owned in self.pending
 
-    def claim(self, value: Value) -> bool:
+    def claim(self, value: Value) -> mir.Local | None:
+        """The name the call owns a value by, which it no longer has to
+        hand on or drop; None when it does not own the value."""
         owned = value.owned
         if owned is None or owned not in self.pending:
-            return False
+            return None
         self.pending.remove(owned)
-        return True
+        return owned
 
     def taken(self, value: Value) -> mir.Expr:
         """A value for a new owner. One this call owns is handed over as it
         is, with no name of its own, and a number or a literal is nobody's
         to count. Of any other, each block it holds counts one more owner."""
         free = isinstance(value.expr, mir.Literal | mir.Constant)
-        if self.claim(value):
+        if self.claim(value) is not None:
             return unnamed(value.expr)
         if free or not has_owner(value.type):
             return value.expr
@@ -936,9 +935,9 @@ class Owner:
         return self.drops(self.take_pending_since(mark))
 
     def drops_of_variables(self, variables: Iterable[Value]) -> tuple[mir.Expr, ...]:
-        """A lent variable is not this call's to drop."""
-        mine = (v.expr for v in variables if not v.lent)
-        return self.drops(name for name in mine if isinstance(name, mir.Local))
+        """A lent variable is not this call's to drop. What a closure
+        captured is never among them: it is no variable of the code."""
+        return self.drops(cast(mir.Local, v.expr) for v in variables if not v.lent)
 
     def drops(self, owned: Iterable[mir.Local]) -> tuple[mir.Expr, ...]:
         """What lets go of each name's value. One that holds no block has
@@ -1117,7 +1116,7 @@ class LastUses:
         variable itself. That one hands it on, and the later ones only read
         it or count it: every operand is evaluated before the expression
         takes any, so the reading comes first."""
-        operands = subexpressions(node)
+        operands, lending = subexpressions(node), isinstance(node, hir.MethodCall)
         after, handed_on = live, self.handed_on(operands, live)
         for index, operand in reversed(tuple(enumerate(operands))):
             handed = frozenset(v for v, at in handed_on.items() if at < index)
@@ -1128,7 +1127,7 @@ class LastUses:
             later = (live - after) - handed
             inner = replace(self, held=self.held | later)
             live = inner.before(operand, live | handed)
-            if isinstance(node, hir.MethodCall) and self.lends(operand, later | handed):
+            if lending and self.lends(operand, later | handed):
                 self.uses.lendable.add(id(operand))
             if self.is_variable(operand) and self.scope[operand.name] in handed:
                 self.uses.also_handed.add(id(operand))
