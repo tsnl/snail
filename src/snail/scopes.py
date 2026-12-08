@@ -34,7 +34,6 @@ __all__ = [
     "rigid_declared_type",
     "signature_scope",
     "trait_named",
-    "type_names_mentioned",
     "type_parameter",
     "with_rigid_parameters",
     "with_supertraits",
@@ -898,9 +897,9 @@ def already_named(name: str, first: Named, written: Loc | None) -> UserError:
 
 def declare_impl(node: ast.Impl, module: types.Module) -> types.ImplDecl:
     require_one_import_per_extern(node.members, node.formals)
-    require_parameters_in_type(node)
     trait = None if node.trait is None else trait_named(node.trait, module.visible)
     impl = impl_declaration(node, trait, module)
+    require_parameters_in_type(impl)
     require_exactly_abstract_methods(impl)
     require_impl_at_home(impl)
     return impl
@@ -969,9 +968,9 @@ def require_one_import_per_extern(
             )
 
 
-def require_parameters_in_type(node: ast.Impl) -> None:
-    mentioned = type_names_mentioned(node.type)
-    for formal in node.formals:
+def require_parameters_in_type(impl: types.ImplDecl) -> None:
+    mentioned = types.parameter_names(impl.head)
+    for formal in impl.node.formals:
         if formal.name not in mentioned:
             message = f"{formal.name} does not appear in the impl's type"
             raise UserError(formal.loc, "unconstrained-type-parameter", message)
@@ -1064,28 +1063,6 @@ def trait_named(
     if not isinstance(found, types.TraitDecl):
         raise UserError(node.loc, "not-a-trait", "expected a trait")
     return found
-
-
-def type_names_mentioned(node: ast.Expr) -> frozenset[str]:
-    match node:
-        case ast.NameExpr(name=name):
-            return frozenset((name,))
-        case ast.CallExpr(callee=callee, arguments=arguments):
-            return frozenset[str]().union(
-                *map(type_names_mentioned, (callee, *arguments))
-            )
-        case (
-            ast.UnaryExpr(operand=operand) | ast.ParenExpr(value=ast.Expr() as operand)
-        ):
-            return type_names_mentioned(operand)
-        case ast.RecordType(fields=fields):
-            return frozenset[str]().union(
-                *(type_names_mentioned(p.type) for p in fields)
-            )
-        case ast.FnType(params=params, result=result):
-            return frozenset[str]().union(*map(type_names_mentioned, (*params, result)))
-        case _:
-            return frozenset()
 
 
 #
