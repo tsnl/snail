@@ -840,12 +840,11 @@ def exported_names(
     module: types.Module,
     own: Mapping[str, Named],
 ) -> Mapping[str, Named]:
-    names = tuple(n for e in module.node.exports for n in e.names)
-    for n in names:
+    for n in module.node.exports:
         if n.name not in own:
             message = f"{n.name} is not declared in this module"
             raise UserError(n.loc, "missing-symbol", message)
-    return {n.name: own[n.name] for n in names}
+    return {n.name: own[n.name] for n in module.node.exports}
 
 
 def visible_names(

@@ -375,9 +375,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(name_of(expect(pair.type, ast.CallExpr).callee), "Arr")
         self.assertEqual(len(expect(pair.value, ast.ArrayExpr).elements), 2)
         # A const is exported and imported by its name, as a type is.
-        (export,) = module.exports
-        self.assertEqual(names(export.names), ["Main", "tau", "pair"])
-        self.assertTrue(export.trailing_comma)
+        self.assertEqual(names(module.exports), ["Main", "tau", "pair"])
+        self.assertTrue(module.exports_trailing_comma)
         tables, points = module.imports
         self.assertEqual(names(tables.names), ["powers", "Table"])
         self.assertEqual(
@@ -545,7 +544,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((empty.statements, empty.value), ((), None))
         # A module states only the clauses it uses, the export first.
         module = parse_text("export { A } import { m { B } } def A := struct {};")
-        self.assertEqual((len(module.exports), len(module.imports)), (1, 1))
+        self.assertEqual((names(module.exports), len(module.imports)), (["A"], 1))
         self.assertEqual(parse_text("import { m { B } }").exports, ())
         self.assertEqual(parse_text("export {} import {}").imports, ())
         # What has nothing in it is written with its braces all the same.

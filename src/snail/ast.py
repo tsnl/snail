@@ -36,7 +36,6 @@ __all__ = [
     "DotExpr",
     "Enum",
     "EnumCase",
-    "Export",
     "Expr",
     "ExprStatement",
     "FieldPattern",
@@ -104,7 +103,8 @@ class Module(Node):
     functions, and consts."""
 
     comments: tuple[str, ...] = ()
-    exports: tuple[Export, ...] = ()
+    exports: tuple[NameExpr, ...] = ()
+    exports_trailing_comma: bool = False
     imports: tuple[Import, ...] = ()
     items: tuple[Item, ...] = ()
 
@@ -121,12 +121,6 @@ class Module(Node):
     @property
     def constants(self) -> tuple[Constant, ...]:
         return tuple(i for i in self.items if isinstance(i, Constant))
-
-
-@dataclass(frozen=True, kw_only=True, eq=False)
-class Export(Node):
-    names: tuple[NameExpr, ...] = ()
-    trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)

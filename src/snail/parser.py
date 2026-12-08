@@ -126,7 +126,10 @@ class Builder:
         return ast.Module(
             loc=self.loc(node),
             comments=self.comments.get(node.id, ()),
-            exports=() if export is None else (self.export(export),),
+            exports=() if export is None else self.located_names(export),
+            exports_trailing_comma=(
+                export is not None and written(export, "trailing_comma")
+            ),
             imports=tuple(map(self.import_group, groups)),
             items=tuple(self.commented(n, self.item(n)) for n in items),
         )
@@ -349,13 +352,6 @@ class Builder:
             loc=self.loc(node),
             name=self.name(node),
             type=self.expr(self.required(node, "type")),
-        )
-
-    def export(self, node: tree_sitter.Node) -> ast.Export:
-        return ast.Export(
-            loc=self.loc(node),
-            names=self.located_names(node),
-            trailing_comma=written(node, "trailing_comma"),
         )
 
     def import_group(self, group: tree_sitter.Node) -> ast.Import:
