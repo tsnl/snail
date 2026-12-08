@@ -12,7 +12,7 @@ from typing import cast
 from test_backend import HAS_TOOLS
 
 from snail import ast, feedback, tree
-from snail.excepts import UserError
+from snail.feedback import UserError
 from snail.parser import Parser
 
 __all__ = ["ParserTests"]

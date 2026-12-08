@@ -11,7 +11,7 @@ whole without saying so.
 from pathlib import Path
 
 from . import ast
-from .excepts import UserError
+from .feedback import UserError
 
 __all__ = ["PRELUDE", "in_library", "module_name", "module_path"]
 

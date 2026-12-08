@@ -15,8 +15,7 @@ from functools import reduce
 from typing import Literal
 
 from . import builtins, lir, mir, types
-from .excepts import UserError
-from .feedback import Loc
+from .feedback import Loc, UserError
 from .scopes import Builtin, Context, Layout, Method, round_up
 
 __all__ = ["lower"]

@@ -15,7 +15,7 @@ from functools import partial, reduce
 from typing import TypeIs, cast
 
 from . import ast, hir, mir, types
-from .excepts import UserError
+from .feedback import UserError
 from .scopes import Builtin, Context, Method, function_method
 
 __all__ = ["lower"]

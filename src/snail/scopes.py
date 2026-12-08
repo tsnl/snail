@@ -8,8 +8,7 @@ from functools import reduce
 from typing import Literal
 
 from . import ast, builtins, lir, modules, types, vocab
-from .excepts import UserError
-from .feedback import Loc
+from .feedback import Loc, UserError
 
 __all__ = [
     "BUILTIN_TYPE_NAMES",

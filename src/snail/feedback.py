@@ -1,6 +1,6 @@
 """What the compiler tells its user, and where in the source it is about:
-locations shared by the AST and diagnostics, and the stream they are written
-to."""
+locations shared by the AST and diagnostics, the located error the compiler
+raises, and the stream they are written to."""
 
 import builtins
 import os
@@ -18,6 +18,7 @@ __all__ = [
     "Loc",
     "Module",
     "Span",
+    "UserError",
     "print",
 ]
 
@@ -43,6 +44,15 @@ def print(message: str, *, id: DiagnosticId, loc: Loc | None = None) -> None:
     if in_color():
         what = f"\033[1;{COLORS[kind]}m{what}\033[0m"
     builtins.print(f"{where}{what}: {message}", file=sys.stderr, flush=True)
+
+
+@dataclass(frozen=True)
+class UserError(Exception):
+    """A located error, identified by a stable ID that tests and tools match on."""
+
+    loc: Loc
+    id: ErrorId
+    message: str
 
 
 @dataclass(frozen=True)

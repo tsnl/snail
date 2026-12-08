@@ -12,7 +12,7 @@ import tree_sitter
 import tree_sitter_snail
 
 from . import ast, feedback, modules, tree, vocab
-from .excepts import UserError
+from .feedback import UserError
 
 __all__ = ["Parser"]
 

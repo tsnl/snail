@@ -10,7 +10,7 @@ from typing import cast
 from unittest.mock import patch
 
 from snail import __main__, feedback
-from snail.excepts import UserError
+from snail.feedback import UserError
 from snail.parser import Parser
 
 __all__ = ["DiagnosticTests", "FeedbackTests"]

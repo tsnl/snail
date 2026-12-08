@@ -8,7 +8,7 @@ from typing import Literal, cast, get_args
 
 from . import dist, feedback
 from .compiler import Arch, Config, build, default_output_directory
-from .excepts import UserError
+from .feedback import UserError
 from .formatter import format_module
 from .parser import Parser
 

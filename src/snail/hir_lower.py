@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from . import ast, hir, types
-from .excepts import UserError
+from .feedback import UserError
 from .scopes import (
     BUILTIN_TYPE_NAMES,
     GENERIC_TYPE_NAMES,

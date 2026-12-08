@@ -14,8 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from . import ast, builtins, hir, lir, modules, types, vocab
-from .excepts import UserError
-from .feedback import Loc
+from .feedback import Loc, UserError
 from .scopes import (
     Builtin,
     Cast,

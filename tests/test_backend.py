@@ -27,7 +27,7 @@ from snail import (
     mir,
 )
 from snail.compiler import Arch, Config, Stages, build, compile_program
-from snail.excepts import UserError
+from snail.feedback import UserError
 from snail.parser import Parser
 
 __all__ = ["BackendTests"]
