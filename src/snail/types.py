@@ -255,8 +255,8 @@ type Declaration = StructDecl | EnumDecl | TraitDecl
 
 
 @dataclass(frozen=True, eq=False)
-class NamedDecl[Node: ast.Struct | ast.Enum | ast.Trait]:
-    """A struct, an enum or a trait: named by its node, in its module."""
+class NamedDecl[Node: ast.Struct | ast.Enum | ast.Trait | ast.Constant | ast.Def]:
+    """A name a module declares: its node, in its module."""
 
     node: Node
     module: Module
@@ -287,26 +287,12 @@ class TraitDecl(NamedDecl[ast.Trait]):
     supertraits: list[TraitDecl] = field(default_factory=lambda: list[TraitDecl]())
 
 
-@dataclass(frozen=True, eq=False)
-class ConstDecl:
-    node: ast.Constant
-    module: Module
-
-    @property
-    def name(self) -> str:
-        return self.node.name
+class ConstDecl(NamedDecl[ast.Constant]):
+    pass
 
 
-@dataclass(frozen=True, eq=False)
-class FunctionDecl:
+class FunctionDecl(NamedDecl[ast.Def]):
     """A function at the top of a module."""
-
-    node: ast.Def
-    module: Module
-
-    @property
-    def name(self) -> str:
-        return self.node.name
 
 
 @dataclass(frozen=True, eq=False)

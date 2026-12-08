@@ -317,7 +317,7 @@ def spell(value: object) -> str:
         case Builtin():
             return f"{types.describe(value.receiver)}.{value.name}"
         case types.ConstDecl():
-            return f"{value.module.name}.{value.name}"
+            return value.qualified
         case tuple():
             return f"({', '.join(map(spell, cast(tuple[object, ...], value)))})"
         case None | bool() | int() | float() | str():
