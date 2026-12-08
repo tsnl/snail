@@ -1,4 +1,4 @@
-#! Fibonacci numbers by plain recursion.
+# Fibonacci numbers by plain recursion.
 
 struct Fibonacci
 
@@ -8,8 +8,7 @@ impl Fibonacci =
         Print.print(fmt("fibonacci({}) = {}\n", n, Fibonacci.fn(n)))
 
     def fn(n: Int64) -> Int64 =
-        if n <= 1 then
-            n
+        if n <= 1 then n
         else
             let f0 = Fibonacci.fn(n - 1) in
             let f1 = Fibonacci.fn(n - 2) in

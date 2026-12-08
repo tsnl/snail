@@ -517,8 +517,12 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "|"
+              "type": "FIELD",
+              "name": "leading_bar",
+              "content": {
+                "type": "STRING",
+                "value": "|"
+              }
             },
             {
               "type": "BLANK"
@@ -2361,8 +2365,12 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "|"
+              "type": "FIELD",
+              "name": "leading_bar",
+              "content": {
+                "type": "STRING",
+                "value": "|"
+              }
             },
             {
               "type": "BLANK"
@@ -3963,38 +3971,6 @@
         ]
       }
     },
-    "module_doc": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "#!"
-          },
-          {
-            "type": "PATTERN",
-            "value": "[^\\r\\n]*"
-          }
-        ]
-      }
-    },
-    "definition_doc": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "##"
-          },
-          {
-            "type": "PATTERN",
-            "value": "[^\\r\\n]*"
-          }
-        ]
-      }
-    },
     "comment": {
       "type": "TOKEN",
       "content": {
@@ -4005,25 +3981,24 @@
             "value": "#"
           },
           {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SEQ",
-                "members": [
-                  {
-                    "type": "PATTERN",
-                    "value": "[^!#\\r\\n]"
-                  },
-                  {
-                    "type": "PATTERN",
-                    "value": "[^\\r\\n]*"
-                  }
-                ]
-              },
-              {
-                "type": "BLANK"
-              }
-            ]
+            "type": "PATTERN",
+            "value": "[^\\r\\n]*"
+          },
+          {
+            "type": "REPEAT",
+            "content": {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "PATTERN",
+                  "value": "\\r?\\n[ \\t]*#"
+                },
+                {
+                  "type": "PATTERN",
+                  "value": "[^\\r\\n]*"
+                }
+              ]
+            }
           }
         ]
       }
@@ -4534,14 +4509,6 @@
     {
       "type": "SYMBOL",
       "name": "comment"
-    },
-    {
-      "type": "SYMBOL",
-      "name": "module_doc"
-    },
-    {
-      "type": "SYMBOL",
-      "name": "definition_doc"
     }
   ],
   "conflicts": [],

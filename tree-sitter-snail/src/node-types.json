@@ -1453,6 +1453,16 @@
           }
         ]
       },
+      "leading_bar": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "|",
+            "named": false
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": true,
@@ -3135,6 +3145,16 @@
           }
         ]
       },
+      "leading_bar": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "|",
+            "named": false
+          }
+        ]
+      },
       "value": {
         "multiple": false,
         "required": true,
@@ -4601,11 +4621,6 @@
     "named": false
   },
   {
-    "type": "definition_doc",
-    "named": true,
-    "extra": true
-  },
-  {
     "type": "derive",
     "named": false
   },
@@ -4680,11 +4695,6 @@
   {
     "type": "match",
     "named": false
-  },
-  {
-    "type": "module_doc",
-    "named": true,
-    "extra": true
   },
   {
     "type": "or",

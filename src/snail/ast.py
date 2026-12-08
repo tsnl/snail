@@ -2,7 +2,9 @@
 
 Grammar list wrappers become tuples, identifiers become strings, and literal
 values are decoded. Parentheses are retained; an empty pair represents unit.
-All nodes carry their own source location. No parsing or type checking lives here.
+A comment block is kept, as its lines, by the node whose line it is written
+above. All nodes carry their own source location. No parsing or type checking
+lives here.
 Precedence levels of the grammar are not classes here: an operand is any Expr.
 A node is equal only to itself, so a declaration keys what is made of it.
 """
@@ -102,18 +104,27 @@ class BaseNode(Node):
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Module(BaseNode):
-    """A module's syntax: what it exports, what it imports, and what it declares."""
+    """A module's syntax: what it exports, what it imports, and what it
+    declares, in the order it is written."""
 
-    definitions: tuple[Struct | Enum | Trait | Impl, ...] = ()
-    constants: tuple[Constant, ...] = ()
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     exports: tuple[Export, ...] = ()
     imports: tuple[Import, ...] = ()
+    items: tuple[Struct | Enum | Trait | Impl | Constant, ...] = ()
+
+    @property
+    def definitions(self) -> tuple[Struct | Enum | Trait | Impl, ...]:
+        return tuple(i for i in self.items if not isinstance(i, Constant))
+
+    @property
+    def constants(self) -> tuple[Constant, ...]:
+        return tuple(i for i in self.items if isinstance(i, Constant))
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Export(BaseNode):
     names: tuple[str, ...] = ()
+    trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -122,6 +133,7 @@ class Import(BaseNode):
 
     module: str
     names: tuple[str, ...] = ()
+    trailing_comma: bool = False
 
 
 #
@@ -134,7 +146,7 @@ class Constant(BaseNode):
     """`const name: Type = value`: a value named for the whole module, worked
     out when the program is compiled."""
 
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     name: str
     type: Type
     value: Expr
@@ -146,10 +158,12 @@ class Struct(BaseNode):
 
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     derives: tuple[IdType, ...] = ()
+    derives_trailing_comma: bool = False
     name: str
     field_list: tuple[Field, ...] = ()
+    field_list_trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -158,9 +172,11 @@ class Enum(BaseNode):
 
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     derives: tuple[IdType, ...] = ()
+    derives_trailing_comma: bool = False
     name: str
+    leading_bar: bool = False
     cases: tuple[EnumCase, ...]
 
 
@@ -168,8 +184,10 @@ class Enum(BaseNode):
 class EnumCase(BaseNode):
     """`Rgb { r: UInt8, g: UInt8, b: UInt8 }`, or `Red` with no fields."""
 
+    comments: tuple[str, ...] = ()
     name: str
     fields: tuple[Field, ...] = ()
+    trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -179,7 +197,7 @@ class Trait(BaseNode):
     A trait's supertraits must be implemented by every type that implements it.
     """
 
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     name: str
     supers: tuple[Type, ...] = ()
     body: tuple[Def, ...] = ()
@@ -191,7 +209,7 @@ class Impl(BaseNode):
 
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     trait: Type | None = None
     type: Type
     def_list: tuple[Def, ...] = ()
@@ -209,7 +227,7 @@ class Formal(BaseNode):
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Field(BaseNode):
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     declaration: Param
 
 
@@ -222,7 +240,7 @@ class Def(BaseNode):
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     params_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     name: str
     params: tuple[Param, ...] = ()
     return_type: Type | None = None
@@ -236,7 +254,7 @@ class Def(BaseNode):
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Expr(BaseNode):
-    pass
+    comments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -307,11 +325,13 @@ class IfExpr(Expr):
 @dataclass(frozen=True, kw_only=True, eq=False)
 class MatchExpr(Expr):
     value: Expr
+    leading_bar: bool = False
     arms: tuple[MatchArm, ...]
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class MatchArm(BaseNode):
+    comments: tuple[str, ...] = ()
     pattern: Pattern
     body: Expr
 
@@ -331,6 +351,7 @@ class LambdaExpr(Expr):
     """A closure: `|x: Int32| x + 1`. A parameter's type may come from context."""
 
     params: tuple[LambdaParam, ...] = ()
+    params_trailing_comma: bool = False
     body: Expr
 
 
@@ -466,6 +487,7 @@ class ArrayType(Type):
 
     element: Type
     length: Const | None = None
+    arguments_trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -480,6 +502,7 @@ class FnType(Type):
     """A closure's type: `Fn(Int32) -> Bool`."""
 
     params: tuple[Type, ...] = ()
+    params_trailing_comma: bool = False
     result: Type
 
 

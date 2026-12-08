@@ -1271,7 +1271,7 @@ class BackendTests(unittest.TestCase):
             impl Int32: Label =
                 def label(self) -> Text = fmt("<{}>", self)
 
-            ## Every array of things with labels, whatever its length.
+            # Every array of things with labels, whatever its length.
             for<T: Label, n: USize>
             impl Arr<T, n>: Label =
                 def label(self) -> Text = Lists.labels(self, 0, fmt("{}:", n))
@@ -1478,7 +1478,7 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_consts(self) -> None:
         declarations = textwrap.dedent("""\
-            ## A full turn.
+            # A full turn.
             const tau: Float64 = 6.283185307179586
 
             const powers: Arr<UInt64, 4> = [1, 10, 100, 18446744073709551615]
@@ -1685,9 +1685,9 @@ class BackendTests(unittest.TestCase):
                 def area(self) -> Int32 = self.w * self.h
             impl Rect =
                 def square(side: Int32) -> Rect = Rect { w = side, h = side }
-                ## The type's own method wins over the trait's.
+                # The type's own method wins over the trait's.
                 def twice(self) -> Int32 = 7
-            ## A blanket impl: every Shape describes itself.
+            # A blanket impl: every Shape describes itself.
             for<T: Shape>
             impl T: Describe =
                 def size(self) -> Int32 = self.area() + 1
@@ -1793,7 +1793,7 @@ class BackendTests(unittest.TestCase):
                 """,
             "other.snail": """\
                 export { Point, Maker }
-                ## Another Point, which must not collide with geo.points'.
+                # Another Point, which must not collide with geo.points'.
                 struct Point { z: Int64 }
                 struct Maker
                 impl Maker =

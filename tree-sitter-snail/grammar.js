@@ -10,9 +10,9 @@
 export default grammar({
     name: "snail",
 
-    // Doc comments are extras like any comment, so they never decide a parse;
-    // the AST builder gives each run of them to the node that follows it.
-    extras: $ => [/\s/, $.comment, $.module_doc, $.definition_doc],
+    // A comment is an extra, so it never decides a parse; the AST builder
+    // gives each to the line it is written above.
+    extras: $ => [/\s/, $.comment],
 
     word: $ => $.lid,
 
@@ -101,7 +101,7 @@ export default grammar({
             field("name", $.tid),
             optional(field("formals", $.formal_list)),
             "=",
-            optional("|"),
+            optional(field("leading_bar", "|")),
             sep1(field("case", $.enum_case), "|"),
             repeat(field("attribute", $.attribute)),
         ),
@@ -321,7 +321,7 @@ export default grammar({
             "match",
             field("value", $._expr),
             "with",
-            optional("|"),
+            optional(field("leading_bar", "|")),
             sep1(field("arm", $.match_arm), "|"),
         ),
 
@@ -547,9 +547,13 @@ export default grammar({
             '"',
         )),
 
-        module_doc: _ => token(seq("#!", /[^\r\n]*/)),
-        definition_doc: _ => token(seq("##", /[^\r\n]*/)),
-        comment: _ => token(seq("#", optional(seq(/[^!#\r\n]/, /[^\r\n]*/)))),
+        // A block of `#` lines, one right after another: a blank line or a
+        // line of code ends it.
+        comment: _ => token(seq(
+            "#",
+            /[^\r\n]*/,
+            repeat(seq(/\r?\n[ \t]*#/, /[^\r\n]*/)),
+        )),
 
         //
         // Helpers

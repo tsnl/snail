@@ -1,8 +1,10 @@
 """Parse Snail source into immutable syntax nodes, and read the modules a
 program imports."""
 
+import bisect
 import re
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -65,7 +67,7 @@ class Parser:
     def parse(self, module: feedback.Module) -> ast.Module:
         """Parse the supplied text without performing file I/O."""
         root = self.tree_sitter_parser.parse(module.text.encode("utf-8")).root_node
-        builder = Builder(module, module.text.encode("utf-8"), doc_comments(root))
+        builder = Builder(module, place_comments(root))
         check_syntax(root, builder)
         result = builder.build(root)
         if not isinstance(result, ast.Module):
@@ -97,18 +99,6 @@ def read_source(path: Path, cause: ast.Import | None) -> feedback.Module:
 #
 # Syntax validation and AST construction
 #
-
-
-def doc_comments(root: tree_sitter.Node) -> tuple[tree_sitter.Node, ...]:
-    """Every doc comment in the tree; as extras, they may sit at any depth."""
-    found: list[tree_sitter.Node] = []
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        if node.type in ("module_doc", "definition_doc"):
-            found.append(node)
-        pending.extend(node.children)
-    return tuple(sorted(found, key=lambda n: n.start_byte))
 
 
 def check_syntax(root: tree_sitter.Node, builder: Builder) -> None:
@@ -149,15 +139,12 @@ class Fields:
     def own_text(self) -> str:
         return self.builder.text(self.node)
 
-    def docs(self) -> tuple[str, ...]:
-        return self.builder.docs(self.node)
-
     def trailing_comma(self, name: str | None = None) -> bool:
         within = self.node if name is None else self.raw(name)
-        return (
-            within is not None
-            and within.child_by_field_name("trailing_comma") is not None
-        )
+        return within is not None and written(within, "trailing_comma")
+
+    def leading_bar(self) -> bool:
+        return written(self.node, "leading_bar")
 
     def items[T: ast.BaseNode](self, name: str, cls: type[T]) -> tuple[T, ...]:
         """The named children of a field that holds a list, if it is there."""
@@ -210,16 +197,25 @@ class Fields:
             for trait in attribute.children_by_field_name("trait")
         )
 
+    def derives_trailing_comma(self) -> bool:
+        attributes = self.node.children_by_field_name("attribute")
+        return any(written(a, "trailing_comma") for a in attributes)
+
 
 @dataclass(frozen=True)
 class Builder:
-    """Build syntax nodes; `notes` holds every doc comment, in source order."""
+    """Build syntax nodes; `comments` holds the lines of the comments above
+    each node, by its id."""
 
     module: feedback.Module
-    data: bytes
-    notes: tuple[tree_sitter.Node, ...]
+    comments: dict[int, tuple[str, ...]]
 
     def build(self, node: tree_sitter.Node) -> ast.BaseNode:
+        built = self.build_node(node)
+        comments = self.comments.get(node.id)
+        return built if comments is None else replace(built, comments=comments)
+
+    def build_node(self, node: tree_sitter.Node) -> ast.BaseNode:
         of, kind = Fields(self, node), node.type
         if kind.endswith("_expr") or kind in EXPRESSION_PARTS:
             return self.build_expr(of)
@@ -236,7 +232,6 @@ class Builder:
             case "constant":
                 return ast.Constant(
                     loc=of.loc,
-                    docs=of.docs(),
                     name=of.text("name"),
                     type=of.child("type", ast.Type),
                     value=of.child("value", ast.Expr),
@@ -246,19 +241,21 @@ class Builder:
                     loc=of.loc,
                     formals=of.formals(),
                     formals_trailing_comma=of.trailing_comma("formals"),
-                    docs=of.docs(),
                     derives=of.derives(),
+                    derives_trailing_comma=of.derives_trailing_comma(),
                     name=of.text("name"),
                     field_list=of.children("field", ast.Field),
+                    field_list_trailing_comma=of.trailing_comma(),
                 )
             case "enum":
                 return ast.Enum(
                     loc=of.loc,
                     formals=of.formals(),
                     formals_trailing_comma=of.trailing_comma("formals"),
-                    docs=of.docs(),
                     derives=of.derives(),
+                    derives_trailing_comma=of.derives_trailing_comma(),
                     name=of.text("name"),
+                    leading_bar=of.leading_bar(),
                     cases=of.children("case", ast.EnumCase),
                 )
             case "enum_case":
@@ -266,11 +263,11 @@ class Builder:
                     loc=of.loc,
                     name=of.text("name"),
                     fields=of.children("field", ast.Field),
+                    trailing_comma=of.trailing_comma(),
                 )
             case "trait":
                 return ast.Trait(
                     loc=of.loc,
-                    docs=of.docs(),
                     name=of.text("name"),
                     supers=of.children("super", ast.Type),
                     body=of.children("body", ast.Def),
@@ -280,7 +277,6 @@ class Builder:
                     loc=of.loc,
                     formals=of.formals(),
                     formals_trailing_comma=of.trailing_comma("formals"),
-                    docs=of.docs(),
                     trait=of.optional_child("trait", ast.Type),
                     type=of.child("type", ast.Type),
                     def_list=of.children("def_list", ast.Def),
@@ -295,7 +291,6 @@ class Builder:
             case "field_decl":
                 return ast.Field(
                     loc=of.loc,
-                    docs=of.docs(),
                     declaration=of.child("declaration", ast.Param),
                 )
             case "def" | "extern_def" | "abstract_def":
@@ -362,6 +357,7 @@ class Builder:
                 return ast.LambdaExpr(
                     loc=of.loc,
                     params=of.children("param", ast.LambdaParam),
+                    params_trailing_comma=of.trailing_comma(),
                     body=of.child("body", ast.Expr),
                 )
             case "lambda_param":
@@ -386,6 +382,7 @@ class Builder:
                 return ast.MatchExpr(
                     loc=of.loc,
                     value=of.child("value", ast.Expr),
+                    leading_bar=of.leading_bar(),
                     arms=of.children("arm", ast.MatchArm),
                 )
             case "match_arm":
@@ -541,6 +538,7 @@ class Builder:
                 return ast.FnType(
                     loc=of.loc,
                     params=of.children("param", ast.Type),
+                    params_trailing_comma=of.trailing_comma(),
                     result=of.child("result", ast.Type),
                 )
             case "id_type" | "tid":
@@ -567,14 +565,8 @@ class Builder:
 
     def build_module(self, of: Fields) -> ast.Module:
         children = of.node.named_children
-        docs = tuple(self.note(n) for n in self.notes if n.type == "module_doc")
         return ast.Module(
             loc=of.loc,
-            docs=docs,
-            definitions=tuple(self.definition(n) for n in children if is_definition(n)),
-            constants=tuple(
-                self.build_as(n, ast.Constant) for n in children if n.type == "constant"
-            ),
             exports=tuple(self.export(n) for n in children if n.type == "export"),
             imports=tuple(
                 self.import_group(group)
@@ -582,22 +574,34 @@ class Builder:
                 if n.type == "import"
                 for group in n.children_by_field_name("group")
             ),
+            items=tuple(
+                self.item(n) for n in of.node.children_by_field_name("definition")
+            ),
         )
 
-    def definition(
+    def item(
         self, node: tree_sitter.Node
-    ) -> ast.Struct | ast.Enum | ast.Trait | ast.Impl:
+    ) -> ast.Struct | ast.Enum | ast.Trait | ast.Impl | ast.Constant:
         built = self.build(node)
-        assert isinstance(built, ast.Struct | ast.Enum | ast.Trait | ast.Impl)
+        assert isinstance(
+            built, ast.Struct | ast.Enum | ast.Trait | ast.Impl | ast.Constant
+        )
         return built
 
     def export(self, node: tree_sitter.Node) -> ast.Export:
-        return ast.Export(loc=self.loc(node), names=self.names(node))
+        return ast.Export(
+            loc=self.loc(node),
+            names=self.names(node),
+            trailing_comma=written(node, "trailing_comma"),
+        )
 
     def import_group(self, group: tree_sitter.Node) -> ast.Import:
         module = group.child_by_field_name("module") or group
         return ast.Import(
-            loc=self.loc(group), module=self.text(module), names=self.names(group)
+            loc=self.loc(group),
+            module=self.text(module),
+            names=self.names(group),
+            trailing_comma=written(group, "trailing_comma"),
         )
 
     def build_def(self, of: Fields) -> ast.Def:
@@ -609,7 +613,6 @@ class Builder:
             link_name=link_name,
             formals=of.formals(),
             formals_trailing_comma=of.trailing_comma("formals"),
-            docs=of.docs(),
             name=of.text("name"),
             has_self=of.required("params").child_by_field_name("self") is not None,
             params=of.items("params", ast.Param),
@@ -621,17 +624,22 @@ class Builder:
     def build_named_type(self, of: Fields) -> ast.IdType | ast.ArrayType:
         name = of.text("name") if of.kind == "id_type" else of.own_text()
         arguments = of.items("arguments", ast.Type)
+        trailing_comma = of.trailing_comma("arguments")
         if name in ("Arr", "Span"):
-            return self.array_type(name, arguments, of.loc)
+            return self.array_type(name, arguments, trailing_comma, of.loc)
         return ast.IdType(
             loc=of.loc,
             name=name,
             arguments=arguments,
-            arguments_trailing_comma=of.trailing_comma("arguments"),
+            arguments_trailing_comma=trailing_comma,
         )
 
     def array_type(
-        self, name: str, arguments: tuple[ast.Type, ...], loc: feedback.Loc
+        self,
+        name: str,
+        arguments: tuple[ast.Type, ...],
+        trailing_comma: bool,
+        loc: feedback.Loc,
     ) -> ast.ArrayType:
         """`Arr<T, n>`, an array of `n` values, or `Span<T>`, a view of any
         count. They are spelled as generic types and are builtin."""
@@ -639,9 +647,16 @@ class Builder:
             case "Arr", (element, ast.Const() as length) if not isinstance(
                 element, ast.Const
             ):
-                return ast.ArrayType(loc=loc, element=element, length=length)
+                return ast.ArrayType(
+                    loc=loc,
+                    element=element,
+                    length=length,
+                    arguments_trailing_comma=trailing_comma,
+                )
             case "Span", (element,) if not isinstance(element, ast.Const):
-                return ast.ArrayType(loc=loc, element=element)
+                return ast.ArrayType(
+                    loc=loc, element=element, arguments_trailing_comma=trailing_comma
+                )
             case "Arr", _:
                 takes = "an element type and a length, as in Arr<Int32, 3>"
             case _:
@@ -671,8 +686,8 @@ class Builder:
         return ESCAPE.sub(lambda found: self.escaped(found.group(1), loc), text[1:-1])
 
     def escaped(self, escape: str, loc: feedback.Loc) -> str:
-        if escape in ESCAPES:
-            return ESCAPES[escape]
+        if escape in vocab.STRING_ESCAPES:
+            return vocab.STRING_ESCAPES[escape]
         code = int(escape[2:-1], 16) if len(escape) > 1 else -1
         if not (0 <= code < 0xD800 or 0xE000 <= code <= 0x10FFFF):
             raise ParseError(loc, "invalid-escape", f"invalid string escape \\{escape}")
@@ -700,25 +715,6 @@ class Builder:
     def names(self, node: tree_sitter.Node) -> tuple[str, ...]:
         return tuple(self.text(n) for n in node.children_by_field_name("name"))
 
-    def docs(self, node: tree_sitter.Node) -> tuple[str, ...]:
-        """The run of `##` lines right before a node, with nothing else between
-        but the brace or comma that opens a field: `## doc` then `, y: T`."""
-        run: list[tree_sitter.Node] = []
-        end = node.start_byte
-        for doc in reversed(self.notes):
-            if doc.end_byte > end:
-                continue
-            between = self.data[doc.end_byte : end].strip()
-            if doc.type != "definition_doc" or between not in (b"", b"{", b","):
-                break
-            run.append(doc)
-            end = doc.start_byte
-        return tuple(self.note(doc) for doc in reversed(run))
-
-    def note(self, doc: tree_sitter.Node) -> str:
-        # Strip the marker and at most one conventional separating space.
-        return self.text(doc)[2:].removeprefix(" ")
-
     def build_as[T: ast.BaseNode](self, node: tree_sitter.Node, cls: type[T]) -> T:
         value = self.build(node)
         if not isinstance(value, cls):
@@ -745,12 +741,131 @@ class Builder:
 
 
 #
-# String escapes and formats
+# Comments
 #
 
 
-def is_definition(node: tree_sitter.Node) -> bool:
-    return node.type in ("struct", "enum", "trait", "impl")
+def place_comments(root: tree_sitter.Node) -> dict[int, tuple[str, ...]]:
+    """The lines of each comment block, by the id of the node a formatter
+    writes them above.
+
+    A block before the first token, with a blank line after it, is the
+    module's. Any other block belongs to the innermost line start around the
+    first token of its line, or of the next line with code when the block has
+    its lines to itself: so a trailing block moves up above its line. With no
+    such token or line start, a block is the module's.
+    """
+    starts = line_starts(root)
+    found = tuple(leaves(root))
+    tokens = tuple(leaf for leaf in found if leaf.type != "comment")
+    placed: dict[int, tuple[str, ...]] = {}
+    for comment in (leaf for leaf in found if leaf.type == "comment"):
+        owner = comment_owner(comment, tokens, starts) or root
+        placed[owner.id] = placed.get(owner.id, ()) + comment_lines(comment)
+    return placed
+
+
+def comment_owner(
+    comment: tree_sitter.Node,
+    tokens: tuple[tree_sitter.Node, ...],
+    starts: dict[int, tree_sitter.Node],
+) -> tree_sitter.Node | None:
+    """The line start a comment block belongs to, or None for the module."""
+    row = comment.start_point.row
+    first = bisect.bisect_left(tokens, row, key=lambda token: token.start_point.row)
+    if first == len(tokens):
+        return None
+    if first == 0 and tokens[0].start_point.row > comment.end_point.row + 1:
+        return None
+    return line_start_around(tokens[first], starts)
+
+
+def line_start_around(
+    token: tree_sitter.Node, starts: dict[int, tree_sitter.Node]
+) -> tree_sitter.Node | None:
+    """The innermost line start a token is in, counting the bar or `else`
+    written before one as its own."""
+    leads = [
+        lead
+        for lead, node in starts.items()
+        if lead <= token.start_byte < node.end_byte
+    ]
+    return starts[max(leads)] if leads else None
+
+
+def line_starts(root: tree_sitter.Node) -> dict[int, tree_sitter.Node]:
+    """What a formatter starts a line with, by the offset of its first token,
+    and of the bar or `else` written before it."""
+    starts: dict[int, tree_sitter.Node] = {}
+    add_line_starts(root, False, starts)
+    return starts
+
+
+def add_line_starts(
+    node: tree_sitter.Node, in_body: bool, starts: dict[int, tree_sitter.Node]
+) -> None:
+    before: tree_sitter.Node | None = None
+    for index, child in enumerate(node.children):
+        part = (node.type, node.field_name_for_child(index))
+        if starts_a_line(node, part, in_body):
+            starts.setdefault(child.start_byte, child)
+            if before is not None and before.type in ("|", "else"):
+                starts.setdefault(before.start_byte, child)
+        before = before if child.is_extra else child
+        child_in_body = part == ("def", "body") or (in_body and part in BODY_PARTS)
+        add_line_starts(child, child_in_body, starts)
+
+
+def starts_a_line(
+    node: tree_sitter.Node, part: tuple[str, str | None], in_body: bool
+) -> bool:
+    """Whether a formatter starts a line with this part of a node. A list is
+    written one item per line when it is written with a trailing comma, or with
+    a bar before its first case."""
+    match part:
+        case ("module", "definition") | ("trait", "body") | ("impl", "def_list"):
+            return True
+        case ("def", "body"):
+            return True
+        case ("struct" | "enum_case", "field"):
+            return written(node, "trailing_comma")
+        case ("enum", "case") | ("match_expr", "arm"):
+            return written(node, "leading_bar")
+        case _:
+            return in_body and part in BODY_PARTS
+
+
+def leaves(node: tree_sitter.Node) -> Iterator[tree_sitter.Node]:
+    if not node.children:
+        yield node
+    for child in node.children:
+        yield from leaves(child)
+
+
+def comment_lines(comment: tree_sitter.Node) -> tuple[str, ...]:
+    """A block's lines, each without its `#` and the space after it."""
+    lines = Builder.text(comment).splitlines()
+    return tuple(line.strip().removeprefix("#").removeprefix(" ") for line in lines)
+
+
+def written(node: tree_sitter.Node, name: str) -> bool:
+    return node.child_by_field_name(name) is not None
+
+
+# A body is laid out over lines of its own: a def's body, and these parts of a
+# let, an if or a `;` that is itself a body.
+BODY_PARTS = {
+    ("let_expr", "body"),
+    ("if_expr", "consequence"),
+    ("if_expr", "alternative"),
+    ("sequence_expr", "left"),
+    ("sequence_expr", "right"),
+}
+
+
+#
+# String escapes and formats
+#
 
 
 EXPRESSION_PARTS = ("match_arm", "record_field", "lambda_param")
@@ -759,4 +874,3 @@ TYPES = ("tid", "const")
 
 FORMAT = re.compile(r"(\{\{|\}\}|\{\})")
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]{1,6}\}|.)")
-ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"'}

@@ -3,6 +3,7 @@
 from typing import Literal
 
 __all__ = [
+    "STRING_ESCAPES",
     "Arch",
     "BinaryOperator",
     "PrimitiveType",
@@ -60,3 +61,7 @@ type Target = Literal["browser", "nodejs"]
 
 # How wide an address is: wasm32 has 32-bit addresses, wasm64 64-bit ones.
 type Arch = Literal["wasm32", "wasm64"]
+
+# What a string's escapes stand for, by what follows the backslash. `\u{1F40C}`
+# also stands for the Unicode scalar value in its braces.
+STRING_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"'}

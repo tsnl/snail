@@ -1,4 +1,4 @@
-#! Polymorphic structs, methods, and named construction.
+# Polymorphic structs, methods, and named construction.
 
 struct GenericDemo
 
@@ -10,14 +10,14 @@ impl GenericDemo =
         let text = Identity.apply("hello\n") in
         Print.print(fmt("{} {}", number, box.keep::<Text>(text)))
 
-## A value with its type preserved.
+# A value with its type preserved.
 struct Box<T: Any> { value: T }
 
 for<T: Any>
 impl Box<T> =
     def get(self) -> T = self.value
 
-    ## A method with its own type parameter.
+    # A method with its own type parameter.
     def keep<U: Any>(self, other: U) -> U = other
 
 struct Identity

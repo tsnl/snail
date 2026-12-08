@@ -1,32 +1,32 @@
-#! The shortest decimal that reads back as a binary float.
-#!
-#! This is Schubfach, from Raffaello Giulietti, "The Schubfach way to render
-#! doubles" (2020), as Alexander Bolz wrote it out in Drachennest. A float is
-#! `c × 2^q`, and every number nearer to it than to its neighbours reads back
-#! as it. For the power of ten `10^k` just below the gap between floats there,
-#! at least one multiple of `10^k` is in that interval, and at most one
-#! multiple of `10^(k + 1)`. So the float and the two ends of the interval are
-#! scaled by `10^-k`, one 128-bit multiplication each, and the answer is the
-#! shorter multiple when there is one, or else the nearer of the two around
-#! the float. One routine serves both widths: a Float32 is a float with a
-#! shorter mantissa and a wider interval.
+# The shortest decimal that reads back as a binary float.
+#
+# This is Schubfach, from Raffaello Giulietti, "The Schubfach way to render
+# doubles" (2020), as Alexander Bolz wrote it out in Drachennest. A float is
+# `c × 2^q`, and every number nearer to it than to its neighbours reads back
+# as it. For the power of ten `10^k` just below the gap between floats there,
+# at least one multiple of `10^k` is in that interval, and at most one
+# multiple of `10^(k + 1)`. So the float and the two ends of the interval are
+# scaled by `10^-k`, one 128-bit multiplication each, and the answer is the
+# shorter multiple when there is one, or else the nearer of the two around
+# the float. One routine serves both widths: a Float32 is a float with a
+# shorter mantissa and a wider interval.
 
 export { Shortest, Decimal }
 import {
     common.powers { tens }
 }
 
-## A number in decimal: `digits × 10^exponent`.
+# A number in decimal: `digits × 10^exponent`.
 struct Decimal { digits: UInt64, exponent: Int32 }
 
 struct Shortest
 
 impl Shortest =
-    ## The decimal of the fewest digits that reads back as a float, and of
-    ## those the nearest to it. The float is given as its mantissa and
-    ## exponent fields, with how many bits its mantissa has and what its
-    ## exponent is biased by: 52 and 1023 for a Float64, 23 and 127 for a
-    ## Float32. It is finite and not zero.
+    # The decimal of the fewest digits that reads back as a float, and of
+    # those the nearest to it. The float is given as its mantissa and
+    # exponent fields, with how many bits its mantissa has and what its
+    # exponent is biased by: 52 and 1023 for a Float64, 23 and 127 for a
+    # Float32. It is finite and not zero.
     def of(mantissa: UInt64, exponent: Int32, width: Int32, bias: Int32) -> Decimal =
         let c = if exponent == 0 then mantissa else mantissa | (1 << UInt64(width)) in
         let q = (if exponent == 0 then 1 else exponent) - bias - width in
@@ -50,8 +50,8 @@ impl Shortest =
             k,
         )
 
-    ## The answer among the multiples of `10^k` and `10^(k + 1)`, given four
-    ## times the float and the ends of its interval, each over `10^k`.
+    # The answer among the multiples of `10^k` and `10^(k + 1)`, given four
+    # times the float and the ends of its interval, each over `10^k`.
     def pick(value: UInt64, below: UInt64, above: UInt64, k: Int32) -> Decimal =
         let s = value / 4 in
         # The multiples of `10^(k + 1)` on each side of the float: at most
@@ -59,8 +59,7 @@ impl Shortest =
         let tenth = s / 10 in
         let under = below <= 40 * tenth in
         let over = 40 * tenth + 40 <= above in
-        if s >= 10 and under != over then
-            Shortest.strip(if over then tenth + 1 else tenth, k + 1)
+        if s >= 10 and under != over then Shortest.strip(if over then tenth + 1 else tenth, k + 1)
         else
             # The multiples of `10^k` on each side: the one in the interval,
             # or of two the nearer, and of two as near the even one.
@@ -71,22 +70,22 @@ impl Shortest =
             let more = if down != up then up else nearer in
             Shortest.strip(if more then s + 1 else s, k)
 
-    ## A decimal without the zeros its digits end in.
+    # A decimal without the zeros its digits end in.
     def strip(digits: UInt64, exponent: Int32) -> Decimal =
         if digits % 10 == 0 then Shortest.strip(digits / 10, exponent + 1)
         else Decimal { digits = digits, exponent = exponent }
 
-    ## `m × ten / 2^128` for a `ten` of 128 bits given as its halves, rounded
-    ## to odd: the last bit says whether anything was rounded away, so that a
-    ## comparison of the result is a comparison of the exact product.
+    # `m × ten / 2^128` for a `ten` of 128 bits given as its halves, rounded
+    # to odd: the last bit says whether anything was rounded away, so that a
+    # comparison of the result is a comparison of the exact product.
     def scale(m: UInt64, low: UInt64, high: UInt64) -> UInt64 =
         let carried = Shortest.high(m, low) in
         let sum = carried + m * high in
         let top = Shortest.high(m, high) + (if sum < carried then 1 else 0) in
         top | (if sum > 1 then 1 else 0)
 
-    ## The high 64 bits of the 128-bit product of two numbers, from the four
-    ## products of their halves.
+    # The high 64 bits of the 128-bit product of two numbers, from the four
+    # products of their halves.
     def high(a: UInt64, b: UInt64) -> UInt64 =
         let a0 = a & 4294967295 in
         let a1 = a >> 32 in

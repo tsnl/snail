@@ -36,6 +36,20 @@ stage is made, so a failure leaves those before it: `<Entry>.ast` for every
 module of the program, `<Entry>.hir`, `<Entry>.mir`, `<Entry>.lir` and
 `<Entry>.wat`.
 
+## Format
+
+`uv run snail fmt examples/*.snail` writes each source back in the one layout
+its syntax has, so how the file was spaced does not survive. A list written
+with a trailing comma goes one item per line, a comma after each; an enum's
+cases or a match's arms written with a bar before the first go one per line;
+any other list stays on one line, however long. A body, what a def's `=` gives,
+lays out a `let`, an `if` or a `;` over lines of its own.
+
+A comment is a block of `#` lines, written above the line it belongs to: the
+definition, def, field, case, arm or line of a body right below it, or the
+module when it opens the file and a blank line follows it. A comment anywhere
+else, a trailing one too, moves up above the line it is in.
+
 ## The language
 
 Each file is a module, named by its path from the entry file's directory:

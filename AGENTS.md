@@ -100,14 +100,17 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
         def shout(self) -> Text = self.greeting()
     ```
 
--   (Snail) Write a struct on one line when it fits: `struct Vec3f { x: Float32, y: Float32, z: Float32 }`,
-    and `struct Marker` with no fields. When it does not fit, put one field per line, commas first:
+-   (Snail) Run `uv run snail fmt` on Snail sources. A list goes one item per line, commas last, when it is
+    written with a trailing comma, and stays on one line when it is not:
 
     ```snail
-    struct Vec3f
-    { x: Float32
-    , y: Float32
-    , z: Float32 }
+    struct Vec2f { x: Float32, y: Float32 }
+
+    struct Vec3f {
+        x: Float32,
+        y: Float32,
+        z: Float32,
+    }
     ```
 
 -   (Python) Target Python 3.14, don't worry about backward compatibility:

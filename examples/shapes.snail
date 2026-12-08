@@ -1,4 +1,4 @@
-#! Enums, match, and a recursive list.
+# Enums, match, and a recursive list.
 
 struct ShapeDemo
 
@@ -14,7 +14,7 @@ impl ShapeDemo =
         | List.Nil -> sum
         | List.Cons { head, tail } -> ShapeDemo.total(tail.*, sum + head.area())
 
-## A list holds the rest of itself in a box, the one pointer there is.
+# A list holds the rest of itself in a box, the one pointer there is.
 enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }
 
 enum Shape =
@@ -23,7 +23,7 @@ enum Shape =
 | Empty
 
 impl Shape =
-    ## Areas in whole units, with pi taken as 3.
+    # Areas in whole units, with pi taken as 3.
     def area(self) -> Int32 =
         match self with
         | Shape.Circle { radius } -> 3 * radius * radius
