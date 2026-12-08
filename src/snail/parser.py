@@ -337,7 +337,7 @@ class Builder:
         return ast.Def(
             loc=self.loc(node),
             name=self.name(node),
-            link_name=self.string(self.text(link_name), self.loc(link_name)),
+            link_name=self.string(link_name),
             has_self=params.child_by_field_name("self") is not None,
             params=tuple(map(self.param, params.children_by_field_name("param"))),
             params_trailing_comma=written(params, "trailing_comma"),
@@ -394,9 +394,8 @@ class Builder:
                 value = self.float_literal(self.required(node, "value"))
                 return ast.FloatExpr(loc=loc, value=value)
             case "string_expr":
-                return ast.StringExpr(
-                    loc=loc, value=self.string(self.field_text(node, "value"), loc)
-                )
+                value = self.string(self.required(node, "value"))
+                return ast.StringExpr(loc=loc, value=value)
             case "bool_expr":
                 return ast.BoolExpr(
                     loc=loc, value=self.field_text(node, "value") == "true"
@@ -562,7 +561,7 @@ class Builder:
     def fmt_expr(self, node: tree_sitter.Node) -> ast.FmtExpr:
         """`fmt("a{}b{}c", x, y)`: a value follows the format for each hole."""
         loc, format_ = self.loc(node), self.required(node, "format")
-        pieces = self.format(self.text(format_), self.loc(format_))
+        pieces = self.format(format_)
         holes, arguments = len(pieces) - 1, self.exprs(node, "argument")
         if len(arguments) != holes:
             message = f"this format holds {holes} values, but {len(arguments)} follow"
@@ -656,7 +655,7 @@ class Builder:
             case "identifier":
                 return ast.BindPattern(loc=loc, name=self.text(inner))
             case "literal_pattern":
-                return ast.LiteralPattern(loc=loc, value=self.literal(inner, loc))
+                return ast.LiteralPattern(loc=loc, value=self.literal(inner))
             case "case_pattern":
                 return ast.CasePattern(
                     loc=loc,
@@ -686,30 +685,30 @@ class Builder:
     def optional_pattern(self, node: tree_sitter.Node | None) -> ast.Pattern | None:
         return None if node is None else self.pattern(node)
 
-    def literal(self, node: tree_sitter.Node, loc: feedback.Loc) -> ast.Expr:
+    def literal(self, node: tree_sitter.Node) -> ast.Expr:
         """The expression a literal pattern compares with."""
-        value = node.child_by_field_name("value")
+        loc, value = self.loc(node), node.child_by_field_name("value")
         if value is None:
             return ast.ParenExpr(loc=loc)
         sign = -1 if node.child_by_field_name("negative") is not None else 1
-        text = self.text(value)
         match value.type:
             case "int_literal":
                 return ast.IntExpr(loc=loc, value=sign * self.int_literal(value))
             case "float_literal":
                 return ast.FloatExpr(loc=loc, value=sign * self.float_literal(value))
             case "string_literal":
-                return ast.StringExpr(loc=loc, value=self.string(text, loc))
+                return ast.StringExpr(loc=loc, value=self.string(value))
             case _:
-                return ast.BoolExpr(loc=loc, value=text == "true")
+                return ast.BoolExpr(loc=loc, value=self.text(value) == "true")
 
     #
     # Literals and text
     #
 
-    def string(self, text: str, loc: feedback.Loc) -> str:
+    def string(self, node: tree_sitter.Node) -> str:
         """A string literal's value. Its escapes are `\\n`, `\\r`, `\\t`, `\\0`,
         `\\\\`, `\\"`, and `\\u{1F40C}` for the Unicode scalar value in the braces."""
+        loc, text = self.loc(node), self.text(node)
         return ESCAPE.sub(lambda found: self.escaped(found.group(1), loc), text[1:-1])
 
     def escaped(self, escape: str, loc: feedback.Loc) -> str:
@@ -739,18 +738,18 @@ class Builder:
             raise UserError(self.loc(node), "literal-out-of-range", message)
         return value
 
-    def format(self, text: str, loc: feedback.Loc) -> tuple[str, ...]:
+    def format(self, node: tree_sitter.Node) -> tuple[str, ...]:
         """The text around a format's holes: `{}` is a hole, and `{{` and `}}`
         are braces."""
         pieces = [""]
-        for part in FORMAT.split(self.string(text, loc)):
+        for part in FORMAT.split(self.string(node)):
             if part == "{}":
                 pieces.append("")
             elif part in ("{{", "}}"):
                 pieces[-1] += part[0]
             elif "{" in part or "}" in part:
                 raise UserError(
-                    loc,
+                    self.loc(node),
                     "invalid-format",
                     "a format holds a value with `{}`; write `{{` or `}}` for a brace",
                 )
