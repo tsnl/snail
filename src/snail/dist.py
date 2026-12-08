@@ -11,7 +11,7 @@ from contextlib import suppress
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast, get_args
 from urllib.parse import quote
 
 from . import feedback
@@ -94,18 +94,24 @@ def assemble(output: Path) -> None:
 
 
 def copy_runtime(output: Path) -> None:
-    for module in ("common", "nodejs", "browser"):
+    for module in ("common", *get_args(Target)):
         name = f"snail_runtime_{module}.mjs"
         shutil.copyfile(Path(__file__).with_name(name), output.with_name(name))
 
 
 def write_entries(output: Path) -> None:
+    for target in cast(tuple[Target, ...], get_args(Target)):
+        entry(output, target).write_text(entry_text(output, target), encoding="utf-8")
+
+
+def entry_text(output: Path, target: Target) -> str:
     wasm = json.dumps("./" + output_file(output, ".wasm").name)
-    start = START.format(target="nodejs", wasm=wasm)
-    entry(output, "nodejs").write_text(start, encoding="utf-8")
-    start = START.format(target="browser", wasm=wasm)
-    page = PAGE.format(title=html.escape(output.name), start=start)
-    entry(output, "browser").write_text(page, encoding="utf-8")
+    start = START.format(target=target, wasm=wasm)
+    match target:
+        case "nodejs":
+            return start
+        case "browser":
+            return PAGE.format(title=html.escape(output.name), start=start)
 
 
 def run_with_node(script: Path) -> int:
