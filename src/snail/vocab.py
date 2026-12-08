@@ -1,4 +1,4 @@
-"""Built-in type names and operators in Snail."""
+"""Built-in type names, operators and string escapes in Snail."""
 
 from typing import Literal, cast, get_args
 

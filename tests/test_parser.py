@@ -272,7 +272,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(module.definitions[0], ast.Struct).name, "Main")
         (main,) = module.functions
         self.assertEqual((main.name, name_of(main.return_type)), ("main", "Main"))
-        # A builtin type is named as any value is; underscores alone are a hole.
+        # A builtin type is named as any value is; an underscore followed by
+        # nothing but digits and underscores is a hole.
         block = expression(
             "{ let Main = main; let _1a = i32; let __1 = Type; _1a }", ast.Block
         )

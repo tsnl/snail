@@ -774,7 +774,8 @@ DECLARED = ("struct_expr", "enum_expr", "trait_expr")
 
 def declares(node: tree_sitter.Node, body: tree_sitter.Node) -> bool:
     """Whether a def declares a type or a trait: `def Name := struct { .. };`.
-    A former with a written type falls through, and is refused where it is
+    A struct, an enum or a trait after a written type,
+    `def P: T = struct { .. };`, falls through, and is refused where it is
     built."""
     return body.type in DECLARED and node.child_by_field_name("type") is None
 

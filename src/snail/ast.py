@@ -99,8 +99,8 @@ type Item = Struct | Enum | Trait | Impl | Def | Constant
 @dataclass(frozen=True, kw_only=True, eq=False)
 class Module(Node):
     """A module's syntax: what it exports, what it imports, and what it
-    declares, in the order it is written: types, traits and impls,
-    functions, and consts."""
+    declares (types, traits, impls, functions and consts), in the order it
+    is written."""
 
     comments: tuple[str, ...] = ()
     exports: tuple[NameExpr, ...] = ()
