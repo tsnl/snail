@@ -4076,10 +4076,6 @@
           "named": true
         },
         {
-          "type": "record_pattern",
-          "named": true
-        },
-        {
           "type": "struct_pattern",
           "named": true
         }
@@ -4090,6 +4086,16 @@
     "type": "plain_param_list",
     "named": true,
     "fields": {
+      "param": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "param",
+            "named": true
+          }
+        ]
+      },
       "trailing_comma": {
         "multiple": false,
         "required": false,
@@ -4100,16 +4106,6 @@
           }
         ]
       }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "param",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -4269,32 +4265,6 @@
     }
   },
   {
-    "type": "record_pattern",
-    "named": true,
-    "fields": {
-      "field": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "field_pattern",
-            "named": true
-          }
-        ]
-      },
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
     "type": "record_type",
     "named": true,
     "fields": {
@@ -4324,6 +4294,16 @@
     "type": "self_param_list",
     "named": true,
     "fields": {
+      "param": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "param",
+            "named": true
+          }
+        ]
+      },
       "self": {
         "multiple": false,
         "required": true,
@@ -4344,16 +4324,6 @@
           }
         ]
       }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "param",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -4424,7 +4394,7 @@
       },
       "type": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "identifier",

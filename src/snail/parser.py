@@ -205,7 +205,7 @@ class Builder:
             raise UserError(self.loc(params), "invalid-syntax", "a type takes no self")
         return tuple(
             self.formal(p, (self.required(p, "type"),))
-            for p in self.param_nodes(params)
+            for p in params.children_by_field_name("param")
         )
 
     def params_trailing_comma(self, node: tree_sitter.Node) -> bool:
@@ -325,7 +325,7 @@ class Builder:
             formals=self.binders(node),
             formals_trailing_comma=self.binders_trailing_comma(node),
             has_self=params.child_by_field_name("self") is not None,
-            params=tuple(map(self.param, self.param_nodes(params))),
+            params=tuple(map(self.param, params.children_by_field_name("param"))),
             params_trailing_comma=written(params, "trailing_comma"),
             return_type=self.expr(result),
             body=None if body is None else self.expr(body),
@@ -339,13 +339,10 @@ class Builder:
             name=self.name(node),
             link_name=self.string(self.text(link_name), self.loc(link_name)),
             has_self=params.child_by_field_name("self") is not None,
-            params=tuple(map(self.param, self.param_nodes(params))),
+            params=tuple(map(self.param, params.children_by_field_name("param"))),
             params_trailing_comma=written(params, "trailing_comma"),
             return_type=None if result is None else self.expr(result),
         )
-
-    def param_nodes(self, params: tree_sitter.Node) -> tuple[tree_sitter.Node, ...]:
-        return tuple(n for n in params.named_children if n.type == "param")
 
     def param(self, node: tree_sitter.Node) -> ast.Param:
         return ast.Param(

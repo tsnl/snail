@@ -251,7 +251,6 @@ export default grammar({
             $.literal_pattern,
             $.case_pattern,
             $.struct_pattern,
-            $.record_pattern,
         ),
 
         literal_pattern: $ => choice(
@@ -269,16 +268,14 @@ export default grammar({
             optional(seq("{", comma1(field("field", $.field_pattern)), "}")),
         ),
 
-        // `Point { x, y = 0 }`: `x` alone binds the field to its own name.
+        // `Point { x, y = 0 }`, or `{ x, y = 0 }` for a record's fields: `x`
+        // alone binds the field to its own name.
         struct_pattern: $ => seq(
-            field("type", $.identifier),
+            optional(field("type", $.identifier)),
             "{",
             comma(field("field", $.field_pattern)),
             "}",
         ),
-
-        // `{ a, b = 0 }` matches a record's fields.
-        record_pattern: $ => seq("{", comma(field("field", $.field_pattern)), "}"),
 
         field_pattern: $ => seq(
             field("name", $.identifier),
@@ -468,9 +465,9 @@ export default grammar({
         param_list: $ => choice($.self_param_list, $.plain_param_list),
         self_param_list: $ => seq("(", field("self", "self"), optional(choice(
             field("trailing_comma", ","),
-            seq(",", comma1($.param)),
+            seq(",", comma1(field("param", $.param))),
         )), ")"),
-        plain_param_list: $ => seq("(", comma($.param), ")"),
+        plain_param_list: $ => seq("(", comma(field("param", $.param)), ")"),
         param: $ => seq(
             field("name", $.identifier),
             ":",
