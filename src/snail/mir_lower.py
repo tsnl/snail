@@ -113,13 +113,10 @@ class Program:
         body = typed.body
         if body is None:
             return None
-        kept = dict(zip((p.name for p in typed.parameters), lent, strict=False))
+        kept = lent or (False,) * len(typed.parameters)
         variables = {
-            p.name: Value(
-                mir.Local(loc=p.loc, type=p.type, name=p.name),
-                lent=kept.get(p.name, False),
-            )
-            for p in typed.parameters
+            p.name: Value(mir.Local(loc=p.loc, type=p.type, name=p.name), lent=to)
+            for p, to in zip(typed.parameters, kept, strict=True)
         }
         self.trace_body(body, tuple(variables))
         names = Names(dict.fromkeys(variables, 1))
