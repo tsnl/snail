@@ -3,8 +3,8 @@
 def main(): unit = {
     let box = Box(i32) { value = 42 };
     let nested: Box(Box(i32)) = Box { value = box };
-    let number = apply(nested.get().get());
-    let text = apply("hello\n");
+    let number = identity(nested.get().get());
+    let text = identity("hello\n");
     print(fmt("{} {}", number, box.keep(text)))
 };
 
@@ -21,6 +21,6 @@ impl Box(T) {
 }
 
 for[T: Type]
-def apply(value: T): T = value;
+def identity(value: T): T = value;
 
 extern def print(text: string) from "snail_runtime__print_utf8";
