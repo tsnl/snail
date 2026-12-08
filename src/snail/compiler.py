@@ -2,6 +2,7 @@
 bundle, each written as it is made."""
 
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -111,7 +112,8 @@ def pointer_type(arch: Arch) -> lir.Scalar:
 
 
 def empty_directory(directory: Path) -> None:
-    shutil.rmtree(directory, ignore_errors=True)
+    with suppress(FileNotFoundError):
+        shutil.rmtree(directory)
     directory.mkdir(parents=True)
 
 
