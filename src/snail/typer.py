@@ -190,9 +190,7 @@ class Typer:
 
     def display_method(self, node: ast.Expr, type_: types.Type) -> Method:
         trait = self.context.prelude_trait("Display")
-        found = self.context.lookup_method(
-            type_, "display", node.loc, self.module, trait
-        )
+        found = self.find_method(type_, "display", node.loc, trait)
         if not isinstance(found, Method):
             raise UserError(
                 node.loc,
