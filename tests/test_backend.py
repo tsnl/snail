@@ -3116,11 +3116,12 @@ class BackendTests(unittest.TestCase):
                     "build",
                     str(path),
                 ),
+                cwd=directory,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            bundle = Path(result.stdout.strip()).parent
+            bundle = (Path(directory) / result.stdout.strip()).parent
             for name in ("hello.wasm", "main.mjs", "hello.html"):
                 self.assertTrue((bundle / name).is_file(), name)
 
