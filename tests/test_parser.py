@@ -1118,19 +1118,19 @@ class ParserTests(unittest.TestCase):
     # Files and the command line
     #
 
-    def test_file_reading_preserves_crlf_and_supplied_text(self) -> None:
+    def test_a_source_is_read_with_its_crlf(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "input.snail"
-            path.write_bytes(b"impl A {\r\ndef f(): i32 = 1;\r\n}\r\n")
-            module = parser.parse(
-                feedback.Module(path, path.read_bytes().decode("utf-8"))
-            )
-            value = expect(module.definitions[0], ast.Impl).members[0].body
+            root = Path(directory)
+            path = root / "m.snail"
+            path.write_bytes(b"export { f }\r\ndef f(): i32 = 1;\r\n")
+            entry = feedback.Module(root / "main.snail", "import { m { f } }")
+            loaded = parser.load(entry)
+            module = next(m for m in loaded if m.loc.module.path == path)
+            value = module.functions[0].body
             assert value is not None
             self.assertEqual(value.loc.span.beg.line, 1)
             self.assertEqual(value.loc.span.beg.column, 15)
             self.assertEqual(module.loc.module.text.encode(), path.read_bytes())
-            self.assertEqual(parser.parse(feedback.Module(path, "")).definitions, ())
 
     def test_cli_takes_a_path_and_refuses_removed_options(self) -> None:
         # A program starts at its own main, so no entry is named.
