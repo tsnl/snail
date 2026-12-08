@@ -171,7 +171,9 @@ class Program:
         return lir.Function(name, taken, returned, body, frame=slots.frame)
 
     def with_result_parameter(
-        self, taken: tuple[lir.Local, ...], result: types.Type
+        self,
+        taken: tuple[lir.Local, ...],
+        result: types.Type,
     ) -> tuple[tuple[lir.Local, ...], lir.Type]:
         """A function's Wasm parameters and result. A memory result is
         written where a last parameter says."""
@@ -180,7 +182,9 @@ class Program:
         return taken, self.ir_type(result)
 
     def function_parameters(
-        self, parameters: tuple[tuple[str, types.Type], ...], slots: Slots
+        self,
+        parameters: tuple[tuple[str, types.Type], ...],
+        slots: Slots,
     ) -> tuple[tuple[lir.Local, ...], tuple[tuple[str, Typed], ...]]:
         """A function's Wasm parameters, and what each parameter's name reads.
 
@@ -202,7 +206,9 @@ class Program:
         return tuple(taken), tuple(values)
 
     def parameter_rooms(
-        self, parameters: tuple[types.Type, ...], slots: Slots
+        self,
+        parameters: tuple[types.Type, ...],
+        slots: Slots,
     ) -> tuple[lir.Frame | None, ...]:
         """Take the room a frame keeps for each memory parameter of a
         function, in order: the callee's frame takes it, and the caller works
@@ -251,7 +257,11 @@ class Program:
                 raise AssertionError(method.name)
 
     def concat(
-        self, slots: Slots, left: lir.Expr, right: lir.Expr, site: str
+        self,
+        slots: Slots,
+        left: lir.Expr,
+        right: lir.Expr,
+        site: str,
     ) -> lir.Expr:
         """`a.concat(b)`: a's bytes then b's, copied into a new boxed array."""
         return self.join_texts(slots, (b"", b"", b""), (left, right), site)
@@ -280,7 +290,11 @@ class Program:
         return self.arithmetic("add", bytes_, self.read_word(span, 1))
 
     def span_of_array(
-        self, slots: Slots, array: lir.Expr, type_: types.ArrayType, site: str
+        self,
+        slots: Slots,
+        array: lir.Expr,
+        type_: types.ArrayType,
+        site: str,
     ) -> lir.Expr:
         """A span over all of an array, which goes into a new box for it. The
         span owns the box."""
@@ -297,7 +311,10 @@ class Program:
         )
 
     def copy_into_box(
-        self, array: lir.Expr, type_: types.ArrayType, elements: lir.Expr
+        self,
+        array: lir.Expr,
+        type_: types.ArrayType,
+        elements: lir.Expr,
     ) -> tuple[lir.Expr, ...]:
         """An array's bytes into a box, which then owns one more of each
         block they hold."""
@@ -309,7 +326,10 @@ class Program:
         return copied, lir.Call(each, (elements, count), lir.Empty())
 
     def span_of_boxed_array(
-        self, slots: Slots, box: lir.Expr, type_: types.ArrayType
+        self,
+        slots: Slots,
+        box: lir.Expr,
+        type_: types.ArrayType,
     ) -> lir.Expr:
         """A span over all of a boxed array: one more owner of the same box."""
         held = slots.local(self.pointer)
@@ -504,7 +524,11 @@ class Program:
         return writes, slot
 
     def reinterpret(
-        self, slots: Slots, source: types.Type, target: types.Type, ir: lir.Expr
+        self,
+        slots: Slots,
+        source: types.Type,
+        target: types.Type,
+        ir: lir.Expr,
     ) -> lir.Expr:
         """The bytes of a value as a value of another type of the same size.
         A value in memory is cast where it is: nothing is mutated, so it and
@@ -557,7 +581,9 @@ class Program:
         return lir.Call("@retain" if verb == "keep" else release, (block,), lir.Empty())
 
     def sole_block(
-        self, type_: types.Type, value: lir.Expr
+        self,
+        type_: types.Type,
+        value: lir.Expr,
     ) -> tuple[str, lir.Expr] | None:
         """For a value that holds one block alone (a box, a span, a text, a
         closure): the function that releases the block, and the block."""
@@ -584,7 +610,10 @@ class Program:
         return self.define_once(name, (at,), lambda: self.blocks_body(verb, type_, at))
 
     def define_once(
-        self, name: str, taken: tuple[lir.Local, ...], body: Callable[[], lir.Expr]
+        self,
+        name: str,
+        taken: tuple[lir.Local, ...],
+        body: Callable[[], lir.Expr],
     ) -> str:
         """Define a function the compiler writes, unless it is there. It is
         named now and its body made later: a type may reach itself, or ever
@@ -628,7 +657,9 @@ class Program:
         )
 
     def parts_holding_blocks(
-        self, sequence: tuple[types.Type, ...], start: int
+        self,
+        sequence: tuple[types.Type, ...],
+        start: int,
     ) -> Parts:
         """Which of some values stored one after another from `start` hold
         blocks, and where each is."""
@@ -728,7 +759,10 @@ class Program:
                 return lir.Seq(self.drop(type_, at), freed)
 
     def parts_released_then(
-        self, at: lir.Expr, parts: Parts, freed: lir.Expr
+        self,
+        at: lir.Expr,
+        parts: Parts,
+        freed: lir.Expr,
     ) -> lir.Expr:
         """Drop each part of a value at an address, then free the block it
         is in, as `released_then` does with the last part."""
@@ -818,7 +852,11 @@ class Program:
         return lir.Load(scalar, address, offset, bits, signed)
 
     def store_value(
-        self, type_: types.Type, address: lir.Expr, offset: int, value: lir.Expr
+        self,
+        type_: types.Type,
+        address: lir.Expr,
+        offset: int,
+        value: lir.Expr,
     ) -> lir.Expr:
         """Put a value of a type at an address: a scalar is written, a memory
         value is copied, and one of size zero is only evaluated."""
@@ -855,7 +893,10 @@ class Program:
         return lir.Load(self.pointer, address, index * self.word, self.word_width)
 
     def write_word(
-        self, address: lir.Expr, index: int, value: lir.Expr | int
+        self,
+        address: lir.Expr,
+        index: int,
+        value: lir.Expr | int,
     ) -> lir.Expr:
         if isinstance(value, int):
             value = lir.Const(self.pointer, value)
@@ -885,7 +926,9 @@ class Program:
         return self.arithmetic("add", elements, self.boxed_array_header)
 
     def new_boxed_array(
-        self, box: lir.Local, length: lir.Expr | int
+        self,
+        box: lir.Local,
+        length: lir.Expr | int,
     ) -> tuple[lir.Expr, lir.Expr]:
         """A new boxed array starts with a count of one owner, then its length."""
         return self.write_word(box, 0, 1), self.write_word(box, 1, length)
@@ -1171,7 +1214,9 @@ class FunctionEnd:
         return let_each(tuple(bound), made)
 
     def bound_first(
-        self, value: lir.Expr, bound: list[tuple[lir.Local, lir.Expr]]
+        self,
+        value: lir.Expr,
+        bound: list[tuple[lir.Local, lir.Expr]],
     ) -> lir.Expr:
         """An operand of a tail call, worked out before anything else is
         done: a local it is bound to, in `bound`, unless nothing could
@@ -1183,7 +1228,9 @@ class FunctionEnd:
         return local
 
     def moved_to_rooms(
-        self, homes: tuple[lir.Home, ...], arguments: tuple[lir.Expr, ...]
+        self,
+        homes: tuple[lir.Home, ...],
+        arguments: tuple[lir.Expr, ...],
     ) -> tuple[tuple[lir.Expr, ...], tuple[lir.Expr, ...]]:
         """Move each memory argument of a tail call into the room the
         callee's frame keeps for it, unless it is already there: the copies,
@@ -1241,7 +1288,8 @@ class TextJoin:
         return add("add", add("add", self.start(index), self.length(index)), after)
 
     def bindings(
-        self, values: tuple[lir.Expr, ...]
+        self,
+        values: tuple[lir.Expr, ...],
     ) -> tuple[tuple[lir.Local, lir.Expr], ...]:
         """Each value, then where each goes, then the length of the whole."""
         first = lir.Const(self.program.pointer, len(self.literals[0]))
@@ -1261,7 +1309,10 @@ class TextJoin:
         return first + tuple(copy for copies in rest for copy in copies)
 
     def copy_literal(
-        self, index: int, bytes_: lir.Expr, to: lir.Expr
+        self,
+        index: int,
+        bytes_: lir.Expr,
+        to: lir.Expr,
     ) -> tuple[lir.Expr, ...]:
         program = self.program
         start = self.data + sum(map(len, self.literals[:index]))
@@ -1571,7 +1622,9 @@ class Lowerer:
     #
 
     def visit_literal(
-        self, value: bool | int | float | str | None, type_: types.Type
+        self,
+        value: bool | int | float | str | None,
+        type_: types.Type,
     ) -> Typed:
         program = self.program
         match value:
@@ -1619,7 +1672,10 @@ class Lowerer:
         return Typed(lir.Unreachable(self.program.ir_type(type_)), type_)
 
     def visit_operation(
-        self, node: mir.Operation, type_: types.Type, operands: tuple[Typed, ...]
+        self,
+        node: mir.Operation,
+        type_: types.Type,
+        operands: tuple[Typed, ...],
     ) -> Typed:
         if node.template is None:
             return Typed(operands[0].ir, type_)
@@ -1684,7 +1740,10 @@ class Lowerer:
         return lir.Seq(copied, self.program.keep(value.type, slot)), slot
 
     def take_apart(
-        self, subject: Typed, tag: int | None, names: tuple[str | None, ...]
+        self,
+        subject: Typed,
+        tag: int | None,
+        names: tuple[str | None, ...],
     ) -> Apart:
         """Begin to take apart a value its owner lets go of, for the code
         after. The one owner of the value moves each named field out, and
@@ -1842,7 +1901,10 @@ class Lowerer:
         return Typed(self.filled_box(box, size, fill), type_)
 
     def visit_boxed_case_expr(
-        self, type_: types.BoxType, case: mir.Case, values: tuple[Typed, ...]
+        self,
+        type_: types.BoxType,
+        case: mir.Case,
+        values: tuple[Typed, ...],
     ) -> Typed:
         program, context, enum = self.program, self.context, type_.element
         assert isinstance(enum, types.EnumType)
@@ -1922,7 +1984,10 @@ class Lowerer:
         return Typed(effects_then_value(stores, slot), type_)
 
     def visit_case_expr(
-        self, case: mir.Case, type_: types.Type, values: tuple[Typed, ...]
+        self,
+        case: mir.Case,
+        type_: types.Type,
+        values: tuple[Typed, ...],
     ) -> Typed:
         """An enum's case: its tag, then each field where the case keeps it."""
         context = self.context
@@ -1984,7 +2049,11 @@ class Lowerer:
         return Typed(self.program.compare(how, subject.ir, 0), types.BOOL)
 
     def visit_index_expr(
-        self, node: mir.Index, element: types.Type, receiver: Typed, index: Typed
+        self,
+        node: mir.Index,
+        element: types.Type,
+        receiver: Typed,
+        index: Typed,
     ) -> Typed:
         program = self.program
         site = binding_site("span", node.loc)
@@ -2000,7 +2069,11 @@ class Lowerer:
         return Typed(read, element)
 
     def index_nothing(
-        self, element: types.Type, receiver: Typed, index: Typed, at: lir.Local
+        self,
+        element: types.Type,
+        receiver: Typed,
+        index: Typed,
+        at: lir.Local,
     ) -> Typed:
         """An array whose values take no room: nothing is stored, but the
         index is still checked."""
@@ -2013,7 +2086,10 @@ class Lowerer:
         return Typed(lir.Seq(receiver.ir, read), element)
 
     def count_and_element_address(
-        self, type_: types.Type, held: lir.Local, at: lir.Local
+        self,
+        type_: types.Type,
+        held: lir.Local,
+        at: lir.Local,
     ) -> tuple[lir.Expr, lir.Expr]:
         program = self.program
         assert isinstance(type_, types.ArrayType | types.SpanType)
@@ -2053,7 +2129,8 @@ class Lowerer:
         return Closure(name, lowerer, taken, offsets, size)
 
     def environment_layout(
-        self, captures: tuple[Typed, ...]
+        self,
+        captures: tuple[Typed, ...],
     ) -> tuple[tuple[int, ...], int]:
         """A closure's environment is a block: a count, a word for its glue,
         then a copy of each captured value. Where each copy is, and the size
@@ -2105,7 +2182,10 @@ class Lowerer:
         return lir.Let(box.name, allocated, effects_then_value(written, slot))
 
     def define_closure_code(
-        self, closure: Closure, result: types.Type, body: Typed
+        self,
+        closure: Closure,
+        result: types.Type,
+        body: Typed,
     ) -> None:
         """A closure's code. It owns the environment it is called with, as
         any parameter, and releases it last."""
@@ -2118,7 +2198,10 @@ class Lowerer:
         )
 
     def fill_environment(
-        self, closure: Closure, captures: tuple[Typed, ...], box: lir.Local
+        self,
+        closure: Closure,
+        captures: tuple[Typed, ...],
+        box: lir.Local,
     ) -> tuple[lir.Expr, ...]:
         program = self.program
         glue = program.table_index(self.environment_drop_function(closure, captures))
@@ -2132,7 +2215,9 @@ class Lowerer:
         )
 
     def environment_drop_function(
-        self, closure: Closure, captures: tuple[Typed, ...]
+        self,
+        closure: Closure,
+        captures: tuple[Typed, ...],
     ) -> str:
         """The function that drops each capture of an environment when its
         last owner goes, and frees it: the last capture after the block, as
@@ -2257,7 +2342,9 @@ class Lowerer:
         return Typed(made, result)
 
     def argument_homes(
-        self, arguments: tuple[Typed, ...], after_env: bool
+        self,
+        arguments: tuple[Typed, ...],
+        after_env: bool,
     ) -> tuple[lir.Home, ...]:
         """Where each memory argument sits in the callee's frame, which is
         where a tail call moves it."""

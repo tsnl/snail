@@ -269,7 +269,9 @@ def enter_frame(context: Context) -> tuple[str, ...]:
 
 
 def framed(
-    body: tuple[str, ...], result: lir.Type, context: Context
+    body: tuple[str, ...],
+    result: lir.Type,
+    context: Context,
 ) -> tuple[tuple[str, ...], dict[str, lir.Type]]:
     """A body that takes a frame and gives it back, keeping the result that
     is on Wasm's stack; and the locals that needs."""
@@ -365,7 +367,8 @@ def instructions_for(expr: lir.Expr, tail: bool, context: Context) -> tuple[str,
 
 
 def framed_tail_call(
-    expr: lir.Call | lir.CallIndirect, context: Context
+    expr: lir.Call | lir.CallIndirect,
+    context: Context,
 ) -> tuple[str, ...]:
     """Give the frame up, then call. Lowering has worked out every operand
     before, so none reads the frame or calls what would take its place."""
