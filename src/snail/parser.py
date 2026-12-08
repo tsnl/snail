@@ -577,9 +577,9 @@ class Builder:
         """`fmt("a{}b{}c", x, y)`: a value follows the format for each hole."""
         loc, format_ = self.loc(node), self.required(node, "format")
         pieces = self.format(self.text(format_), self.loc(format_))
-        arguments = self.exprs(node, "argument")
-        if len(arguments) != len(pieces) - 1:
-            message = f"this format holds {len(pieces) - 1} values, but {len(arguments)} follow"
+        holes, arguments = len(pieces) - 1, self.exprs(node, "argument")
+        if len(arguments) != holes:
+            message = f"this format holds {holes} values, but {len(arguments)} follow"
             raise ParseError(loc, "argument-count", message)
         return ast.FmtExpr(
             loc=loc,
