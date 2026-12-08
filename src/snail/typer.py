@@ -842,8 +842,9 @@ class Callee:
     """What the arguments of a call, or the fields of a construction, are
     held to: the type declared for each, at the callee's own type parameters,
     and what those are known to stand for so far. Each argument in turn is
-    given what the ones before it taught, so `Cons { head = x, tail = Nil }`
-    learns `T` from `x` before `Nil` needs it.
+    given what the ones before it taught, so
+    `List.Cons { head = x, tail = &List.Nil }` learns `T` from `x` before
+    `List.Nil` needs it.
 
     `formals` are the type parameters a call infers. Any other parameter the
     types mention, an impl's or `Self`, is known from the start. A type is
