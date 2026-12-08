@@ -3,7 +3,8 @@
 //
 
 /**
- * Instantiate a compiled program, supplying the imports its externs name.
+ * Instantiate a compiled program, supplying the one import the runtime has:
+ * writing text out.
  *
  * A text reaches an import as the address of its span.
  *
