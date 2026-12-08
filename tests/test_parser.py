@@ -633,6 +633,11 @@ class ParserTests(unittest.TestCase):
             in_def("1e999"),
             "def f(x: f64): i32 = match (x) { -1e999 => 1, _ => 0 };",
         )
+        # No type holds an int of more digits than u64's greatest value.
+        self.assertEqual(expression("0" * 5000 + "1", ast.IntExpr).value, 1)
+        self.assert_parse_error(
+            "literal-out-of-range", in_def("1" * 5000), in_def("1" * 21)
+        )
 
     def test_blocks_are_statements_then_a_value(self) -> None:
         node = expression("{ let x = 1; f(x); x + 1 }", ast.Block)

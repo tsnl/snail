@@ -388,7 +388,8 @@ class Builder:
         loc = self.loc(node)
         match node.type:
             case "int_expr":
-                return ast.IntExpr(loc=loc, value=int(self.field_text(node, "value")))
+                value = self.int_literal(self.required(node, "value"))
+                return ast.IntExpr(loc=loc, value=value)
             case "float_expr":
                 value = self.float_literal(self.required(node, "value"))
                 return ast.FloatExpr(loc=loc, value=value)
@@ -694,7 +695,7 @@ class Builder:
         text = self.text(value)
         match value.type:
             case "int_literal":
-                return ast.IntExpr(loc=loc, value=sign * int(text))
+                return ast.IntExpr(loc=loc, value=sign * self.int_literal(value))
             case "float_literal":
                 return ast.FloatExpr(loc=loc, value=sign * self.float_literal(value))
             case "string_literal":
@@ -720,6 +721,15 @@ class Builder:
         elif escape in vocab.STRING_ESCAPES:
             return vocab.STRING_ESCAPES[escape]
         raise UserError(loc, "invalid-escape", f"invalid string escape \\{escape}")
+
+    def int_literal(self, node: tree_sitter.Node) -> int:
+        """An int literal's value: no type holds one of more digits than
+        u64's greatest value."""
+        digits = self.text(node).lstrip("0") or "0"
+        if len(digits) > len(str(2**64 - 1)):
+            message = "this literal is too large for any integer type"
+            raise UserError(self.loc(node), "literal-out-of-range", message)
+        return int(digits)
 
     def float_literal(self, node: tree_sitter.Node) -> float:
         """A float literal's value: no type holds one too large to be finite."""
