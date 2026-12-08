@@ -275,7 +275,7 @@ class Context:
             for m in self.impl_method(impl, receiver, name)
         )
         if len(found) > 1:
-            raise ambiguous_method_error(method.receiver, name, found, loc)
+            raise ambiguous_method_error(receiver, name, found, loc)
         assert found, "a bound that was proved has an impl"
         return found[0]
 
