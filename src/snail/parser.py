@@ -198,7 +198,9 @@ class Builder:
             loc=self.loc(node),
             name=self.name(node),
             supers=tuple(map(self.expr, body.children_by_field_name("super"))),
-            members=tuple(self.method(m, abstract=True) for m in members),
+            members=tuple(
+                self.commented(m, self.method(m, abstract=True)) for m in members
+            ),
         )
 
     def parameters_as_formals(self, node: tree_sitter.Node) -> tuple[ast.Formal, ...]:
@@ -297,14 +299,16 @@ class Builder:
             formals_trailing_comma=self.binders_trailing_comma(node),
             type=self.expr(self.required(node, "type")),
             trait=None if trait is None else self.expr(trait),
-            members=tuple(self.method(m, abstract=False) for m in members),
+            members=tuple(
+                self.commented(m, self.method(m, abstract=False)) for m in members
+            ),
         )
 
     def method(self, node: tree_sitter.Node, abstract: bool) -> ast.Def:
         """A def with its parameters. Only a trait's may leave out its body.
         Its result type is written: it is not inferred yet."""
         if node.type == "extern_def":
-            return self.commented(node, self.extern_def(node))
+            return self.extern_def(node)
         loc, params = self.loc(node), node.child_by_field_name("params")
         result, body = (
             node.child_by_field_name("type"),
@@ -319,7 +323,7 @@ class Builder:
         if body is None and not abstract:
             message = "only a trait's method may leave out its body"
             raise ParseError(loc, "invalid-syntax", message)
-        built = ast.Def(
+        return ast.Def(
             loc=loc,
             name=self.name(node),
             formals=self.binders(node),
@@ -330,7 +334,6 @@ class Builder:
             return_type=self.expr(result),
             body=None if body is None else self.expr(body),
         )
-        return self.commented(node, built)
 
     def extern_def(self, node: tree_sitter.Node) -> ast.Def:
         params, result = self.required(node, "params"), node.child_by_field_name("type")
@@ -820,20 +823,17 @@ def place_comments(root: tree_sitter.Node) -> dict[int, tuple[str, ...]]:
     its lines to itself: so a trailing block moves up above its line. With no
     such token or line start, a block is the module's.
     """
-    starts = line_starts(root)
     found = tuple(leaves(root))
     tokens = tuple(leaf for leaf in found if leaf.type != "comment")
     placed: dict[int, tuple[str, ...]] = {}
     for comment in (leaf for leaf in found if leaf.type == "comment"):
-        owner = comment_owner(comment, tokens, starts) or root
+        owner = comment_owner(comment, tokens) or root
         placed[owner.id] = placed.get(owner.id, ()) + comment_lines(comment)
     return placed
 
 
 def comment_owner(
-    comment: tree_sitter.Node,
-    tokens: tuple[tree_sitter.Node, ...],
-    starts: dict[int, tree_sitter.Node],
+    comment: tree_sitter.Node, tokens: tuple[tree_sitter.Node, ...]
 ) -> tree_sitter.Node | None:
     """The line start a comment block belongs to, or None for the module."""
     row = comment.start_point.row
@@ -842,32 +842,22 @@ def comment_owner(
         return None
     if first == 0 and tokens[0].start_point.row > comment.end_point.row + 1:
         return None
-    return line_start_around(tokens[first], starts)
+    return line_start_around(tokens[first])
 
 
-def line_start_around(
-    token: tree_sitter.Node, starts: dict[int, tree_sitter.Node]
-) -> tree_sitter.Node | None:
+def line_start_around(token: tree_sitter.Node) -> tree_sitter.Node | None:
     """The innermost line start a token is in."""
-    leads = [
-        lead
-        for lead, node in starts.items()
-        if lead <= token.start_byte < node.end_byte
-    ]
-    return starts[max(leads)] if leads else None
+    node, parent = token, token.parent
+    while parent is not None:
+        if starts_a_line(parent, part_of(parent, node)):
+            return node
+        node, parent = parent, parent.parent
+    return None
 
 
-def line_starts(root: tree_sitter.Node) -> dict[int, tree_sitter.Node]:
-    """What a formatter starts a line with, by the offset of its first token."""
-    starts: dict[int, tree_sitter.Node] = {}
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        for index, child in enumerate(node.children):
-            if starts_a_line(node, node.field_name_for_child(index)):
-                starts.setdefault(child.start_byte, child)
-            pending.append(child)
-    return starts
+def part_of(parent: tree_sitter.Node, child: tree_sitter.Node) -> str | None:
+    """The field of its parent a child is, if it is one."""
+    return parent.field_name_for_child(parent.children.index(child))
 
 
 def starts_a_line(node: tree_sitter.Node, part: str | None) -> bool:
