@@ -2542,6 +2542,9 @@ class BackendTests(unittest.TestCase):
             "{ let u: u16 = 1; show(u << 17); show(1 << 33) }": "2\n2\n",
             # `&` and `^` bind tighter than a comparison.
             "{ let x: i32 = 6; show(x & 1 == 0); show(x ^ 3 == 5) }": "true\ntrue\n",
+            # A literal in a later branch or arm takes the first one's type.
+            "{ let n: i64 = 5; let a = if (n > 9) { n } else { 0 }; show(a) }": "0\n",
+            "{ let n: i64 = 5; let a = match (n > 9) { true => n, _ => 0 }; show(a) }": "0\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):

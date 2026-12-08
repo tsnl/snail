@@ -473,13 +473,11 @@ class Body:
         if node.alternative is None:
             consequence = self.expr(node.consequence, types.UNIT)
             alternative = hir.Literal(loc=node.loc, type=types.UNIT, value=None)
-            written = None
         else:
             consequence = self.expr(node.consequence, expected)
-            alternative = self.expr(node.alternative, expected)
-            written = alternative.type
+            alternative = self.expr(node.alternative, expected or consequence.type)
         type_ = self.typer.visit_if_expr(
-            node, condition.type, consequence.type, written, expected
+            node, condition.type, consequence.type, alternative.type, expected
         )
         return hir.If(
             loc=node.loc,

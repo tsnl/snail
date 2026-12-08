@@ -225,26 +225,19 @@ class Typer:
         node: ast.IfExpr,
         condition: types.Type,
         consequence: types.Type,
-        alternative: types.Type | None,
+        alternative: types.Type,
         expected: types.Type | None,
     ) -> types.Type:
         """An `if` with no `else` does nothing when its condition is false,
         so its block is unit, and so is the `if`."""
         expect_type(types.BOOL, condition, node.condition.loc)
-        if node.alternative is None or alternative is None:
+        if node.alternative is None:
             expect_type(types.UNIT, consequence, node.consequence.loc)
             return types.UNIT
-        if expected is not None:
-            expect_type(expected, consequence, node.consequence.loc)
-            expect_type(expected, alternative, node.alternative.loc)
-        elif consequence != alternative:
-            raise TypeCheckError(
-                node.loc,
-                "type-mismatch",
-                f"branches have types {types.describe(consequence)} and"
-                f" {types.describe(alternative)}",
-            )
-        return consequence
+        result = consequence if expected is None else expected
+        expect_type(result, consequence, node.consequence.loc)
+        expect_type(result, alternative, node.alternative.loc)
+        return result
 
     def visit_let_pattern(self, pattern: ast.Pattern, init: types.Type) -> None:
         if not self.is_exhaustive(((pattern,),), (init,)):
