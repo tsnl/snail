@@ -38,7 +38,7 @@ def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
 
 
 #
-# Specializations
+# The program and its specializations
 #
 
 
@@ -80,6 +80,51 @@ class Program:
     def word(self) -> int:
         return self.context.word
 
+    #
+    # Entry and specializations
+    #
+
+    def lower_entry(self) -> None:
+        main = self.elaborated.main
+        function = self.elaborated.functions[main.node, ()]
+        root = Specialization(function, main, ())
+        self.request_specialization(root)
+        self.lower_requested()
+        self.export_main(root.name, function.result)
+        # The functions that release what an entry's wrapper releases.
+        self.lower_requested()
+
+    def export_main(self, name: str, result: types.Type) -> None:
+        """Export the entry as `main`. One that answers a memory value or a
+        box is wrapped: the host does not say where to put a result, and
+        nobody would release it."""
+        if not self.in_memory(result) and not self.context.holds_block(result):
+            self.functions[name] = replace(self.functions[name], export="main")
+            return
+        slots = Slots(self.pointer)
+        body = self.call_then_release(name, result, slots)
+        self.functions["@main"] = lir.Function(
+            "@main", (), lir.Empty(), body, export="main", frame=slots.frame
+        )
+
+    def call_then_release(
+        self,
+        name: str,
+        result: types.Type,
+        slots: Slots,
+    ) -> lir.Expr:
+        """Call the entry and release what it answers. The answer is named,
+        so the call runs when there is nothing to release. The release may
+        read the answer in this frame, so it is not a tail call, which would
+        give the frame up first."""
+        into = (
+            slots.take(self.context.layout(result)) if self.in_memory(result) else None
+        )
+        called = lir.Call(name, (), self.pointer, into)
+        answer = slots.local(self.pointer)
+        released = lir.Seq(self.drop(result, answer), lir.Nothing())
+        return lir.Let(answer.name, called, released)
+
     def request_specialization(self, specialization: Specialization) -> None:
         self.requested[specialization.name] = specialization
         self.pending.append(specialization)
@@ -104,16 +149,6 @@ class Program:
                 " does a generic method call itself at a growing type?",
             )
         self.functions[specialization.name] = self.lower_method(specialization)
-
-    def lower_entry(self) -> None:
-        main = self.elaborated.main
-        function = self.elaborated.functions[main.node, ()]
-        root = Specialization(function, main, ())
-        self.request_specialization(root)
-        self.lower_requested()
-        self.export_main(root.name, function.result)
-        # The functions that release what an entry's wrapper releases.
-        self.lower_requested()
 
     def lower_method(self, specialization: Specialization) -> lir.Function:
         method, function = specialization.method, specialization.function
@@ -177,20 +212,193 @@ class Program:
             for t in parameters
         )
 
-    def keep(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
-        """Count one more owner of each block a value holds."""
-        return self.each_block("keep", type_, value)
+    #
+    # Builtins
+    #
 
-    def drop(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
-        """Let go of each block a value holds."""
-        return self.each_block("drop", type_, value)
+    def lower_builtin(
+        self,
+        method: Builtin,
+        slots: Slots,
+        receiver: lir.Expr,
+        arguments: tuple[lir.Expr, ...],
+        site: str,
+    ) -> lir.Expr:
+        match method.name, method.receiver:
+            case "utf8", _:
+                # A text is laid out as the span of its bytes.
+                return receiver
+            case "concat", _:
+                return self.concat(slots, receiver, arguments[0], site)
+            case "len", types.ArrayType() as array:
+                return lir.Seq(receiver, lir.Const(self.pointer, array.count))
+            case "len", _:
+                return self.read_word(receiver, 2)
+            case "span", types.ArrayType() as array:
+                return self.span_of_array(slots, receiver, array, site)
+            case "span", types.BoxType(element=types.ArrayType() as array):
+                return self.span_of_boxed_array(slots, receiver, array)
+            case "make", types.SpanType(element=element):
+                return self.make_span(slots, element, arguments[0], arguments[1], site)
+            case "subspan", _:
+                return self.subspan(slots, receiver, arguments, site)
+            case "set", types.SpanType(element=element):
+                index, value = arguments
+                return self.span_set(element, receiver, index, value, site)
+            case "cast", _:
+                return self.reinterpret(slots, method.receiver, method.result, receiver)
+            case _:
+                raise AssertionError(method.name)
 
-    def free_kept_block(self, kept: Reusable) -> lir.Expr:
-        """Free a block kept for reuse that no box takes. Its local holds
-        zero when the box had other owners."""
-        size = lir.Const(self.pointer, kept.size)
-        freed = lir.Call("@free", (kept.place, size), lir.Empty())
-        return lir.If(self.compare("ne", kept.place, 0), freed, lir.Nothing())
+    def concat(
+        self, slots: Slots, left: lir.Expr, right: lir.Expr, site: str
+    ) -> lir.Expr:
+        """`a.concat(b)`: a's bytes then b's, copied into a new boxed array."""
+        return self.join_texts(slots, (b"", b"", b""), (left, right), site)
+
+    def join_texts(
+        self,
+        slots: Slots,
+        literals: tuple[bytes, ...],
+        values: tuple[lir.Expr, ...],
+        site: str,
+    ) -> lir.Expr:
+        """One new text: `literals[0]`, `values[0]`, `literals[1]`, and so
+        on."""
+        data = self.static_data(b"".join(literals), 1) if any(literals) else 0
+        join = TextJoin(self, literals, data, site)
+        box = lir.Local(site, self.pointer)
+        writes, slot = self.new_span(slots, box, 0, join.total)
+        made = lir.Call("@alloc_bytes", (join.total,), self.pointer)
+        copies = join.copies(box)
+        filled = lir.Let(box.name, made, effects_then_value((*copies, *writes), slot))
+        return let_each(join.bindings(values), filled)
+
+    def span_bytes_address(self, span: lir.Expr) -> lir.Expr:
+        """Where a span of bytes starts: past its box's two words, at its offset."""
+        bytes_ = self.array_elements(self.read_word(span, 0))
+        return self.arithmetic("add", bytes_, self.read_word(span, 1))
+
+    def span_of_array(
+        self, slots: Slots, array: lir.Expr, type_: types.ArrayType, site: str
+    ) -> lir.Expr:
+        """A span over all of an array, which goes into a new box for it. The
+        span owns the box."""
+        size, header = self.context.layout(type_).size, self.box_header_bytes(type_)
+        box = lir.Local(site + ".box", self.pointer)
+        bytes_ = lir.Const(self.pointer, header + size)
+        made = lir.Call("@alloc", (bytes_,), self.pointer)
+        elements = self.offset_address(box, header)
+        fill = self.copy_into_box(array, type_, elements) if size else (array,)
+        writes, slot = self.new_span(slots, box, 0, type_.count)
+        counts = self.new_boxed_array(box, type_.count)
+        return lir.Let(
+            box.name, made, effects_then_value((*counts, *fill, *writes), slot)
+        )
+
+    def copy_into_box(
+        self, array: lir.Expr, type_: types.ArrayType, elements: lir.Expr
+    ) -> tuple[lir.Expr, ...]:
+        """An array's bytes into a box, which then owns one more of each
+        block they hold."""
+        copied = lir.Copy(elements, array, self.context.layout(type_).size)
+        if not self.context.holds_block(type_.element):
+            return (copied,)
+        each = self.each_function("keep", type_.element)
+        count = lir.Const(self.pointer, type_.count)
+        return copied, lir.Call(each, (elements, count), lir.Empty())
+
+    def span_of_boxed_array(
+        self, slots: Slots, box: lir.Expr, type_: types.ArrayType
+    ) -> lir.Expr:
+        """A span over all of a boxed array: one more owner of the same box."""
+        held = slots.local(self.pointer)
+        writes, slot = self.new_span(slots, held, 0, type_.count)
+        kept = lir.Call("@retain", (held,), lir.Empty())
+        return lir.Let(held.name, box, effects_then_value((kept, *writes), slot))
+
+    def make_span(
+        self,
+        slots: Slots,
+        element: types.Type,
+        count: lir.Expr,
+        each: lir.Expr,
+        site: str,
+    ) -> lir.Expr:
+        """`Span(T).make(count, each)`: a span over a new boxed array of
+        `count` values, the one at each index what a closure answers for it.
+        This is the one way to an array whose length is known only when the
+        program runs; the span owns the box."""
+        length = lir.Local(site + ".count", self.pointer)
+        closure = lir.Local(site + ".each", self.pointer)
+        box = lir.Local(site + ".box", self.pointer)
+        operands = (
+            self.array_elements(box),
+            lir.Const(self.pointer, 0),
+            length,
+            closure_code(closure),
+            self.read_word(closure, 1),
+        )
+        filled = lir.Call(self.make_each_function(element), operands, lir.Empty())
+        writes, slot = self.new_span(slots, box, 0, length)
+        effects = (*self.new_boxed_array(box, length), filled, *writes)
+        made = self.allocate_boxed_array(element, length)
+        body = lir.Let(box.name, made, effects_then_value(effects, slot))
+        return lir.Let(length.name, count, lir.Let(closure.name, each, body))
+
+    def make_each_function(self, element: types.Type) -> str:
+        """The function that fills the values of a new array from an index on,
+        each with what a closure answers for its index: a loop, written as a
+        tail call. The closure is given as its code and its environment."""
+        name = f"@make each {types.describe(element, qualified=True)}"
+        if name not in self.functions:
+            self.functions[name] = self.make_each(name, element)
+        return name
+
+    def make_each(self, name: str, element: types.Type) -> lir.Function:
+        at, index = lir.Local("at", self.pointer), lir.Local("index", self.pointer)
+        count, env = lir.Local("count", self.pointer), lir.Local("env", self.pointer)
+        code = lir.Local("code", I32)
+        slots = Slots(self.pointer)
+        lowerer = Lowerer(self, name, slots, {})
+        # The code owns the environment it is called with, and this loop
+        # only reads the closure: one more owner for each call.
+        kept = lir.Call("@retain", (env,), lir.Empty())
+        given = (Typed(index, types.USIZE),)
+        value = lowerer.call_function(code, False, given, element, env)
+        stored = self.store_value(element, at, 0, value.ir)
+        after = self.offset_address(at, self.context.layout(element).stride)
+        rest = (after, self.arithmetic("add", index, 1), count, code, env)
+        again = lir.Call(name, rest, lir.Empty())
+        done = self.compare("eq", index, count)
+        loop = lir.If(done, lir.Nothing(), effects_then_value((kept, stored), again))
+        body = FunctionEnd(self, types.UNIT, slots).end(loop)
+        taken = (at, index, count, code, env)
+        return lir.Function(name, taken, lir.Empty(), body, frame=slots.frame)
+
+    def subspan(
+        self,
+        slots: Slots,
+        span: lir.Expr,
+        arguments: tuple[lir.Expr, ...],
+        site: str,
+    ) -> lir.Expr:
+        """`s.subspan(start, count)`: count values from start, within s's
+        count: one more owner of the same boxed array."""
+        held = lir.Local(site, self.pointer)
+        start = lir.Local(site + ".start", self.pointer)
+        count = lir.Local(site + ".count", self.pointer)
+        box, had = self.read_word(held, 0), self.read_word(held, 2)
+        past = self.compare("gt_u", start, had)
+        beyond = self.compare("gt_u", count, self.arithmetic("sub", had, start))
+        outside = lir.Builtin("(i32.or {0} {1})", (past, beyond), I32)
+        offset = self.arithmetic("add", self.read_word(held, 1), start)
+        writes, slot = self.new_span(slots, box, offset, count)
+        kept = lir.Call("@retain", (box,), lir.Empty())
+        made = effects_then_value((*writes, kept), slot)
+        checked = lir.If(outside, lir.Unreachable(self.pointer), made)
+        first, second = arguments
+        return let_each(((held, span), (start, first), (count, second)), checked)
 
     def span_set(
         self,
@@ -265,6 +473,75 @@ class Program:
         effects = (*self.new_boxed_array(fresh, count), copied, kept, left)
         made = self.allocate_boxed_array(element, count)
         return lir.Let(fresh.name, made, effects_then_value(effects, fresh))
+
+    def allocate_boxed_array(self, element: types.Type, length: lir.Expr) -> lir.Expr:
+        """A length whose bytes no memory could hold traps before any are
+        asked for."""
+        header = self.boxed_array_header
+        most = ((1 << (8 * self.word - 1)) - header) // max(
+            self.context.layout(element).stride, 1
+        )
+        size = self.boxed_array_bytes(element, length)
+        made = lir.Call("@alloc", (size,), self.pointer)
+        fits = self.compare("le_u", length, most)
+        return lir.If(fits, made, lir.Unreachable(self.pointer))
+
+    def new_span(
+        self,
+        slots: Slots,
+        box: lir.Expr,
+        offset: lir.Expr | int,
+        count: lir.Expr | int,
+    ) -> tuple[tuple[lir.Expr, ...], lir.Expr]:
+        """A new span or text: what writes it, and its address. It is a boxed
+        array, an offset into it, and a count."""
+        slot = slots.take(self.context.layout(builtins.BYTES))
+        writes = (
+            self.write_word(slot, 0, box),
+            self.write_word(slot, 1, offset),
+            self.write_word(slot, 2, count),
+        )
+        return writes, slot
+
+    def reinterpret(
+        self, slots: Slots, source: types.Type, target: types.Type, ir: lir.Expr
+    ) -> lir.Expr:
+        """The bytes of a value as a value of another type of the same size.
+        A value in memory is cast where it is: nothing is mutated, so it and
+        the cast can share their bytes."""
+        if self.context.is_zero_size(source):
+            return lir.Seq(ir, lir.Nothing())
+        was, now = self.scalar_type(source), self.scalar_type(target)
+        if was is None and now is None:
+            return ir
+        if was is None:
+            return self.load_value(target, ir)
+        if now is None:
+            slot = slots.take(self.context.layout(target))
+            return lir.Seq(self.store_value(source, slot, 0, ir), slot)
+        assert isinstance(source, types.PrimitiveType)
+        assert isinstance(target, types.PrimitiveType)
+        template = builtins.reinterpret(source.name, target.name, self.pointer.valtype)
+        return lir.Builtin(template, (ir,), now)
+
+    #
+    # Counting owners
+    #
+
+    def keep(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
+        """Count one more owner of each block a value holds."""
+        return self.each_block("keep", type_, value)
+
+    def drop(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
+        """Let go of each block a value holds."""
+        return self.each_block("drop", type_, value)
+
+    def free_kept_block(self, kept: Reusable) -> lir.Expr:
+        """Free a block kept for reuse that no box takes. Its local holds
+        zero when the box had other owners."""
+        size = lir.Const(self.pointer, kept.size)
+        freed = lir.Call("@free", (kept.place, size), lir.Empty())
+        return lir.If(self.compare("ne", kept.place, 0), freed, lir.Nothing())
 
     def each_block(self, verb: Verb, type_: types.Type, value: lir.Expr) -> lir.Expr:
         """Keep or drop each block a value holds: a block it holds alone at
@@ -484,6 +761,118 @@ class Program:
 
         return self.define_once(name, (box,), body)
 
+    #
+    # Representations
+    #
+
+    def ir_type(self, type_: types.Type) -> lir.Type:
+        """What stands for a value of the type in Wasm: nothing for a type of
+        size zero, a scalar for itself, and for a memory value its address."""
+        if self.context.is_zero_size(type_):
+            return lir.Empty()
+        return self.scalar_type(type_) or self.pointer
+
+    def scalar_type(self, type_: types.Type) -> lir.Scalar | None:
+        if self.pointer_box(type_) is not None:
+            return self.pointer
+        match type_:
+            case types.PrimitiveType(name="string" | "unit"):
+                return None
+            case types.PrimitiveType(name=name):
+                return lir.Scalar(builtins.valtype(name, self.pointer.valtype))
+            case _:
+                return None
+
+    def pointer_box(self, type_: types.Type) -> types.BoxType | None:
+        """The box a value of the type is the pointer of: a box itself, or an
+        enum that is a box's pointer or zero."""
+        if isinstance(type_, types.BoxType):
+            return type_
+        nullable = self.context.nullable_box(type_)
+        return None if nullable is None else nullable[0]
+
+    def in_memory(self, type_: types.Type) -> bool:
+        return not self.context.is_zero_size(type_) and self.scalar_type(type_) is None
+
+    def offset_address(self, address: lir.Expr, offset: int) -> lir.Expr:
+        if offset == 0:
+            return address
+        if isinstance(address, lir.Frame):
+            return lir.Frame(address.offset + offset, address.type)
+        return self.arithmetic("add", address, offset)
+
+    def load_value(
+        self,
+        type_: types.Type,
+        address: lir.Expr,
+        offset: int = 0,
+    ) -> lir.Expr:
+        """The value of a type that is at an address: a scalar is read, a
+        memory value is its address, and one of size zero is nothing."""
+        if self.context.is_zero_size(type_):
+            return lir.Seq(address, lir.Nothing())
+        scalar = self.scalar_type(type_)
+        if scalar is None:
+            return self.offset_address(address, offset)
+        bits, signed = self.memory_width(type_)
+        return lir.Load(scalar, address, offset, bits, signed)
+
+    def store_value(
+        self, type_: types.Type, address: lir.Expr, offset: int, value: lir.Expr
+    ) -> lir.Expr:
+        """Put a value of a type at an address: a scalar is written, a memory
+        value is copied, and one of size zero is only evaluated."""
+        if self.context.is_zero_size(type_):
+            return value
+        if self.scalar_type(type_) is None:
+            return lir.Copy(
+                self.offset_address(address, offset),
+                value,
+                self.context.layout(type_).size,
+            )
+        return lir.Store(address, offset, value, self.memory_width(type_)[0])
+
+    def memory_width(self, type_: types.Type) -> tuple[lir.Width, bool]:
+        if self.pointer_box(type_) is not None or type_ == types.USIZE:
+            return self.word_width, False
+        assert isinstance(type_, types.PrimitiveType)
+        bits = builtins.BITS[type_.name]
+        assert bits != 0
+        return bits, type_.name in builtins.SIGNED
+
+    def box_header_bytes(self, type_: types.Type) -> int:
+        """How many bytes of a box come before the value it holds: its count,
+        and for an array its length, which a span of it will need."""
+        if isinstance(type_, types.ArrayType):
+            return self.boxed_array_header
+        return lir.round_up(self.word, self.context.layout(type_).align)
+
+    @property
+    def word_width(self) -> lir.Width:
+        return 64 if self.word == 8 else 32
+
+    def read_word(self, address: lir.Expr, index: int) -> lir.Expr:
+        return lir.Load(self.pointer, address, index * self.word, self.word_width)
+
+    def write_word(
+        self, address: lir.Expr, index: int, value: lir.Expr | int
+    ) -> lir.Expr:
+        if isinstance(value, int):
+            value = lir.Const(self.pointer, value)
+        return lir.Store(address, index * self.word, value, self.word_width)
+
+    def arithmetic(self, op: str, left: lir.Expr, right: lir.Expr | int) -> lir.Expr:
+        """`add`, `sub` or `mul` of two addresses or counts."""
+        p = self.pointer.valtype
+        operand = lir.Const(self.pointer, right) if isinstance(right, int) else right
+        return lir.Builtin(f"({p}.{op} {{0}} {{1}})", (left, operand), self.pointer)
+
+    def compare(self, op: str, left: lir.Expr, right: lir.Expr | int) -> lir.Expr:
+        """A comparison of two addresses or counts, such as `eq` or `ge_u`."""
+        p = self.pointer.valtype
+        operand = lir.Const(self.pointer, right) if isinstance(right, int) else right
+        return lir.Builtin(f"({p}.{op} {{0}} {{1}})", (left, operand), I32)
+
     @property
     def boxed_array_header(self) -> int:
         """A boxed array starts with its count and its length. No element is
@@ -494,6 +883,12 @@ class Program:
         """The size of a boxed array's block: its header, then the elements."""
         elements = self.arithmetic("mul", length, self.context.layout(element).stride)
         return self.arithmetic("add", elements, self.boxed_array_header)
+
+    def new_boxed_array(
+        self, box: lir.Local, length: lir.Expr | int
+    ) -> tuple[lir.Expr, lir.Expr]:
+        """A new boxed array starts with a count of one owner, then its length."""
+        return self.write_word(box, 0, 1), self.write_word(box, 1, length)
 
     def array_elements(self, box: lir.Expr) -> lir.Expr:
         """Where a boxed array's elements start."""
@@ -508,78 +903,9 @@ class Program:
         offset = self.arithmetic("mul", index, stride)
         return self.arithmetic("add", self.array_elements(box), offset)
 
-    def new_boxed_array(
-        self, box: lir.Local, length: lir.Expr | int
-    ) -> tuple[lir.Expr, lir.Expr]:
-        """A new boxed array starts with a count of one owner, then its length."""
-        return self.write_word(box, 0, 1), self.write_word(box, 1, length)
-
-    def arithmetic(self, op: str, left: lir.Expr, right: lir.Expr | int) -> lir.Expr:
-        """`add`, `sub` or `mul` of two addresses or counts."""
-        p = self.pointer.valtype
-        operand = lir.Const(self.pointer, right) if isinstance(right, int) else right
-        return lir.Builtin(f"({p}.{op} {{0}} {{1}})", (left, operand), self.pointer)
-
-    def compare(self, op: str, left: lir.Expr, right: lir.Expr | int) -> lir.Expr:
-        """A comparison of two addresses or counts, such as `eq` or `ge_u`."""
-        p = self.pointer.valtype
-        operand = lir.Const(self.pointer, right) if isinstance(right, int) else right
-        return lir.Builtin(f"({p}.{op} {{0}} {{1}})", (left, operand), I32)
-
-    def lower_builtin(
-        self,
-        method: Builtin,
-        slots: Slots,
-        receiver: lir.Expr,
-        arguments: tuple[lir.Expr, ...],
-        site: str,
-    ) -> lir.Expr:
-        match method.name, method.receiver:
-            case "utf8", _:
-                # A text is laid out as the span of its bytes.
-                return receiver
-            case "concat", _:
-                return self.concat(slots, receiver, arguments[0], site)
-            case "len", types.ArrayType() as array:
-                return lir.Seq(receiver, lir.Const(self.pointer, array.count))
-            case "len", _:
-                return self.read_word(receiver, 2)
-            case "span", types.ArrayType() as array:
-                return self.span_of_array(slots, receiver, array, site)
-            case "span", types.BoxType(element=types.ArrayType() as array):
-                return self.span_of_boxed_array(slots, receiver, array)
-            case "make", types.SpanType(element=element):
-                return self.make_span(slots, element, arguments[0], arguments[1], site)
-            case "subspan", _:
-                return self.subspan(slots, receiver, arguments, site)
-            case "set", types.SpanType(element=element):
-                index, value = arguments
-                return self.span_set(element, receiver, index, value, site)
-            case "cast", _:
-                return self.reinterpret(slots, method.receiver, method.result, receiver)
-            case _:
-                raise AssertionError(method.name)
-
-    def reinterpret(
-        self, slots: Slots, source: types.Type, target: types.Type, ir: lir.Expr
-    ) -> lir.Expr:
-        """The bytes of a value as a value of another type of the same size.
-        A value in memory is cast where it is: nothing is mutated, so it and
-        the cast can share their bytes."""
-        if self.context.is_zero_size(source):
-            return lir.Seq(ir, lir.Nothing())
-        was, now = self.scalar_type(source), self.scalar_type(target)
-        if was is None and now is None:
-            return ir
-        if was is None:
-            return self.load_value(target, ir)
-        if now is None:
-            slot = slots.take(self.context.layout(target))
-            return lir.Seq(self.store_value(source, slot, 0, ir), slot)
-        assert isinstance(source, types.PrimitiveType)
-        assert isinstance(target, types.PrimitiveType)
-        template = builtins.reinterpret(source.name, target.name, self.pointer.valtype)
-        return lir.Builtin(template, (ir,), now)
+    #
+    # The module's data
+    #
 
     def constant_value(self, declared: types.ConstDecl) -> Typed:
         """A const's value, a literal of a Pod type: a number is the number,
@@ -635,88 +961,19 @@ class Program:
             case _:
                 raise AssertionError(f"not a literal of {types.describe(type_)}")
 
-    #
-    # Representations
-    #
-
-    def ir_type(self, type_: types.Type) -> lir.Type:
-        """What stands for a value of the type in Wasm: nothing for a type of
-        size zero, a scalar for itself, and for a memory value its address."""
-        if self.context.is_zero_size(type_):
-            return lir.Empty()
-        return self.scalar_type(type_) or self.pointer
-
-    def scalar_type(self, type_: types.Type) -> lir.Scalar | None:
-        if self.pointer_box(type_) is not None:
-            return self.pointer
-        match type_:
-            case types.PrimitiveType(name="string" | "unit"):
-                return None
-            case types.PrimitiveType(name=name):
-                return lir.Scalar(builtins.valtype(name, self.pointer.valtype))
-            case _:
-                return None
-
-    def pointer_box(self, type_: types.Type) -> types.BoxType | None:
-        """The box a value of the type is the pointer of: a box itself, or an
-        enum that is a box's pointer or zero."""
-        if isinstance(type_, types.BoxType):
-            return type_
-        nullable = self.context.nullable_box(type_)
-        return None if nullable is None else nullable[0]
-
-    def offset_address(self, address: lir.Expr, offset: int) -> lir.Expr:
-        if offset == 0:
-            return address
-        if isinstance(address, lir.Frame):
-            return lir.Frame(address.offset + offset, address.type)
-        return self.arithmetic("add", address, offset)
-
-    def load_value(
-        self,
-        type_: types.Type,
-        address: lir.Expr,
-        offset: int = 0,
-    ) -> lir.Expr:
-        """The value of a type that is at an address: a scalar is read, a
-        memory value is its address, and one of size zero is nothing."""
-        if self.context.is_zero_size(type_):
-            return lir.Seq(address, lir.Nothing())
-        scalar = self.scalar_type(type_)
-        if scalar is None:
-            return self.offset_address(address, offset)
-        bits, signed = self.memory_width(type_)
-        return lir.Load(scalar, address, offset, bits, signed)
-
-    def store_value(
-        self, type_: types.Type, address: lir.Expr, offset: int, value: lir.Expr
-    ) -> lir.Expr:
-        """Put a value of a type at an address: a scalar is written, a memory
-        value is copied, and one of size zero is only evaluated."""
-        if self.context.is_zero_size(type_):
-            return value
-        if self.scalar_type(type_) is None:
-            return lir.Copy(
-                self.offset_address(address, offset),
-                value,
-                self.context.layout(type_).size,
-            )
-        return lir.Store(address, offset, value, self.memory_width(type_)[0])
-
-    def memory_width(self, type_: types.Type) -> tuple[lir.Width, bool]:
-        if self.pointer_box(type_) is not None or type_ == types.USIZE:
-            return self.word_width, False
-        assert isinstance(type_, types.PrimitiveType)
-        bits = builtins.BITS[type_.name]
-        assert bits != 0
-        return bits, type_.name in builtins.SIGNED
-
-    def box_header_bytes(self, type_: types.Type) -> int:
-        """How many bytes of a box come before the value it holds: its count,
-        and for an array its length, which a span of it will need."""
-        if isinstance(type_, types.ArrayType):
-            return self.boxed_array_header
-        return lir.round_up(self.word, self.context.layout(type_).align)
+    def text_literal(self, content: bytes) -> lir.Expr:
+        """A text literal: in the module's data, a boxed array of its bytes,
+        then a span over it. The array's count of -1 says it is never freed.
+        Equal literals are one."""
+        if content not in self.texts:
+            word = self.word
+            box = lir.round_up(self.data_end, word)
+            padding = bytes(-len(content) % word)
+            array = self.word_bytes(-1, len(content)) + content + padding
+            span = self.word_bytes(box, 0, len(content))
+            self.static_data(array + span, word)
+            self.texts[content] = box + len(array)
+        return lir.Const(self.pointer, self.texts[content])
 
     def static_case_box(self, enum: types.EnumType, tag: int) -> int:
         """A counted case with no fields: one block in the module's data,
@@ -743,247 +1000,6 @@ class Program:
 
     def word_bytes(self, *values: int) -> bytes:
         return b"".join(v.to_bytes(self.word, "little", signed=v < 0) for v in values)
-
-    def text_literal(self, content: bytes) -> lir.Expr:
-        """A text literal: in the module's data, a boxed array of its bytes,
-        then a span over it. The array's count of -1 says it is never freed.
-        Equal literals are one."""
-        if content not in self.texts:
-            word = self.word
-            box = lir.round_up(self.data_end, word)
-            padding = bytes(-len(content) % word)
-            array = self.word_bytes(-1, len(content)) + content + padding
-            span = self.word_bytes(box, 0, len(content))
-            self.static_data(array + span, word)
-            self.texts[content] = box + len(array)
-        return lir.Const(self.pointer, self.texts[content])
-
-    def export_main(self, name: str, result: types.Type) -> None:
-        """Export the entry as `main`. One that answers a memory value or a
-        box is wrapped: the host does not say where to put a result, and
-        nobody would release it."""
-        if not self.in_memory(result) and not self.context.holds_block(result):
-            self.functions[name] = replace(self.functions[name], export="main")
-            return
-        slots = Slots(self.pointer)
-        body = self.call_then_release(name, result, slots)
-        self.functions["@main"] = lir.Function(
-            "@main", (), lir.Empty(), body, export="main", frame=slots.frame
-        )
-
-    def call_then_release(
-        self,
-        name: str,
-        result: types.Type,
-        slots: Slots,
-    ) -> lir.Expr:
-        """Call the entry and release what it answers. The answer is named,
-        so the call runs when there is nothing to release. The release may
-        read the answer in this frame, so it is not a tail call, which would
-        give the frame up first."""
-        into = (
-            slots.take(self.context.layout(result)) if self.in_memory(result) else None
-        )
-        called = lir.Call(name, (), self.pointer, into)
-        answer = slots.local(self.pointer)
-        released = lir.Seq(self.drop(result, answer), lir.Nothing())
-        return lir.Let(answer.name, called, released)
-
-    def in_memory(self, type_: types.Type) -> bool:
-        return not self.context.is_zero_size(type_) and self.scalar_type(type_) is None
-
-    @property
-    def word_width(self) -> lir.Width:
-        return 64 if self.word == 8 else 32
-
-    def read_word(self, address: lir.Expr, index: int) -> lir.Expr:
-        return lir.Load(self.pointer, address, index * self.word, self.word_width)
-
-    def write_word(
-        self, address: lir.Expr, index: int, value: lir.Expr | int
-    ) -> lir.Expr:
-        if isinstance(value, int):
-            value = lir.Const(self.pointer, value)
-        return lir.Store(address, index * self.word, value, self.word_width)
-
-    def span_bytes_address(self, span: lir.Expr) -> lir.Expr:
-        """Where a span of bytes starts: past its box's two words, at its offset."""
-        bytes_ = self.array_elements(self.read_word(span, 0))
-        return self.arithmetic("add", bytes_, self.read_word(span, 1))
-
-    def new_span(
-        self,
-        slots: Slots,
-        box: lir.Expr,
-        offset: lir.Expr | int,
-        count: lir.Expr | int,
-    ) -> tuple[tuple[lir.Expr, ...], lir.Expr]:
-        """A new span or text: what writes it, and its address. It is a boxed
-        array, an offset into it, and a count."""
-        slot = slots.take(self.context.layout(builtins.BYTES))
-        writes = (
-            self.write_word(slot, 0, box),
-            self.write_word(slot, 1, offset),
-            self.write_word(slot, 2, count),
-        )
-        return writes, slot
-
-    def span_of_array(
-        self, slots: Slots, array: lir.Expr, type_: types.ArrayType, site: str
-    ) -> lir.Expr:
-        """A span over all of an array, which goes into a new box for it. The
-        span owns the box."""
-        size, header = self.context.layout(type_).size, self.box_header_bytes(type_)
-        box = lir.Local(site + ".box", self.pointer)
-        bytes_ = lir.Const(self.pointer, header + size)
-        made = lir.Call("@alloc", (bytes_,), self.pointer)
-        elements = self.offset_address(box, header)
-        fill = self.copy_into_box(array, type_, elements) if size else (array,)
-        writes, slot = self.new_span(slots, box, 0, type_.count)
-        counts = self.new_boxed_array(box, type_.count)
-        return lir.Let(
-            box.name, made, effects_then_value((*counts, *fill, *writes), slot)
-        )
-
-    def copy_into_box(
-        self, array: lir.Expr, type_: types.ArrayType, elements: lir.Expr
-    ) -> tuple[lir.Expr, ...]:
-        """An array's bytes into a box, which then owns one more of each
-        block they hold."""
-        copied = lir.Copy(elements, array, self.context.layout(type_).size)
-        if not self.context.holds_block(type_.element):
-            return (copied,)
-        each = self.each_function("keep", type_.element)
-        count = lir.Const(self.pointer, type_.count)
-        return copied, lir.Call(each, (elements, count), lir.Empty())
-
-    def make_span(
-        self,
-        slots: Slots,
-        element: types.Type,
-        count: lir.Expr,
-        each: lir.Expr,
-        site: str,
-    ) -> lir.Expr:
-        """`Span(T).make(count, each)`: a span over a new boxed array of
-        `count` values, the one at each index what a closure answers for it.
-        This is the one way to an array whose length is known only when the
-        program runs; the span owns the box."""
-        length = lir.Local(site + ".count", self.pointer)
-        closure = lir.Local(site + ".each", self.pointer)
-        box = lir.Local(site + ".box", self.pointer)
-        operands = (
-            self.array_elements(box),
-            lir.Const(self.pointer, 0),
-            length,
-            closure_code(closure),
-            self.read_word(closure, 1),
-        )
-        filled = lir.Call(self.make_each_function(element), operands, lir.Empty())
-        writes, slot = self.new_span(slots, box, 0, length)
-        effects = (*self.new_boxed_array(box, length), filled, *writes)
-        made = self.allocate_boxed_array(element, length)
-        body = lir.Let(box.name, made, effects_then_value(effects, slot))
-        return lir.Let(length.name, count, lir.Let(closure.name, each, body))
-
-    def allocate_boxed_array(self, element: types.Type, length: lir.Expr) -> lir.Expr:
-        """A length whose bytes no memory could hold traps before any are
-        asked for."""
-        header = self.boxed_array_header
-        most = ((1 << (8 * self.word - 1)) - header) // max(
-            self.context.layout(element).stride, 1
-        )
-        size = self.boxed_array_bytes(element, length)
-        made = lir.Call("@alloc", (size,), self.pointer)
-        fits = self.compare("le_u", length, most)
-        return lir.If(fits, made, lir.Unreachable(self.pointer))
-
-    def make_each_function(self, element: types.Type) -> str:
-        """The function that fills the values of a new array from an index on,
-        each with what a closure answers for its index: a loop, written as a
-        tail call. The closure is given as its code and its environment."""
-        name = f"@make each {types.describe(element, qualified=True)}"
-        if name not in self.functions:
-            self.functions[name] = self.make_each(name, element)
-        return name
-
-    def make_each(self, name: str, element: types.Type) -> lir.Function:
-        at, index = lir.Local("at", self.pointer), lir.Local("index", self.pointer)
-        count, env = lir.Local("count", self.pointer), lir.Local("env", self.pointer)
-        code = lir.Local("code", I32)
-        slots = Slots(self.pointer)
-        lowerer = Lowerer(self, name, slots, {})
-        # The code owns the environment it is called with, and this loop
-        # only reads the closure: one more owner for each call.
-        kept = lir.Call("@retain", (env,), lir.Empty())
-        given = (Typed(index, types.USIZE),)
-        value = lowerer.call_function(code, False, given, element, env)
-        stored = self.store_value(element, at, 0, value.ir)
-        after = self.offset_address(at, self.context.layout(element).stride)
-        rest = (after, self.arithmetic("add", index, 1), count, code, env)
-        again = lir.Call(name, rest, lir.Empty())
-        done = self.compare("eq", index, count)
-        loop = lir.If(done, lir.Nothing(), effects_then_value((kept, stored), again))
-        body = FunctionEnd(self, types.UNIT, slots).end(loop)
-        taken = (at, index, count, code, env)
-        return lir.Function(name, taken, lir.Empty(), body, frame=slots.frame)
-
-    def span_of_boxed_array(
-        self, slots: Slots, box: lir.Expr, type_: types.ArrayType
-    ) -> lir.Expr:
-        """A span over all of a boxed array: one more owner of the same box."""
-        held = slots.local(self.pointer)
-        writes, slot = self.new_span(slots, held, 0, type_.count)
-        kept = lir.Call("@retain", (held,), lir.Empty())
-        return lir.Let(held.name, box, effects_then_value((kept, *writes), slot))
-
-    def subspan(
-        self,
-        slots: Slots,
-        span: lir.Expr,
-        arguments: tuple[lir.Expr, ...],
-        site: str,
-    ) -> lir.Expr:
-        """`s.subspan(start, count)`: count values from start, within s's
-        count: one more owner of the same boxed array."""
-        held = lir.Local(site, self.pointer)
-        start = lir.Local(site + ".start", self.pointer)
-        count = lir.Local(site + ".count", self.pointer)
-        box, had = self.read_word(held, 0), self.read_word(held, 2)
-        past = self.compare("gt_u", start, had)
-        beyond = self.compare("gt_u", count, self.arithmetic("sub", had, start))
-        outside = lir.Builtin("(i32.or {0} {1})", (past, beyond), I32)
-        offset = self.arithmetic("add", self.read_word(held, 1), start)
-        writes, slot = self.new_span(slots, box, offset, count)
-        kept = lir.Call("@retain", (box,), lir.Empty())
-        made = effects_then_value((*writes, kept), slot)
-        checked = lir.If(outside, lir.Unreachable(self.pointer), made)
-        first, second = arguments
-        return let_each(((held, span), (start, first), (count, second)), checked)
-
-    def concat(
-        self, slots: Slots, left: lir.Expr, right: lir.Expr, site: str
-    ) -> lir.Expr:
-        """`a.concat(b)`: a's bytes then b's, copied into a new boxed array."""
-        return self.join_texts(slots, (b"", b"", b""), (left, right), site)
-
-    def join_texts(
-        self,
-        slots: Slots,
-        literals: tuple[bytes, ...],
-        values: tuple[lir.Expr, ...],
-        site: str,
-    ) -> lir.Expr:
-        """One new text: `literals[0]`, `values[0]`, `literals[1]`, and so
-        on."""
-        data = self.static_data(b"".join(literals), 1) if any(literals) else 0
-        join = TextJoin(self, literals, data, site)
-        box = lir.Local(site, self.pointer)
-        writes, slot = self.new_span(slots, box, 0, join.total)
-        made = lir.Call("@alloc_bytes", (join.total,), self.pointer)
-        copies = join.copies(box)
-        filled = lir.Let(box.name, made, effects_then_value((*copies, *writes), slot))
-        return let_each(join.bindings(values), filled)
 
     def table_index(self, function: str) -> lir.Expr:
         index = self.table.setdefault(function, len(self.table))
