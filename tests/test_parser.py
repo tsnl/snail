@@ -1151,7 +1151,9 @@ class ParserTests(unittest.TestCase):
     def test_example_and_cli(self) -> None:
         path = ROOT / "examples" / "fibonacci.snail"
         module = parser.parse(feedback.Module(path, path.read_bytes().decode("utf-8")))
-        self.assertEqual([f.name for f in module.functions], ["main", "fn", "print"])
+        self.assertEqual(
+            [f.name for f in module.functions], ["main", "fibonacci", "print"]
+        )
         with tempfile.TemporaryDirectory() as directory:
             start = Path(directory) / "start.snail"
             start.write_text("def start(): unit = ();\n")

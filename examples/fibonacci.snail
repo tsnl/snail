@@ -2,13 +2,9 @@
 
 def main(): unit = {
     let n: i64 = 40;
-    print(fmt("fibonacci({}) = {}\n", n, fn(n)))
+    print(fmt("fibonacci({}) = {}\n", n, fibonacci(n)))
 };
 
-def fn(n: i64): i64 = if (n <= 1) { n } else {
-    let f0 = fn(n - 1);
-    let f1 = fn(n - 2);
-    f0 + f1
-};
+def fibonacci(n: i64): i64 = if (n <= 1) { n } else { fibonacci(n - 1) + fibonacci(n - 2) };
 
 extern def print(text: string) from "snail_runtime__print_utf8";
