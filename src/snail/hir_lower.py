@@ -37,7 +37,6 @@ from .typer import (
     Operation,
     Parts,
     Typer,
-    WrittenCase,
     boxed_hint,
     element_hint,
     expect_type,
@@ -240,8 +239,7 @@ class Body:
             case ast.ConstructionExpr():
                 return self.construction_expr(node, expected)
             case ast.CaseExpr():
-                case = WrittenCase(node.loc, node.case, node.fields)
-                return self.case_expr(case, None, expected)
+                return self.case_expr(node, None, expected)
             case ast.LambdaExpr():
                 return self.lambda_expr(node, expected)
             case ast.CallExpr():
@@ -578,7 +576,9 @@ class Body:
         if isinstance(written, ast.DotExpr):
             enum = self.head(written.receiver)
             if enum is not None:
-                case = WrittenCase(node.loc, written.member, node.fields)
+                case = ast.CaseExpr(
+                    loc=node.loc, case=written.member, fields=node.fields
+                )
                 return self.case_expr(case, enum, expected)
         head = self.head(written)
         callee = self.typer.construction_callee(node, head, expected)
@@ -598,7 +598,7 @@ class Body:
         return hir.Record(loc=node.loc, type=type_, chosen=chosen, values=values)
 
     def case_expr(
-        self, case: WrittenCase, head: Head, expected: types.Type | None
+        self, case: ast.CaseExpr, head: Head, expected: types.Type | None
     ) -> hir.Expr:
         callee = self.typer.case_callee(case, head, expected)
         written = tuple(f.value for f in case.fields)
@@ -617,7 +617,7 @@ class Body:
         """A field of a value, or a case of an enum, `List.Nil`."""
         enum = self.head(node.receiver)
         if enum is not None:
-            case = WrittenCase(node.loc, node.member, ())
+            case = ast.CaseExpr(loc=node.loc, case=node.member)
             return self.case_expr(case, enum, expected)
         receiver = read_through_boxes(self.expr(node.receiver))
         index, type_ = self.typer.visit_dot_expr(node, receiver.type)

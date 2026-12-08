@@ -40,7 +40,6 @@ __all__ = [
     "Parts",
     "Signature",
     "Typer",
-    "WrittenCase",
     "boxed_hint",
     "element_hint",
     "expect_type",
@@ -335,21 +334,21 @@ class Typer:
         return type_
 
     def case_callee(
-        self, case: WrittenCase, head: Head, expected: types.Type | None
+        self, case: ast.CaseExpr, head: Head, expected: types.Type | None
     ) -> Callee:
         declaration, seed = self.case_enum(case, head, expected)
         type_ = rigid_declared_type(declaration)
         assert isinstance(type_, types.EnumType)
         cases = self.context.cases(type_)
-        declared = cases[case_tag(cases, case.name, declaration.name, case.loc)][1]
+        declared = cases[case_tag(cases, case.case, declaration.name, case.loc)][1]
         if fields_differ(case.fields, declared):
             names = ", ".join(f.name for f in declared) or "none"
-            message = f"{case.name} is built from exactly its fields: {names}"
+            message = f"{case.case} is built from exactly its fields: {names}"
             raise UserError(case.loc, "field-mismatch", message)
         return constructor_callee(type_, declared, case.fields).seeded(seed)
 
     def case_enum(
-        self, case: WrittenCase, head: Head, expected: types.Type | None
+        self, case: ast.CaseExpr, head: Head, expected: types.Type | None
     ) -> tuple[types.EnumDecl, types.Type | None]:
         """The enum a case is of, the one written or for `.Some` the one its
         place expects, and the type its arguments are read off."""
@@ -366,14 +365,14 @@ class Typer:
             return declaration, seed
         if not isinstance(expected, types.EnumType):
             message = (
-                f"nothing here says which enum .{case.name} is a case of;"
+                f"nothing here says which enum .{case.case} is a case of;"
                 " write it, as in Option.Some"
             )
             raise UserError(case.loc, "missing-annotation", message)
         return expected.declaration, expected
 
     def visit_case_expr(
-        self, case: WrittenCase, callee: Callee, values: tuple[types.Type, ...]
+        self, case: ast.CaseExpr, callee: Callee, values: tuple[types.Type, ...]
     ) -> Parts:
         """The enum built, its case's tag, and which declared field each
         written one is."""
@@ -382,7 +381,7 @@ class Typer:
         self.context.require_type_bounds(type_, case.loc)
         callee.expect_argument_types(tuple(f.value for f in case.fields), values)
         cases = self.context.cases(type_)
-        tag = case_tag(cases, case.name, types.describe(type_), case.loc)
+        tag = case_tag(cases, case.case, types.describe(type_), case.loc)
         fields = cases[tag][1]
         chosen = field_indices(fields, (f.name for f in case.fields))
         return Parts(type_, fields, chosen, tag)
@@ -808,16 +807,6 @@ class Typer:
 # What a receiver or the head of a construction names when it is no value:
 # a type, a generic struct or enum by its name alone, or a trait.
 type Head = types.Type | types.Declaration | None
-
-
-@dataclass(frozen=True)
-class WrittenCase:
-    """A case as a program writes it: `List.Cons { .. }`, `List.Nil`, or
-    `.Some { .. }` with no enum, which its place says."""
-
-    loc: Loc
-    name: str
-    fields: tuple[ast.RecordField, ...]
 
 
 @dataclass(frozen=True)
