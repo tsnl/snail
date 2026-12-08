@@ -599,6 +599,12 @@ class ParserTests(unittest.TestCase):
         # Every escape a string has.
         escaped = expression(r'"\n\r\t\0\\\"\u{e9}\u{1F40C}"', ast.StringExpr)
         self.assertEqual(escaped.value, '\n\r\t\0\\"é🐌')
+        # A float literal is finite, as a value and as a pattern.
+        self.assert_parse_error(
+            "literal-out-of-range",
+            in_def("1e999"),
+            "def f(x: f64): i32 = match (x) { -1e999 => 1, _ => 0 };",
+        )
 
     def test_blocks_are_statements_then_a_value(self) -> None:
         node = expression("{ let x = 1; f(x); x + 1 }", ast.Block)
