@@ -193,10 +193,6 @@ class Body:
                 return unbox(self.expr(operand))
             case hir.Operation(operands=operands):
                 return owner.visit_operation(node, self.exprs(operands))
-            case hir.Logical(left=left, right=right):
-                sides = self.expr(left), self.expr(right)
-                skipped = self.drops_named(self.uses.skipped.get(id(node), ()))
-                return owner.visit_logical(node, *sides, skipped)
             case hir.Fmt(arguments=arguments):
                 return owner.visit_fmt(node, self.exprs(arguments))
             case hir.Array(elements=elements):
@@ -518,28 +514,6 @@ class Owner:
                 template=node.template,
                 operands=tuple(o.expr for o in operands),
                 overflow=node.overflow,
-            )
-        )
-
-    def visit_logical(
-        self,
-        node: hir.Logical,
-        left: Value,
-        right: Value,
-        skipped: tuple[mir.Expr, ...],
-    ) -> Value:
-        """`skipped` drops what only the right side uses, when it does not
-        run."""
-        answer = mir.Literal(loc=node.loc, type=node.type, value=node.operator == "or")
-        short = sequence(skipped, answer)
-        sides = (right.expr, short) if node.operator == "and" else (short, right.expr)
-        return Value(
-            mir.If(
-                loc=node.loc,
-                type=node.type,
-                condition=left.expr,
-                consequence=sides[0],
-                alternative=sides[1],
             )
         )
 
@@ -1044,11 +1018,6 @@ class Uses:
     # An expression, to the variables dropped on entry to it, which neither
     # it nor what follows uses: a branch, or a body and its parameters.
     dead: dict[int, tuple[str, ...]] = field(default_factory=dict[int, tuple[str, ...]])
-    # An `and` or an `or`, to the variables dropped when its right side is
-    # not evaluated.
-    skipped: dict[int, tuple[str, ...]] = field(
-        default_factory=dict[int, tuple[str, ...]]
-    )
     # A closure, to the variables it captures that are used last there.
     moved: dict[int, frozenset[str]] = field(default_factory=dict[int, frozenset[str]])
     # The body of a `let` or of an arm, to the names bound for it that it
@@ -1094,8 +1063,6 @@ class LastUses:
                 return self.before(init, self.before_bound(pattern, body, live))
             case hir.If():
                 return self.before_if(node, live)
-            case hir.Logical():
-                return self.before_logical(node, live)
             case hir.Match():
                 return self.before_match(node, live)
             case hir.Lambda():
@@ -1127,11 +1094,6 @@ class LastUses:
         self.uses.dead[id(node.consequence)] = names_of(second - first)
         self.uses.dead[id(node.alternative)] = names_of(first - second)
         return self.before(node.condition, first | second)
-
-    def before_logical(self, node: hir.Logical, live: frozenset[Var]) -> frozenset[Var]:
-        inside = self.before(node.right, live)
-        self.uses.skipped[id(node)] = names_of(inside - live)
-        return self.before(node.left, inside)
 
     def before_match(self, node: hir.Match, live: frozenset[Var]) -> frozenset[Var]:
         befores = tuple(

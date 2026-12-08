@@ -362,11 +362,20 @@ class Body:
         return hir.Deref(loc=node.loc, type=type_, operand=receiver)
 
     def logical_expr(self, node: ast.BinaryExpr) -> hir.Expr:
+        """`a and b` is `if (a) { b } else { false }`, and `a or b` is
+        `if (a) { true } else { b }`: the right side runs only when it
+        decides."""
         left = self.expr(node.left, types.BOOL)
         right = self.expr(node.right, types.BOOL)
         type_ = self.typer.visit_logical_expr(node, left.type, right.type)
-        return hir.Logical(
-            loc=node.loc, type=type_, operator=node.operator, left=left, right=right
+        decided = hir.Literal(loc=node.loc, type=type_, value=node.operator == "or")
+        sides = (right, decided) if node.operator == "and" else (decided, right)
+        return hir.If(
+            loc=node.loc,
+            type=type_,
+            condition=left,
+            consequence=sides[0],
+            alternative=sides[1],
         )
 
     def binary_expr(self, node: ast.BinaryExpr) -> hir.Expr:

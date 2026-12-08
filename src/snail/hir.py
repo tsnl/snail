@@ -1,5 +1,6 @@
 """The typed program: the language as it is written, with the type of every
-expression and pattern, and the method every call names.
+expression and pattern, and the method every call names. `and` and `or` are
+the `if`s they stand for.
 
 A type parameter stands for nothing here, so one tree serves every type a
 method is called at. What the source leaves to be read off the types stays
@@ -11,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import cast
 
-from . import ast, types, vocab
+from . import ast, types
 from .scopes import Builtin, Method
 from .tree import Node, format_tree
 
@@ -37,7 +38,6 @@ __all__ = [
     "Literal",
     "LiteralPattern",
     "Local",
-    "Logical",
     "Match",
     "MethodCall",
     "Operation",
@@ -211,15 +211,6 @@ class Operation(Expr):
     template: str | None
     operands: tuple[Expr, ...]
     overflow: str | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class Logical(Expr):
-    """`and` and `or`: the right side is evaluated only when it decides."""
-
-    operator: vocab.BinaryOperator
-    left: Expr
-    right: Expr
 
 
 @dataclass(frozen=True, kw_only=True)
