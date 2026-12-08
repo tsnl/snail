@@ -1123,7 +1123,8 @@ class ParserTests(unittest.TestCase):
             root = Path(directory)
             path = root / "m.snail"
             path.write_bytes(b"export { f }\r\ndef f(): i32 = 1;\r\n")
-            entry = feedback.Module(root / "main.snail", "import { m { f } }")
+            entry = root / "main.snail"
+            entry.write_text("import { m { f } }")
             loaded = parser.load(entry)
             module = next(m for m in loaded if m.loc.module.path == path)
             value = module.functions[0].body
