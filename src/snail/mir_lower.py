@@ -207,8 +207,11 @@ class Body:
             case hir.Call(callee=callee, arguments=arguments):
                 closure, given = self.expr(callee), self.exprs(arguments)
                 return owner.visit_call(node, closure, given, mark)
-            case hir.MethodCall():
-                return self.method_call(node, mark)
+            case hir.MethodCall(method=Builtin() as builtin, arguments=arguments):
+                return owner.visit_builtin_call(node, builtin, self.exprs(arguments))
+            case hir.MethodCall(method=Method() as method, arguments=arguments):
+                given = self.exprs(arguments)
+                return owner.visit_method_call(node, method, given, mark)
             case _:
                 raise NotImplementedError()
 
@@ -384,13 +387,6 @@ class Body:
         code = Body(Owner(owner.program, owner.names), inside)
         body = code.branch(node.body, code.dead(node.body))
         return owner.visit_lambda(node, parameters, captured, body)
-
-    def method_call(self, node: hir.MethodCall, mark: int) -> Value:
-        owner, method = self.owner, node.method
-        given = self.exprs(node.arguments)
-        if isinstance(method, Builtin):
-            return owner.visit_builtin_call(node, method, given)
-        return owner.visit_method_call(node, method, given, mark)
 
     #
     # Names
