@@ -220,7 +220,7 @@ class Body:
             case ast.ParenExpr(value=value) if value is not None:
                 return self.expr(value, expected)
             case ast.Block():
-                return self.block(node, expected)
+                return self.statements(node, node.statements, expected)
             case ast.IfExpr():
                 return self.if_expr(node, expected)
             case ast.UnaryExpr(operator="&"):
@@ -411,17 +411,14 @@ class Body:
     # Control
     #
 
-    def block(self, node: ast.Block, expected: types.Type | None) -> hir.Expr:
-        """A block's statements in turn, each `let` binding over the ones
-        after it, then its value, which is unit when it has none."""
-        return self.statements(node, node.statements, expected)
-
     def statements(
         self,
         block: ast.Block,
         statements: tuple[ast.LetStatement | ast.ExprStatement, ...],
         expected: types.Type | None,
     ) -> hir.Expr:
+        """A block's statements in turn, each `let` binding over the ones
+        after it, then its value, which is unit when it has none."""
         if not statements:
             return self.block_value(block, expected)
         first, rest = statements[0], statements[1:]
