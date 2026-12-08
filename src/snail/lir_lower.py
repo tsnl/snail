@@ -614,8 +614,6 @@ class Program:
         """The bytes of a literal of a Pod type. No byte of a Pod value is
         padding, so its parts' bytes in order are its own."""
         match type_, node:
-            case _, mir.Own(value=value):
-                return self.literal_bytes(value, type_)
             case types.PrimitiveType(name=name), mir.Literal(
                 value=int() | float() as value
             ):
@@ -1088,10 +1086,6 @@ class FunctionEnd:
         if store.address != box or self.closure:
             return None
         value = store.value
-        while isinstance(value, lir.Let) and value.body == lir.Local(
-            value.name, value.body.type
-        ):
-            value = value.value
         if isinstance(value, lir.Call) and self.can_write(value):
             return value
         return None

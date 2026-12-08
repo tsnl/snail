@@ -124,7 +124,7 @@ class Program:
         return walk.branch(body, walk.dead(body))
 
     def lower_constant(self, value: hir.Expr) -> mir.Expr:
-        return Body(Owner(self, Names()), {}).expr(value).expr
+        return unnamed(Body(Owner(self, Names()), {}).expr(value).expr)
 
     def trace_body(self, body: hir.Expr, parameters: tuple[str, ...]) -> None:
         """Find where each variable of a body is used last, once for the body."""
@@ -219,7 +219,8 @@ class Body:
 
     def box_expr(self, node: hir.Box) -> Value:
         """`&E.C { .. }` and `&S { .. }` are built where their box keeps
-        them: what is boxed is then no value of its own."""
+        them: what is boxed is no value of its own, and what its parts were
+        read out of is let go of after the box."""
         owner = self.owner
         match node.operand:
             case hir.Record() | hir.Case() as built:
@@ -881,10 +882,12 @@ class Owner:
 
     def taken(self, value: Value) -> mir.Expr:
         """A value for a new owner. One this call owns is handed over as it
-        is, and a number or a literal is nobody's to count. Of any other,
-        each block it holds counts one more owner."""
+        is, with no name of its own, and a number or a literal is nobody's
+        to count. Of any other, each block it holds counts one more owner."""
         free = isinstance(value.expr, mir.Literal | mir.Constant)
-        if self.claim(value) or free or not has_owner(value.type):
+        if self.claim(value):
+            return unnamed(value.expr)
+        if free or not has_owner(value.type):
             return value.expr
         return mir.Dup(loc=value.expr.loc, type=value.type, value=value.expr)
 
@@ -1235,6 +1238,11 @@ def unbox_to(value: Value, to: types.Type) -> Value:
     while value.type != to:
         value = unbox(value)
     return value
+
+
+def unnamed(value: mir.Expr) -> mir.Expr:
+    """A value just made, without the name it was owned by."""
+    return value.value if isinstance(value, mir.Own) else value
 
 
 def let(name: str, value: mir.Expr, body: mir.Expr) -> mir.Expr:

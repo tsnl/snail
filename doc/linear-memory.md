@@ -176,10 +176,10 @@ any type parameter. `LastUses` goes backward through a body once and notes
 where each variable is mentioned last, and what each branch leaves unused.
 The elaboration then gives every value it makes, and every variable at its
 last mention, to whoever takes it next, and drops it otherwise. What it
-writes (`mir.py`) names every owner: `Own` where a call makes a value, `Dup`
-where a value is taken while it stays whose it was, `Drop` where an owner
-lets go, `Take` where a value is taken apart. A value of a type parameter is
-counted as if it held a block.
+writes (`mir.py`) names every owner: `Own` where a call makes a value that
+is not taken where it is made, `Dup` where a value is taken while it stays
+whose it was, `Drop` where an owner lets go, `Take` where a value is taken
+apart. A value of a type parameter is counted as if it held a block.
 
 `lir_lower.py` says what each of these is in memory, once the types are known.
 A `Dup` or a `Drop` of a type that holds no block is nothing. A `Dup` of a

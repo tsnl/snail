@@ -174,7 +174,7 @@ class Unreachable(Expr):
 @dataclass(frozen=True, kw_only=True)
 class Own(Expr):
     """A value the call just made, which it owns as `name` from here on,
-    until something takes it."""
+    until something takes it. One taken where it is made needs no name."""
 
     name: str
     value: Expr
