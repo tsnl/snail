@@ -4,10 +4,10 @@ sources, and exit as that went."""
 import argparse
 import sys
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, cast, get_args
 
-from . import dist, feedback, vocab
-from .compiler import Config, build, default_output_directory
+from . import dist, feedback
+from .compiler import Arch, Config, build, default_output_directory
 from .excepts import UserError
 from .formatter import format_module
 from .parser import Parser
@@ -34,7 +34,7 @@ def main() -> None:
             case "run":
                 config = config_of(args)
                 build(parser, config)
-                target = cast(vocab.Target, args.target)
+                target = cast(dist.Target, args.target)
                 raise SystemExit(dist.execute(config.output, target))
     except UserError as error:
         feedback.print(error.message, id=error.id, loc=error.loc)
@@ -60,7 +60,7 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     configure_arguments(running)
     running.add_argument(
         "--target",
-        choices=("nodejs", "browser"),
+        choices=get_args(dist.Target),
         default="nodejs",
         help="run it under NodeJS, or serve its page to a browser",
     )
@@ -74,7 +74,7 @@ def config_of(args: argparse.Namespace) -> Config:
     return Config(
         path,
         default_output_directory(path),
-        cast(vocab.Arch, args.arch),
+        cast(Arch, args.arch),
     )
 
 
@@ -94,7 +94,7 @@ def configure_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("path", type=Path, help="Snail source file with a main")
     command.add_argument(
         "--arch",
-        choices=("wasm32", "wasm64"),
+        choices=get_args(Arch),
         default=Config.arch,
         help="how wide an address is; usize follows it",
     )

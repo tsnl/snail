@@ -25,9 +25,8 @@ from snail import (
     hir,
     lir,
     mir,
-    vocab,
 )
-from snail.compiler import Config, Stages, build, compile_program
+from snail.compiler import Arch, Config, Stages, build, compile_program
 from snail.excepts import UserError
 from snail.parser import ParseError, Parser
 
@@ -37,7 +36,7 @@ __all__ = ["BackendTests"]
 WASM_OPT = shutil.which("wasm-opt")
 NODE = shutil.which("node")
 HAS_TOOLS = WASM_OPT is not None and NODE is not None
-ARCHES: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
+ARCHES: tuple[Arch, ...] = ("wasm32", "wasm64")
 
 #
 # Compiler and integration tests
@@ -2788,7 +2787,7 @@ class BackendTests(unittest.TestCase):
     def test_a_block_of_more_than_half_the_addresses_traps(self) -> None:
         # No size class holds it; only the host can ask for one.
         text = 'struct Host impl Host = extern def huge() from "huge" struct Main impl Main = def main() = Host.huge()'
-        halves: dict[vocab.Arch, str] = {"wasm32": "2 ** 31", "wasm64": "2n ** 63n"}
+        halves: dict[Arch, str] = {"wasm32": "2 ** 31", "wasm64": "2n ** 63n"}
         for arch, half in halves.items():
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
                 config = config_in(Path(directory), {"main.snail": text}, arch)
@@ -3067,7 +3066,7 @@ def spell_float(value: float, bits: int) -> str:
     return ("-" if value < 0 else "") + body
 
 
-def run(text: str, arch: vocab.Arch = "wasm32") -> str:
+def run(text: str, arch: Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
     with tempfile.TemporaryDirectory() as directory:
         config = config_in(Path(directory), {"main.snail": text}, arch)
@@ -3138,7 +3137,7 @@ def compile_files(files: Mapping[str, str], path: str = "main.snail") -> Stages:
 def config_in(
     directory: Path,
     files: Mapping[str, str],
-    arch: vocab.Arch = "wasm32",
+    arch: Arch = "wasm32",
     path: str = "main.snail",
 ) -> Config:
     """Write the files to the directory, and answer how to build the program

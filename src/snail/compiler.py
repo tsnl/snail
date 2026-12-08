@@ -5,6 +5,7 @@ import shutil
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
 from . import (
     ast,
@@ -16,13 +17,13 @@ from . import (
     lir_lower,
     mir,
     mir_lower,
-    vocab,
     wasm,
 )
 from .parser import Parser
 from .scopes import declare
 
 __all__ = [
+    "Arch",
     "Config",
     "Stages",
     "build",
@@ -37,11 +38,17 @@ __all__ = [
 #
 
 
+# How wide an address is: wasm32 has 32-bit addresses, wasm64 64-bit ones. A
+# plain assignment, not a `type` statement, so that the command line can read
+# its values.
+Arch = Literal["wasm32", "wasm64"]
+
+
 @dataclass(frozen=True)
 class Config:
     path: Path
     output_directory: Path
-    arch: vocab.Arch = "wasm32"
+    arch: Arch = "wasm32"
 
     @property
     def output(self) -> Path:
@@ -90,7 +97,7 @@ def default_output_directory(path: Path) -> Path:
     return Path("build/snail") / f"{path.stem}-{digest}"
 
 
-def pointer_type(arch: vocab.Arch) -> lir.Scalar:
+def pointer_type(arch: Arch) -> lir.Scalar:
     match arch:
         case "wasm32":
             return lir.Scalar("i32")

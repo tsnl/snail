@@ -11,16 +11,22 @@ from contextlib import suppress
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
-from . import feedback, vocab
+from . import feedback
 
-__all__ = ["FEATURES", "ToolFailed", "build", "execute", "output_file"]
+__all__ = ["FEATURES", "Target", "ToolFailed", "build", "execute", "output_file"]
 
 
 #
 # Public API
 #
+
+
+# A plain assignment, not a `type` statement, so that the command line can read
+# its values.
+Target = Literal["nodejs", "browser"]
 
 
 def build(output: Path) -> None:
@@ -37,7 +43,7 @@ def output_file(output: Path, suffix: str) -> Path:
     return output.with_name(output.name + suffix)
 
 
-def execute(output: Path, target: vocab.Target) -> int:
+def execute(output: Path, target: Target) -> int:
     """Start the program on the target, and answer the status it exits with."""
     match target:
         case "nodejs":
@@ -47,7 +53,7 @@ def execute(output: Path, target: vocab.Target) -> int:
             return 0
 
 
-def entry(output: Path, target: vocab.Target) -> Path:
+def entry(output: Path, target: Target) -> Path:
     """The file that starts the program on the target."""
     match target:
         case "nodejs":
