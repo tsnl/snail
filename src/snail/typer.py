@@ -461,10 +461,7 @@ class Typer:
         callee: types.FnType,
         arguments: tuple[types.Type, ...],
     ) -> types.Type:
-        for written, parameter, found in zip(
-            node.arguments, callee.params, arguments, strict=True
-        ):
-            expect_type(parameter, found, written.loc)
+        expect_argument_types(node.arguments, callee.params, arguments)
         return callee.result
 
     #
@@ -561,10 +558,7 @@ class Typer:
         method: Builtin,
         arguments: tuple[types.Type, ...],
     ) -> types.Type:
-        for written, parameter, found in zip(
-            node.arguments, method.params, arguments, strict=True
-        ):
-            expect_type(parameter, found, written.loc)
+        expect_argument_types(node.arguments, method.params, arguments)
         return method.result
 
     def method_callee(
@@ -906,8 +900,8 @@ class Callee:
     def expect_argument_types(
         self, nodes: tuple[ast.Expr, ...], found: tuple[types.Type, ...]
     ) -> None:
-        for node, parameter, type_ in zip(nodes, self.parameters, found, strict=True):
-            expect_type(types.instantiate(parameter, self.known), type_, node.loc)
+        parameters = tuple(types.instantiate(p, self.known) for p in self.parameters)
+        expect_argument_types(nodes, parameters, found)
 
     def result_type(self, loc: Loc) -> types.Type:
         self.type_arguments(loc)
@@ -917,6 +911,15 @@ class Callee:
 def expect_type(expected: types.Type, found: types.Type, loc: Loc) -> None:
     if found != expected:
         raise type_mismatch_error(expected, found, loc)
+
+
+def expect_argument_types(
+    nodes: tuple[ast.Expr, ...],
+    parameters: tuple[types.Type, ...],
+    found: tuple[types.Type, ...],
+) -> None:
+    for node, parameter, type_ in zip(nodes, parameters, found, strict=True):
+        expect_type(parameter, type_, node.loc)
 
 
 def type_mismatch_error(expected: types.Type, found: types.Type, loc: Loc) -> UserError:

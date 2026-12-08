@@ -680,10 +680,7 @@ class Body:
     def closure_call(self, node: ast.CallExpr) -> hir.Expr:
         callee = self.expr(node.callee)
         closure = self.typer.called_closure_type(node, callee.type)
-        arguments = tuple(
-            self.expr(a, parameter)
-            for a, parameter in zip(node.arguments, closure.params, strict=True)
-        )
+        arguments = self.arguments(node.arguments, closure.params)
         result = self.typer.visit_call_expr(node, closure, types_of(arguments))
         return hir.Call(loc=node.loc, type=result, callee=callee, arguments=arguments)
 
@@ -730,10 +727,7 @@ class Body:
                     loc=loc, type=to.result, method=to, arguments=given
                 )
             case Builtin() as builtin:
-                arguments = tuple(
-                    self.expr(a, parameter)
-                    for a, parameter in zip(node.arguments, builtin.params, strict=True)
-                )
+                arguments = self.arguments(node.arguments, builtin.params)
                 result = typer.visit_builtin_call(node, builtin, types_of(arguments))
                 return hir.MethodCall(
                     loc=loc, type=result, method=builtin, arguments=given + arguments
@@ -758,6 +752,14 @@ class Body:
             method=call.method,
             type_arguments=call.type_arguments,
             arguments=given + arguments,
+        )
+
+    def arguments(
+        self, nodes: tuple[ast.Expr, ...], parameters: tuple[types.Type, ...]
+    ) -> tuple[hir.Expr, ...]:
+        return tuple(
+            self.expr(node, parameter)
+            for node, parameter in zip(nodes, parameters, strict=True)
         )
 
     def arguments_in_turn(
