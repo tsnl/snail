@@ -14,6 +14,7 @@ from . import ast, hir, types
 from .excepts import TypeCheckError
 from .scopes import (
     BUILTIN_TYPE_NAMES,
+    GENERIC_TYPE_NAMES,
     PRIMITIVES,
     Builtin,
     Cast,
@@ -33,6 +34,7 @@ from .scopes import (
 )
 from .typer import (
     Callee,
+    Head,
     Parts,
     Typer,
     WrittenCase,
@@ -243,7 +245,7 @@ class Body:
                 return self.construction_expr(node, expected)
             case ast.CaseExpr():
                 case = WrittenCase(node.loc, None, node.case, node.fields)
-                return self.case_expr(case, expected)
+                return self.case_expr(case, None, expected)
             case ast.LambdaExpr():
                 return self.lambda_expr(node, expected)
             case ast.CallExpr():
@@ -291,17 +293,24 @@ class Body:
             raise TypeCheckError(loc, "not-a-value", f"{name} is a type, not a value")
         raise TypeCheckError(loc, "missing-symbol", f"unknown name {name!r}")
 
-    def named(self, node: ast.Expr) -> types.Type | types.Declaration | None:
-        """What a receiver names when it is no value: a type, a struct or an
-        enum by its name alone, whose arguments may yet be inferred, or a
-        trait."""
+    def head(self, node: ast.Expr) -> Head:
+        """What a receiver or a construction is headed by when it is no
+        value: a type, a generic struct or enum by its name alone, whose
+        arguments may yet be inferred, or a trait. A local's name hides
+        every other, and only a generic type's name makes a call a type:
+        `u32(x)` converts a value, where `Span(u32)` is a type."""
         match node:
-            case ast.NameExpr(name=name) if self.names_type(name):
+            case ast.NameExpr(name=name) if not self.names_value(name):
                 found = self.scope.get(name)
-                if isinstance(
-                    found, types.StructDecl | types.EnumDecl | types.TraitDecl
+                if isinstance(found, types.TraitDecl) or (
+                    isinstance(found, types.StructDecl | types.EnumDecl)
+                    and found.node.formals
                 ):
                     return found
+                if found is None and name not in BUILTIN_TYPE_NAMES:
+                    raise TypeCheckError(
+                        node.loc, "missing-symbol", f"unknown name {name!r}"
+                    )
                 return self.resolve_type(node)
             case ast.CallExpr(callee=ast.NameExpr(name=name)) if self.names_generic(
                 name
@@ -310,19 +319,23 @@ class Body:
             case _:
                 return None
 
-    def names_type(self, name: str) -> bool:
-        found = self.scope.get(name)
-        if name in self.values or (isinstance(found, types.ParamType) and found.const):
-            return False
-        return found is not None or name in BUILTIN_TYPE_NAMES
-
     def names_generic(self, name: str) -> bool:
-        """Whether a call of the name is a type with its arguments: `u32(x)`
-        converts a value, where `Span(u32)` is a type."""
+        """Whether a call of the name is a type with its arguments."""
         found = self.scope.get(name)
-        return name not in self.values and (
-            name in ("Arr", "Span")
+        return not self.names_value(name) and (
+            name in GENERIC_TYPE_NAMES
             or isinstance(found, types.StructDecl | types.EnumDecl)
+        )
+
+    def names_value(self, name: str) -> bool:
+        """A local, a const parameter, a const, or a function, which is no
+        value but is called by its name."""
+        found, module = self.scope.get(name), self.typer.module
+        return (
+            name in self.values
+            or (isinstance(found, types.ParamType) and found.const)
+            or name in module.constants
+            or name in module.functions
         )
 
     def box_expr(self, node: ast.UnaryExpr, expected: types.Type | None) -> hir.Expr:
@@ -582,15 +595,16 @@ class Body:
         self, node: ast.ConstructionExpr, expected: types.Type | None
     ) -> hir.Expr:
         """`Point { .. }` builds a struct, and `List.Cons { .. }` a case."""
-        match node.type:
-            case ast.DotExpr(receiver=enum, member=name) if (
-                self.named(enum) is not None
-            ):
-                case = WrittenCase(node.loc, enum, name, node.fields)
-                return self.case_expr(case, expected)
-            case _:
-                pass
-        callee = self.typer.construction_callee(node, expected, self.scope)
+        written = node.type
+        if isinstance(written, ast.DotExpr):
+            enum = self.head(written.receiver)
+            if enum is not None:
+                case = WrittenCase(
+                    node.loc, written.receiver, written.member, node.fields
+                )
+                return self.case_expr(case, enum, expected)
+        head = self.head(written)
+        callee = self.typer.construction_callee(node, head, expected)
         written = tuple(f.value for f in node.fields)
         values, callee = self.arguments_in_turn(callee, written)
         type_ = self.typer.visit_construction_expr(node, callee, types_of(values))
@@ -606,8 +620,10 @@ class Body:
         chosen = tuple(names.index(f.name) for f in node.fields)
         return hir.Record(loc=node.loc, type=type_, chosen=chosen, values=values)
 
-    def case_expr(self, case: WrittenCase, expected: types.Type | None) -> hir.Expr:
-        callee = self.typer.case_callee(case, expected, self.scope)
+    def case_expr(
+        self, case: WrittenCase, head: Head, expected: types.Type | None
+    ) -> hir.Expr:
+        callee = self.typer.case_callee(case, head, expected)
         written = tuple(f.value for f in case.fields)
         values, callee = self.arguments_in_turn(callee, written)
         parts = self.typer.visit_case_expr(case, callee, types_of(values))
@@ -622,9 +638,10 @@ class Body:
 
     def dot_expr(self, node: ast.DotExpr, expected: types.Type | None) -> hir.Expr:
         """A field of a value, or a case of an enum, `List.Nil`."""
-        if self.named(node.receiver) is not None:
+        enum = self.head(node.receiver)
+        if enum is not None:
             case = WrittenCase(node.loc, node.receiver, node.member, ())
-            return self.case_expr(case, expected)
+            return self.case_expr(case, enum, expected)
         receiver = self.expr(node.receiver)
         owner = unboxed(receiver.type)
         index, type_ = self.typer.visit_dot_expr(node, owner)
@@ -694,7 +711,7 @@ class Body:
     ) -> hir.Expr:
         """A method of a value, of a type, or a trait's on a value: what the
         receiver names says which."""
-        typer, named = self.typer, self.named(node.receiver)
+        typer, named = self.typer, self.head(node.receiver)
         match named:
             case None:
                 receiver = self.expr(node.receiver)
@@ -707,6 +724,7 @@ class Body:
                 found = typer.find_method(owner, call.method, call.loc, named)
                 return self.method_call(owner, found, receiver, call, expected)
             case types.StructDecl() | types.EnumDecl():
+                # A generic type named alone has no methods.
                 owner = self.resolve_type(node.receiver)
             case _:
                 owner = named

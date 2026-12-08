@@ -35,6 +35,7 @@ from .scopes import (
 __all__ = [
     "Call",
     "Callee",
+    "Head",
     "Operation",
     "Parts",
     "Signature",
@@ -312,9 +313,9 @@ class Typer:
         return types.record_type(fields)
 
     def construction_callee(
-        self, node: ast.ConstructionExpr, expected: types.Type | None, scope: Scope
+        self, node: ast.ConstructionExpr, head: Head, expected: types.Type | None
     ) -> Callee:
-        declaration, seed = self.constructed_declaration(node.type, expected, scope)
+        declaration, seed = constructed_declaration(head, expected)
         if not isinstance(declaration, types.StructDecl):
             raise TypeCheckError(
                 node.loc, "not-a-struct", "only a struct can be constructed"
@@ -339,9 +340,9 @@ class Typer:
         return type_
 
     def case_callee(
-        self, case: WrittenCase, expected: types.Type | None, scope: Scope
+        self, case: WrittenCase, head: Head, expected: types.Type | None
     ) -> Callee:
-        declaration, seed = self.case_enum(case, expected, scope)
+        declaration, seed = self.case_enum(case, head, expected)
         type_ = rigid_declared_type(declaration.module, declaration.node)
         assert isinstance(type_, types.EnumType)
         cases = dict(self.context.cases(type_))
@@ -356,12 +357,12 @@ class Typer:
         return constructor_callee(type_, declared, case.fields).seeded(seed)
 
     def case_enum(
-        self, case: WrittenCase, expected: types.Type | None, scope: Scope
+        self, case: WrittenCase, head: Head, expected: types.Type | None
     ) -> tuple[types.EnumDecl, types.Type | None]:
         """The enum a case is of, the one written or for `.Some` the one its
         place expects, and the type its arguments are read off."""
         if case.enum is not None:
-            declaration, seed = self.constructed_declaration(case.enum, expected, scope)
+            declaration, seed = constructed_declaration(head, expected)
             if not isinstance(declaration, types.EnumDecl):
                 named = head_name(case.enum) or "this"
                 message = f"{named} is not an enum"
@@ -389,20 +390,6 @@ class Typer:
         names = [f.name for f in fields]
         chosen = tuple(names.index(f.name) for f in case.fields)
         return Parts(type_, fields, chosen, tag)
-
-    def constructed_declaration(
-        self, written: ast.Expr, expected: types.Type | None, scope: Scope
-    ) -> tuple[types.StructDecl | types.EnumDecl | None, types.Type | None]:
-        """The struct or enum a construction names, and the type its
-        arguments are read off: the one written, or the one expected for a
-        generic struct or enum named alone."""
-        found = scope.get(written.name) if isinstance(written, ast.NameExpr) else None
-        if isinstance(found, types.StructDecl | types.EnumDecl) and found.node.formals:
-            return found, expected
-        type_ = self.context.resolve_bounded_type(written, scope)
-        if not isinstance(type_, types.StructType | types.EnumType):
-            return None, None
-        return type_.declaration, type_
 
     def visit_dot_expr(
         self, node: ast.DotExpr, receiver: types.Type
@@ -819,6 +806,11 @@ class Typer:
                 return ()
 
 
+# What a receiver or the head of a construction names when it is no value:
+# a type, a generic struct or enum by its name alone, or a trait.
+type Head = types.Type | types.Declaration | None
+
+
 @dataclass(frozen=True)
 class WrittenCase:
     """A case as a program writes it: `List.Cons { .. }`, `List.Nil`, or
@@ -1012,6 +1004,21 @@ def fields_differ(
     written: tuple[ast.RecordField, ...], declared: tuple[types.Field, ...]
 ) -> bool:
     return {f.name for f in written} != {f.name for f in declared}
+
+
+def constructed_declaration(
+    head: Head, expected: types.Type | None
+) -> tuple[types.StructDecl | types.EnumDecl | None, types.Type | None]:
+    """The struct or enum a construction is headed by, and the type its
+    arguments are read off: the one written, or for a generic struct or
+    enum named alone, the one expected."""
+    match head:
+        case types.StructDecl() | types.EnumDecl():
+            return head, expected
+        case types.StructType() | types.EnumType():
+            return head.declaration, head
+        case _:
+            return None, None
 
 
 def constructor_callee(

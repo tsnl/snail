@@ -363,6 +363,15 @@ class BackendTests(unittest.TestCase):
                 "def L(T: Type) := enum { E, N { value: T } }; def main(): unit = { let x = L.E; () };",
                 "cannot-infer",
             ),
+            # A local's name hides every other: a type's, a struct's, an enum's.
+            (
+                "def S := struct { x: i32 }; def main(): unit = { let S = 1; let s = S { x = 1 }; () };",
+                "not-a-struct",
+            ),
+            (
+                "def E := enum { A, B }; def main(): unit = { let E = 1; let e = E.A; () };",
+                "missing-field",
+            ),
             # An argument of another shape than its parameter is no type
             # the parameter's type parameters could stand for.
             (
@@ -2552,6 +2561,9 @@ class BackendTests(unittest.TestCase):
             "{ let u: u16 = 1; show(u << 17); show(1 << 33) }": "2\n2\n",
             # `&` and `^` bind tighter than a comparison.
             "{ let x: i32 = 6; show(x & 1 == 0); show(x ^ 3 == 5) }": "true\ntrue\n",
+            # A conversion is a value, where a generic type with its
+            # arguments is a type.
+            "{ show(u64(7).display()); show(Span(u8).make(2, |i| u8(i)).len()) }": "7\n2\n",
             # A literal in a later branch or arm takes the first one's type.
             "{ let n: i64 = 5; let a = if (n > 9) { n } else { 0 }; show(a) }": "0\n",
             "{ let n: i64 = 5; let a = match (n > 9) { true => n, _ => 0 }; show(a) }": "0\n",

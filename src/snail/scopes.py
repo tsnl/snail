@@ -13,6 +13,7 @@ from .feedback import Loc
 
 __all__ = [
     "BUILTIN_TYPE_NAMES",
+    "GENERIC_TYPE_NAMES",
     "PRIMITIVES",
     "TAG_BYTES",
     "Builtin",
@@ -1454,4 +1455,7 @@ PRIMITIVES: Mapping[str, types.PrimitiveType] = {
     name: types.PrimitiveType(name) for name in vocab.PRIMITIVE_TYPES
 }
 
-BUILTIN_TYPE_NAMES = frozenset((*PRIMITIVES, "Fn", "Self", "Arr", "Span"))
+# The builtin types written with arguments, as a generic struct is.
+GENERIC_TYPE_NAMES = frozenset(("Arr", "Span"))
+
+BUILTIN_TYPE_NAMES = frozenset((*PRIMITIVES, "Fn", "Self", *GENERIC_TYPE_NAMES))
