@@ -9,11 +9,6 @@
 
 (comment) @comment
 
-[
-  (module_doc)
-  (definition_doc)
-] @comment.doc
-
 (string_literal) @string
 
 [

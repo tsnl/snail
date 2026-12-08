@@ -8,5 +8,5 @@ description = "Syntax highlighting for Snail"
 # `./pin-grammar.sh` moves it on to the last one that changed the parser.
 [grammars.snail]
 repository = "https://github.com/tsnl/snail"
-rev = "b5016cf2f13609efa05e815057156244dfe26659"
+rev = "e65fe97c5a4f3ba9a44a62a90886a159fa836b69"
 path = "tree-sitter-snail"
