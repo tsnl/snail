@@ -333,7 +333,10 @@ def field_pattern(node: ast.FieldPattern) -> str:
 
 
 def listed(
-    opening: str, items: Sequence[str], closing: str, trailing_comma: bool
+    opening: str,
+    items: Sequence[str],
+    closing: str,
+    trailing_comma: bool,
 ) -> str:
     """Items between brackets: on one line, or one per line, each with its
     comma, when the list is written with a trailing comma."""

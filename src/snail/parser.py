@@ -147,7 +147,9 @@ class Builder:
                 return self.function(node)
 
     def declaration(
-        self, node: tree_sitter.Node, body: tree_sitter.Node
+        self,
+        node: tree_sitter.Node,
+        body: tree_sitter.Node,
     ) -> ast.Struct | ast.Enum | ast.Trait:
         match body.type:
             case "struct_expr":
@@ -216,7 +218,9 @@ class Builder:
         )
 
     def formal(
-        self, node: tree_sitter.Node, bounds: tuple[tree_sitter.Node, ...]
+        self,
+        node: tree_sitter.Node,
+        bounds: tuple[tree_sitter.Node, ...],
     ) -> ast.Formal:
         """`n: usize` is a const parameter, a value of a builtin type; any
         other is a type parameter and the traits it is bounded by."""
