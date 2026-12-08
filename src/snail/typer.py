@@ -30,7 +30,6 @@ from .scopes import (
     rigid_declared_type,
     signature_scope,
     type_parameter,
-    with_rigid_parameters,
 )
 
 __all__ = [
@@ -38,6 +37,7 @@ __all__ = [
     "Callee",
     "Operation",
     "Parts",
+    "Signature",
     "Typer",
     "WrittenCase",
     "boxed_hint",
@@ -689,56 +689,41 @@ class Typer:
     # Impls
     #
 
-    def visit_impl(self, impl: types.ImplDecl, scope: Scope) -> None:
+    def visit_impl(self, impl: types.ImplDecl) -> None:
         self.reject_overlap(impl)
-        if impl.trait is None:
-            return
-        self.context.require_impl_holds(impl)
-        for d in impl.node.def_list:
-            self.require_trait_signature(impl, impl.trait, d, scope)
+        if impl.trait is not None:
+            self.context.require_impl_holds(impl)
 
     def require_trait_signature(
         self,
         impl: types.ImplDecl,
-        trait: types.TraitDecl,
-        d: ast.Def,
-        impl_scope: Scope,
-    ) -> None:
-        required = trait.methods[d.name]
-        visible = {**trait.module.visible, "Self": impl.head}
-        wanted = self.signature_shape(required, visible, trait.module)
-        if wanted == self.signature_shape(
-            d, {**impl_scope, "Self": impl.head}, impl.module
-        ):
-            return
-        scope = with_rigid_parameters(visible, trait.module, required.formals)
-        must = f"{d.name} must take {spell_signature(required, scope)}"
-        message = f"{must} to implement {trait.name}"
-        raise TypeCheckError(d.loc, "signature-mismatch", message)
-
-    def signature_shape(
-        self,
         node: ast.Def,
-        enclosing: Scope,
-        module: types.Module,
-    ) -> tuple[object, ...]:
-        """A method's signature, to compare with another's: its own type
-        parameters are named by position, so their names do not matter."""
-        formals = {
-            f.name: self.parameter_by_position(f, index, module)
-            for index, f in enumerate(node.formals)
-        }
-        scope = {**enclosing, **formals}
-        parameters = tuple(resolve_type(p.type, scope) for p in node.params)
-        result = resolve_result_type(node, scope)
-        return node.has_self, tuple(formals.values()), parameters, result
-
-    def parameter_by_position(
-        self, formal: ast.Formal, index: int, module: types.Module
-    ) -> types.ParamType:
-        bounds = type_parameter(formal, module).bounds
-        ordered = tuple(sorted(bounds, key=lambda b: b.qualified))
-        return types.ParamType(f"#{index}", ordered)
+        scope: Scope,
+        declared: Signature,
+    ) -> None:
+        """An impl's method has the signature its trait declares, with the
+        impl's type as `Self`. Its own type parameters stand, by position,
+        for the declaration's, and have their bounds."""
+        trait = impl.trait
+        assert trait is not None
+        required = trait.methods[node.name]
+        theirs = tuple(type_parameter(f, trait.module) for f in required.formals)
+        own = tuple(scope[f.name] for f in node.formals)
+        alike = len(own) == len(theirs) and all(
+            map(same_kind, theirs, own, strict=True)
+        )
+        standing = own if alike else theirs
+        formals = zip((f.name for f in required.formals), standing, strict=True)
+        names = {**trait.module.visible, "Self": impl.head, **dict(formals)}
+        wanted = (
+            tuple(resolve_type(p.type, names) for p in required.params),
+            resolve_result_type(required, names),
+        )
+        if alike and required.has_self == node.has_self and wanted == declared:
+            return
+        must = f"{node.name} must take {spell_signature(*wanted)}"
+        message = f"{must} to implement {trait.name}"
+        raise TypeCheckError(node.loc, "signature-mismatch", message)
 
     def reject_overlap(self, later: types.ImplDecl) -> None:
         """Two impls that give one type the same method are an error when
@@ -956,11 +941,23 @@ def type_mismatch_error(
     return TypeCheckError(loc, "type-mismatch", message)
 
 
-def spell_signature(node: ast.Def, scope: Scope) -> str:
-    parameters = ", ".join(
-        types.describe(resolve_type(p.type, scope)) for p in node.params
+# A method's parameter types, past its receiver, and its result type.
+type Signature = tuple[tuple[types.Type, ...], types.Type]
+
+
+def spell_signature(parameters: tuple[types.Type, ...], result: types.Type) -> str:
+    spelled = ", ".join(map(types.describe, parameters))
+    return f"({spelled}) -> {types.describe(result)}"
+
+
+def same_kind(formal: types.ParamType, own: types.Type | types.Declaration) -> bool:
+    """Whether a method's own type parameter has the bounds of the one it
+    stands for, or is a const parameter as it is."""
+    return (
+        isinstance(own, types.ParamType)
+        and own.const == formal.const
+        and set(own.bounds) == set(formal.bounds)
     )
-    return f"({parameters}) -> {types.describe(resolve_result_type(node, scope))}"
 
 
 def boxed_hint(expected: types.Type | None) -> types.Type | None:

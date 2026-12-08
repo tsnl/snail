@@ -28,7 +28,6 @@ from .scopes import (
     resolve_type,
     rigid_declared_type,
     signature_scope,
-    with_rigid_parameters,
     with_supertraits,
 )
 from .typer import (
@@ -138,10 +137,9 @@ class Program:
             self.functions[d] = self.lower_def(trait, d)
 
     def lower_impl(self, impl: types.ImplDecl) -> None:
-        context, module, node = self.context, impl.module, impl.node
-        scope = with_rigid_parameters(module.visible, module, node.formals)
+        context, node = self.context, impl.node
         context.require_type_bounds(impl.head, node.type.loc)
-        Typer(context, module).visit_impl(impl, scope)
+        Typer(context, impl.module).visit_impl(impl)
         for d in node.def_list:
             self.functions[d] = self.lower_def(impl, d)
 
@@ -151,7 +149,7 @@ class Program:
 
     def lower_def(self, home: Home, node: ast.Def) -> hir.Function:
         context, scope = self.context, signature_scope(home, node)
-        resolve = context.resolve_bounded_type
+        typer, resolve = Typer(context, module_of(home)), context.resolve_bounded_type
         method = declared_method(home, node)
         receiver = (
             (hir.Parameter(loc=node.loc, name="self", type=method.receiver),)
@@ -164,11 +162,14 @@ class Program:
             for p in node.params
         )
         result = resolve_result_type(node, scope, resolve)
+        if isinstance(home, types.ImplDecl) and home.trait is not None:
+            declared = (tuple(p.type for p in written), result)
+            typer.require_trait_signature(home, node, scope, declared)
         parameters = receiver + written
         body = None
         if node.body is not None:
             values = {p.name: p.type for p in parameters}
-            typed = Body(Typer(context, module_of(home)), scope, values)
+            typed = Body(typer, scope, values)
             body = typed.expr_of_type(node.body, result)
         return hir.Function(
             loc=node.loc,
