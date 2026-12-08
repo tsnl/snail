@@ -292,11 +292,9 @@ class FormatterTests(unittest.TestCase):
             def A := struct {}; # Trails A.
             impl A {
                 def f(): i32 = x; # Trails f.
-
                 # g's
                 def g(): i32 = {
                     let a = 1; # Trails the let.
-
                     # The value's.
                     a + h(
                         # In a call: the value's.

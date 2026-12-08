@@ -816,29 +816,33 @@ def place_comments(root: tree_sitter.Node) -> dict[int, tuple[str, ...]]:
     writes them above.
 
     A block before the first token, with a blank line after it, is the
-    module's. Any other block belongs to the innermost line start around the
-    first token of its line, or of the next line with code when the block has
-    its lines to itself: so a trailing block moves up above its line. With no
-    such token or line start, a block is the module's.
+    module's. Any other line of a block belongs to the innermost line start
+    around the first token of its row, or of the next line with code when its
+    row has none: so a trailing comment moves up above its line, and the lines
+    below it go to the line below them. With no such token or line start, a
+    line is the module's.
     """
     found = tuple(leaves(root))
     tokens = tuple(leaf for leaf in found if leaf.type != "comment")
     placed: dict[int, tuple[str, ...]] = {}
     for comment in (leaf for leaf in found if leaf.type == "comment"):
-        owner = comment_owner(comment, tokens) or root
-        placed[owner.id] = placed.get(owner.id, ()) + comment_lines(comment)
+        end = comment.end_point.row
+        for row, line in enumerate(comment_lines(comment), comment.start_point.row):
+            owner = comment_owner(row, end, tokens) or root
+            placed[owner.id] = (*placed.get(owner.id, ()), line)
     return placed
 
 
 def comment_owner(
-    comment: tree_sitter.Node, tokens: tuple[tree_sitter.Node, ...]
+    row: int,
+    end: int,
+    tokens: tuple[tree_sitter.Node, ...],
 ) -> tree_sitter.Node | None:
-    """The line start a comment block belongs to, or None for the module."""
-    row = comment.start_point.row
+    """The line start a comment line belongs to, or None for the module."""
     first = bisect.bisect_left(tokens, row, key=lambda token: token.start_point.row)
     if first == len(tokens):
         return None
-    if first == 0 and tokens[0].start_point.row > comment.end_point.row + 1:
+    if first == 0 and tokens[0].start_point.row > end + 1:
         return None
     return line_start_around(tokens[first])
 
@@ -888,7 +892,7 @@ def leaves(node: tree_sitter.Node) -> Iterator[tree_sitter.Node]:
 
 def comment_lines(comment: tree_sitter.Node) -> tuple[str, ...]:
     """A block's lines, each without its `#` and the space after it."""
-    lines = Builder.text(comment).splitlines()
+    lines = Builder.text(comment).split("\n")
     return tuple(line.strip().removeprefix("#").removeprefix(" ") for line in lines)
 
 
