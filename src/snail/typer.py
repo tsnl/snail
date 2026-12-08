@@ -1172,7 +1172,7 @@ def written_pattern(f: ast.FieldPattern) -> ast.Pattern:
 # Where a pattern the checker makes up stands: it is never reported.
 ANYWHERE = Loc(
     feedback.Module(Path("<checker>"), ""),
-    feedback.Span(feedback.Cursor(0, 0, 0), feedback.Cursor(0, 0, 0)),
+    feedback.Span(feedback.Cursor(0, 0), feedback.Cursor(0, 0)),
 )
 
 

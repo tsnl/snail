@@ -757,15 +757,12 @@ class Builder:
         return found
 
     def loc(self, node: tree_sitter.Node) -> feedback.Loc:
+        beg, end = node.start_point, node.end_point
         return feedback.Loc(
             self.module,
             feedback.Span(
-                feedback.Cursor(
-                    node.start_byte, node.start_point.row, node.start_point.column
-                ),
-                feedback.Cursor(
-                    node.end_byte, node.end_point.row, node.end_point.column
-                ),
+                feedback.Cursor(beg.row, beg.column),
+                feedback.Cursor(end.row, end.column),
             ),
         )
 

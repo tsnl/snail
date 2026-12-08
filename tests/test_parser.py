@@ -570,10 +570,9 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(expect(items[5], ast.ParenExpr).value)
         literal = expect(items[4], ast.StringExpr)
         self.assertEqual(literal.value, "é\n")
-        # A span is counted in bytes, and so is a column.
+        # A column is counted in bytes.
         self.assertEqual(written(literal), '"é\\n"')
         self.assertIs(literal.loc.module, node.loc.module)
-        self.assertEqual(literal.loc.span.beg.column, literal.loc.span.beg.offset)
         with self.assertRaises(dataclasses.FrozenInstanceError):
             mutate(literal, "value", "changed")
         # A format is split at its holes when it is parsed.
@@ -1201,9 +1200,11 @@ def in_def(body: str) -> str:
 
 
 def written(node: ast.BaseNode) -> str:
-    """The text a node is parsed from."""
-    span = node.loc.span
-    return node.loc.module.text.encode()[span.beg.offset : span.end.offset].decode()
+    """The text a node on one line is parsed from."""
+    beg, end = node.loc.span.beg, node.loc.span.end
+    assert beg.line == end.line
+    line = node.loc.module.text.encode().split(b"\n")[beg.line]
+    return line[beg.column : end.column].decode()
 
 
 def names(nodes: tuple[ast.Expr, ...]) -> list[str]:

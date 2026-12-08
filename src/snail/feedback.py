@@ -165,9 +165,8 @@ class Span:
 
 @dataclass(frozen=True)
 class Cursor:
-    """Zero-based UTF-8 byte offset, line, and byte column."""
+    """Zero-based line, and UTF-8 byte column."""
 
-    offset: int
     line: int
     column: int
 

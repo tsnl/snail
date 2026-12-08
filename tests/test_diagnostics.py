@@ -25,7 +25,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_location_link(self) -> None:
         loc = feedback.Loc(
             feedback.Module(Path("dir/my file.snail"), ""),
-            feedback.Span(feedback.Cursor(12, 2, 4), feedback.Cursor(15, 2, 7)),
+            feedback.Span(feedback.Cursor(2, 4), feedback.Cursor(2, 7)),
         )
         self.assertEqual(loc.as_link(), "dir/my file.snail:3:5")
         self.assertEqual(loc.span.beg.line, 2)
@@ -33,7 +33,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_cli_formats_user_error_subclasses(self) -> None:
         loc = feedback.Loc(
             feedback.Module(Path("input.snail"), ""),
-            feedback.Span(feedback.Cursor(0, 0, 0), feedback.Cursor(0, 0, 0)),
+            feedback.Span(feedback.Cursor(0, 0), feedback.Cursor(0, 0)),
         )
         for error_type in (UserError, ParseError, TypeCheckError):
             error = error_type(loc, "type-mismatch", "example diagnostic")
@@ -77,7 +77,7 @@ class FeedbackTests(unittest.TestCase):
     def test_kind_is_colored_on_a_terminal_only(self) -> None:
         loc = feedback.Loc(
             feedback.Module(Path("input.snail"), ""),
-            feedback.Span(feedback.Cursor(0, 0, 0), feedback.Cursor(0, 0, 0)),
+            feedback.Span(feedback.Cursor(0, 0), feedback.Cursor(0, 0)),
         )
         plain = "input.snail:1:1: error[type-mismatch]: message\n"
         colored = "input.snail:1:1: \033[1;31merror[type-mismatch]\033[0m: message\n"
