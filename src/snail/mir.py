@@ -2,7 +2,7 @@
 of Perceus (Reinking, Xie, de Moura and Leijen, 2021), written into the tree.
 
 A value has one owner at a time: a variable, or the name `Own` gives a value
-where a call makes it. An expression reads its operands or takes them. What
+where the function makes it. An expression reads its operands or takes them. What
 takes a value owns it from then on: a new value takes its parts, a method the
 arguments it is not lent, a variable what it is bound to, and the caller the
 result. A value that stays whose it was is taken as a `Dup` of it, which
@@ -173,8 +173,9 @@ class Unreachable(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class Own(Expr):
-    """A value the call just made, which it owns as `name` from here on,
-    until something takes it. One taken where it is made needs no name."""
+    """A value the function just made, which it owns as `name` from here
+    on, until something takes it. One taken where it is made needs no
+    name."""
 
     name: str
     value: Expr
