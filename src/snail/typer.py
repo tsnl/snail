@@ -717,7 +717,7 @@ class Typer:
         self.reject_overlap(impl)
         if impl.trait is None:
             return
-        self.context.match_impl(impl, self_type)
+        self.context.require_impl_holds(impl, self_type)
         for d in impl.node.def_list:
             self.require_trait_signature(impl, impl.trait, d, self_type, scope)
 

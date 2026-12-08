@@ -392,7 +392,6 @@ class Context:
         bound = self.impl_bindings(impl, receiver)
         if bound is None or not self.bounds_hold(impl, bound):
             return None
-        self.require_impl_holds(impl, receiver)
         return tuple((f.name, bound[f.name]) for f in impl.node.formals)
 
     def impl_bindings(
@@ -421,14 +420,14 @@ class Context:
         )
 
     def require_impl_holds(self, impl: types.ImplDecl, receiver: types.Type) -> None:
-        """An impl that applies is held to what it claims: that a struct is
-        Pod, and that the type has each trait the impl's trait requires."""
+        """An impl of a trait is held to what it claims: that a struct is Pod,
+        and that the type has each trait the impl's trait requires."""
         pod, trait = self.prelude_trait("Pod"), impl.trait
+        assert trait is not None
         if trait is pod and impl.module is not pod.module:
             self.require_pod(impl, receiver)
-        for super_ in self.supertraits(trait) if trait else ():
+        for super_ in self.supertraits(trait):
             if not self.implements(receiver, super_):
-                assert trait is not None
                 raise TypeCheckError(
                     impl.node.loc,
                     "unsatisfied-bound",
