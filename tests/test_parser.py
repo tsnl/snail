@@ -379,8 +379,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(names(export.names), ["Main", "tau", "pair"])
         self.assertTrue(export.trailing_comma)
         tables, points = module.imports
-        self.assertEqual(tables.names, ("powers", "Table"))
-        self.assertEqual((points.module, points.names), ("geo.points", ("Point",)))
+        self.assertEqual(names(tables.names), ["powers", "Table"])
+        self.assertEqual(
+            (points.module, names(points.names)), ("geo.points", ["Point"])
+        )
         self.assert_parse_error(
             "invalid-syntax",
             "def tau = 6.28;",

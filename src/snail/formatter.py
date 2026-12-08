@@ -45,7 +45,8 @@ def clauses(module: ast.Module) -> str:
     ]
     if module.imports:
         groups = (
-            f"{i.module} {braces(i.names, i.trailing_comma)}" for i in module.imports
+            f"{i.module} {braces([n.name for n in i.names], i.trailing_comma)}"
+            for i in module.imports
         )
         lines.append(f"import {{\n{indent('\n'.join(groups))}\n}}")
     return "\n".join(lines)

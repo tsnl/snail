@@ -1,7 +1,8 @@
 """Immutable syntax nodes for Snail.
 
 Grammar list wrappers become tuples, identifiers become strings, and literal
-values are decoded. Parentheses are retained; an empty pair represents unit.
+values are decoded; a name a clause exports or imports keeps its location, as
+a NameExpr. Parentheses are retained; an empty pair represents unit.
 A list keeps whether it was written with a trailing comma, so that a formatter
 can write it back as it was laid out. A comment block is kept, as its lines,
 by the node whose line it is written above. All nodes carry their own source
@@ -133,7 +134,7 @@ class Import(Node):
     """Names from one module: `geo.points { Point }`."""
 
     module: str
-    names: tuple[str, ...] = ()
+    names: tuple[NameExpr, ...] = ()
     trailing_comma: bool = False
 
 

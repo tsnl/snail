@@ -848,36 +848,29 @@ def exported_names(
     return {n.name: own[n.name] for n in names}
 
 
-def imported_names(
-    module: types.Module,
-    exported: Mapping[str, Mapping[str, Named]],
-) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Each module a module imports from, and the names it imports; the prelude
-    is imported whole by every other module."""
-    prelude = modules.PRELUDE
-    implicit = () if module.name == prelude else ((prelude, tuple(exported[prelude])),)
-    return implicit + tuple((i.module, i.names) for i in module.node.imports)
-
-
 def visible_names(
     module: types.Module,
     own: Mapping[str, Mapping[str, Named]],
     exported: Mapping[str, Mapping[str, Named]],
 ) -> Mapping[str, Named]:
-    """What a module declares, then what it imports; a name may be seen once."""
+    """What a module declares, then what it imports, the prelude whole into
+    every other module; a name may be seen once."""
     seen: dict[str, Named] = dict(own[module.name])
-    locs = {i.module: i.loc for i in module.node.imports}
-    for imported, names in imported_names(module, exported):
-        loc = locs.get(imported, module.node.loc)
-        if imported not in exported:
-            raise UserError(loc, "missing-module", f"no module {imported}")
-        for name in names:
-            if name not in exported[imported]:
-                message = f"{imported} does not export {name}"
-                raise UserError(loc, "missing-symbol", message)
+    if module.name != modules.PRELUDE:
+        for name, named in exported[modules.PRELUDE].items():
             if name in seen:
-                raise already_named(name, seen[name], locs.get(imported))
-            seen[name] = exported[imported][name]
+                raise already_named(name, seen[name], None)
+            seen[name] = named
+    for i in module.node.imports:
+        if i.module not in exported:
+            raise UserError(i.loc, "missing-module", f"no module {i.module}")
+        for n in i.names:
+            if n.name not in exported[i.module]:
+                message = f"{i.module} does not export {n.name}"
+                raise UserError(n.loc, "missing-symbol", message)
+            if n.name in seen:
+                raise already_named(n.name, seen[n.name], n.loc)
+            seen[n.name] = exported[i.module][n.name]
     return seen
 
 

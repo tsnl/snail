@@ -352,12 +352,9 @@ class Builder:
         )
 
     def export(self, node: tree_sitter.Node) -> ast.Export:
-        names = node.children_by_field_name("name")
         return ast.Export(
             loc=self.loc(node),
-            names=tuple(
-                ast.NameExpr(loc=self.loc(n), name=self.text(n)) for n in names
-            ),
+            names=self.located_names(node),
             trailing_comma=written(node, "trailing_comma"),
         )
 
@@ -366,7 +363,7 @@ class Builder:
         return ast.Import(
             loc=self.loc(group),
             module=self.text(module),
-            names=self.names(group),
+            names=self.located_names(group),
             trailing_comma=written(group, "trailing_comma"),
         )
 
@@ -755,8 +752,11 @@ class Builder:
                 pieces[-1] += part
         return tuple(pieces)
 
-    def names(self, node: tree_sitter.Node) -> tuple[str, ...]:
-        return tuple(self.text(n) for n in node.children_by_field_name("name"))
+    def located_names(self, node: tree_sitter.Node) -> tuple[ast.NameExpr, ...]:
+        return tuple(
+            ast.NameExpr(loc=self.loc(n), name=self.text(n))
+            for n in node.children_by_field_name("name")
+        )
 
     def name(self, node: tree_sitter.Node) -> str:
         return self.field_text(node, "name")
