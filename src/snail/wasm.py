@@ -62,8 +62,8 @@ class Memory:
 
     @staticmethod
     def of(executable: lir.Executable) -> Memory:
-        """The lists are one word each, one for each power of two below the
-        number of addresses."""
+        """The allocator keeps a list of free blocks for each bit of an
+        address, a word each."""
         lists = round_up(executable.data_end, 16)
         word = word_bytes(executable.pointer)
         stack = lists + 8 * word * word

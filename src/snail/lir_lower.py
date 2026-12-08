@@ -47,9 +47,9 @@ def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
 class Program:
     """Everything lowered so far, and the specializations still to lower.
 
-    This is the pass's one mutable object. Its caches are keyed by name, and a
-    call requests a specialization that `lower_requested` lowers later; so is
-    the body of a function the compiler writes made after it is named.
+    This is the pass's one mutable object. Its caches are keyed by name. A
+    call requests a specialization that `lower_requested` lowers later, and
+    a function the compiler writes is named at once and its body made there.
     """
 
     context: Context
@@ -114,6 +114,7 @@ class Program:
         self.request_specialization(root)
         self.lower_requested()
         self.export_main(root.name, function.result)
+        # The functions that release what an entry's wrapper releases.
         self.lower_requested()
 
     def lower_method(self, specialization: Specialization) -> lir.Function:
