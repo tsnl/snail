@@ -1,9 +1,10 @@
 """Primitive types: their Wasm representation, operators, conversions and views.
 
 Operators and conversions have loose signatures: an operator takes two values of
-one type, and a conversion takes any primitive. Lowering asks these tables for
-the instruction that implements one at concrete types, and reports the operator
-as undefined when the table has none. Nothing else checks them.
+one type, and a conversion takes any primitive. The typer asks these tables for
+the instruction that implements one, reports the operator as undefined when the
+table has none, and puts the instruction in the typed tree. Nothing else checks
+them.
 
 Integers wrap around: `+`, `-` and `*` drop the bits that do not fit. `/` and
 `%` round toward zero and trap on a zero divisor, and the least value of a
@@ -87,9 +88,11 @@ def valtype(name: vocab.PrimitiveType, pointer: lir.ValType) -> lir.ValType:
 def unary(
     operator: vocab.UnaryOperator, name: vocab.PrimitiveType, pointer: lir.ValType
 ) -> str | None:
-    v = None if name == "string" else valtype(name, pointer)
+    if name not in NUMBERS:
+        return "(i32.eqz {0})" if operator == "!" and name == "bool" else None
+    v = valtype(name, pointer)
     match operator:
-        case "+" if name in NUMBERS:
+        case "+":
             return "{0}"
         case "-" if name in FLOATS:
             return f"({v}.neg {{0}})"
@@ -97,8 +100,6 @@ def unary(
             return wrap(name, f"({v}.sub ({v}.const 0) {{0}})")
         case "~" if name in INTEGERS:
             return wrap(name, f"({v}.xor {{0}} ({v}.const -1))")
-        case "!" if name == "bool":
-            return "(i32.eqz {0})"
         case _:
             return None
 
