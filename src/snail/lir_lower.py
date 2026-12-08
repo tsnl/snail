@@ -209,13 +209,8 @@ class Program:
         new = lir.Local(site + ".value", self.ir_type(element))
         target = lir.Local(site + ".box", self.pointer)
         start = lir.Local(site + ".start", self.pointer)
-        first = self.offset_address(target, self.boxed_array_header)
-        past = self.arithmetic(
-            "mul",
-            self.arithmetic("add", start, at),
-            self.context.layout(element).stride,
-        )
-        where = self.arithmetic("add", first, past)
+        stride = self.context.layout(element).stride
+        where = self.array_element(target, self.arithmetic("add", start, at), stride)
         replaced = (
             self.drop(element, self.load_value(element, where)),
             self.store_value(element, where, 0, new),
@@ -258,13 +253,9 @@ class Program:
         fresh = lir.Local(site + ".fresh", self.pointer)
         box, offset = self.read_word(held, 0), self.read_word(held, 1)
         count = self.read_word(held, 2)
-        header, stride = self.boxed_array_header, self.context.layout(element).stride
-        source = self.arithmetic(
-            "add",
-            self.offset_address(box, header),
-            self.arithmetic("mul", offset, stride),
-        )
-        elements = self.offset_address(fresh, header)
+        stride = self.context.layout(element).stride
+        source = self.array_element(box, offset, stride)
+        elements = self.array_elements(fresh)
         copied = lir.Copy(elements, source, self.arithmetic("mul", count, stride))
         kept: lir.Expr = lir.Nothing()
         if self.context.holds_block(element):
@@ -488,8 +479,7 @@ class Program:
             if not self.context.holds_block(element):
                 return self.if_last_owner(box, (freed,))
             each = self.each_function("drop", element)
-            elements = self.offset_address(box, self.boxed_array_header)
-            held = lir.Call(each, (elements, length), lir.Empty())
+            held = lir.Call(each, (self.array_elements(box), length), lir.Empty())
             return self.if_last_owner(box, (held, freed))
 
         return self.define_once(name, (box,), body)
@@ -504,6 +494,19 @@ class Program:
         """The size of a boxed array's block: its header, then the elements."""
         elements = self.arithmetic("mul", length, self.context.layout(element).stride)
         return self.arithmetic("add", elements, self.boxed_array_header)
+
+    def array_elements(self, box: lir.Expr) -> lir.Expr:
+        """Where a boxed array's elements start."""
+        return self.offset_address(box, self.boxed_array_header)
+
+    def array_element(
+        self,
+        box: lir.Expr,
+        index: lir.Expr,
+        stride: int,
+    ) -> lir.Expr:
+        offset = self.arithmetic("mul", index, stride)
+        return self.arithmetic("add", self.array_elements(box), offset)
 
     def new_boxed_array(
         self, box: lir.Local, length: lir.Expr | int
@@ -805,7 +808,7 @@ class Program:
 
     def span_bytes_address(self, span: lir.Expr) -> lir.Expr:
         """Where a span of bytes starts: past its box's two words, at its offset."""
-        bytes_ = self.offset_address(self.read_word(span, 0), self.boxed_array_header)
+        bytes_ = self.array_elements(self.read_word(span, 0))
         return self.arithmetic("add", bytes_, self.read_word(span, 1))
 
     def new_span(
@@ -870,7 +873,7 @@ class Program:
         closure = lir.Local(site + ".each", self.pointer)
         box = lir.Local(site + ".box", self.pointer)
         operands = (
-            self.offset_address(box, self.boxed_array_header),
+            self.array_elements(box),
             lir.Const(self.pointer, 0),
             length,
             closure_code(closure),
@@ -1235,7 +1238,7 @@ class TextJoin:
 
     def copies(self, box: lir.Local) -> tuple[lir.Expr, ...]:
         program = self.program
-        bytes_ = program.offset_address(box, program.boxed_array_header)
+        bytes_ = program.array_elements(box)
         first = self.copy_literal(0, bytes_, lir.Const(program.pointer, 0))
         values = range(len(self.literals) - 1)
         rest = (self.copy_value(index, bytes_) for index in values)
@@ -2004,12 +2007,9 @@ class Lowerer:
             count = lir.Const(program.pointer, type_.count)
             return count, program.arithmetic("add", held, past)
         # A span's offset counts elements from the first of its boxed array.
-        first = program.offset_address(
-            program.read_word(held, 0), program.boxed_array_header
-        )
         index = program.arithmetic("add", program.read_word(held, 1), at)
-        past = program.arithmetic("mul", index, stride)
-        return program.read_word(held, 2), program.arithmetic("add", first, past)
+        where = program.array_element(program.read_word(held, 0), index, stride)
+        return program.read_word(held, 2), where
 
     #
     # Closures
