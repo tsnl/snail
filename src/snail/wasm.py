@@ -356,7 +356,7 @@ def instructions_for(expr: lir.Expr, tail: bool, context: Context) -> tuple[str,
             )
         case lir.Call(into=into) | lir.CallIndirect(into=into) if into is not None:
             # The callee writes its result at `into`, which is the call's value.
-            made = call_instruction(expr, "call", (*expr.arguments, into), context)
+            made = call_instruction(expr, "call", context)
             return (made, *instructions_for(into, False, context))
         case lir.Call() | lir.CallIndirect() if tail and context.frame:
             return framed_tail_call(expr, context)
@@ -381,10 +381,10 @@ def framed_tail_call(
 def call_instruction(
     expr: lir.Call | lir.CallIndirect,
     how: str,
-    arguments: tuple[lir.Expr, ...],
     context: Context,
 ) -> str:
     """A call instruction; a call through the table spells its type in line."""
+    arguments = expr.arguments if expr.into is None else (*expr.arguments, expr.into)
     spelled = operands(arguments, context)
     if isinstance(expr, lir.Call):
         return f"({how} {identifier(expr.function)} {spelled})"
@@ -430,7 +430,7 @@ def one_instruction(expr: lir.Expr, tail: bool, context: Context) -> str:
             return template.format(*(operand(v, context) for v in values))
         case lir.Call() | lir.CallIndirect():
             how = "return_call" if tail else "call"
-            return call_instruction(expr, how, expr.arguments, context)
+            return call_instruction(expr, how, context)
         case lir.FunctionIndex(index=index):
             return f"(i32.const {index})"
         case lir.Load(address=address, offset=offset):

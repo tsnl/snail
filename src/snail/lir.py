@@ -247,7 +247,7 @@ class Call:
     function: str
     arguments: tuple[Expr, ...]
     type: Type
-    into: Expr | None = None
+    into: Frame | None = None
     homes: tuple[Home, ...] = ()
 
 
@@ -258,7 +258,7 @@ class CallIndirect:
     index: Expr
     arguments: tuple[Expr, ...]
     type: Type
-    into: Expr | None = None
+    into: Frame | None = None
     homes: tuple[Home, ...] = ()
 
 
