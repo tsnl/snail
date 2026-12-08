@@ -148,10 +148,6 @@ class Builder:
     def declaration(
         self, node: tree_sitter.Node, body: tree_sitter.Node
     ) -> ast.Struct | ast.Enum | ast.Trait:
-        loc, name = self.loc(node), self.name(node)
-        if node.child_by_field_name("binders") is not None:
-            message = f"a type's parameters are written in its parentheses: def {name}(T: Type)"
-            raise UserError(loc, "invalid-syntax", message)
         match body.type:
             case "struct_expr":
                 return self.struct(node, body)
@@ -183,7 +179,7 @@ class Builder:
         )
 
     def trait(self, node: tree_sitter.Node, body: tree_sitter.Node) -> ast.Trait:
-        if node.child_by_field_name("params") is not None:
+        if written(node, "params") or written(node, "binders"):
             raise UserError(
                 self.loc(node), "invalid-syntax", "a trait takes no parameters"
             )
@@ -196,6 +192,9 @@ class Builder:
 
     def parameters_as_formals(self, node: tree_sitter.Node) -> tuple[ast.Formal, ...]:
         """A type's parameters, `def Box(T: Type)`: each is a formal."""
+        if written(node, "binders"):
+            message = f"a type's parameters are written in its parentheses: def {self.name(node)}(T: Type)"
+            raise UserError(self.loc(node), "invalid-syntax", message)
         params = node.child_by_field_name("params")
         if params is None:
             return ()

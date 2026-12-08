@@ -225,6 +225,7 @@ class ParserTests(unittest.TestCase):
             # A type's parameters are in its parentheses, and a trait has none.
             "for[T: Type] def Box(x: T) := struct {};",
             "def Show(T: Type) := trait {};",
+            "for[T: Eq] def Show := trait {};",
             # An extern takes no type parameters.
             'for[T: Type] extern def f(x: T): unit from "f";',
         )
