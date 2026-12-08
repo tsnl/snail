@@ -663,6 +663,72 @@ class Typer:
         )
 
     #
+    # Coverage
+    #
+
+    def is_exhaustive(
+        self, rows: tuple[Row, ...], columns: tuple[types.Type, ...]
+    ) -> bool:
+        return not self.is_useful(rows, (None,) * len(columns), columns)
+
+    def is_useful(
+        self, rows: tuple[Row, ...], row: Row, columns: tuple[types.Type, ...]
+    ) -> bool:
+        """Whether `row` matches some tuple of values that no row of `rows` does.
+
+        A match covers every value when a row of wildcards is of no use after
+        its arms, and an arm can be reached when it is of use after the arms
+        before it.
+
+        The first column splits by what its type can be: each case of an enum,
+        each bool, the fields of a struct or record. A pattern that matches
+        anything stays in every split; a type with no such split, like i32,
+        is told apart only by the literals written. A column where neither
+        `row` nor any of `rows` tests anything is not split, which is also what
+        ends the descent into a recursive enum.
+        """
+        if not columns:
+            return not rows
+        first, rest = columns[0], columns[1:]
+        head = row[0]
+        splits = self.type_splits(first)
+        if is_irrefutable(head):
+            if not splits or all(is_irrefutable(r[0]) for r in rows):
+                kept = tuple(r[1:] for r in rows if is_irrefutable(r[0]))
+                return self.is_useful(kept, row[1:], rest)
+        elif not splits:
+            splits = (literal_split(head),)
+        return any(
+            self.is_useful(
+                tuple(
+                    opened + r[1:]
+                    for r in rows
+                    if (opened := split.open(r[0])) is not None
+                ),
+                mine + row[1:],
+                split.columns + rest,
+            )
+            for split in splits
+            if (mine := split.open(head)) is not None
+        )
+
+    def type_splits(self, type_: types.Type) -> tuple[Split, ...]:
+        """The ways a value of the type can be made, when they can be listed."""
+        match type_:
+            case types.BoxType(element=element):
+                # A pattern meets what a box holds, not the box.
+                return self.type_splits(element)
+            case types.EnumType():
+                cases = self.context.cases(type_)
+                return tuple(Split(f, tag) for tag, (_, f) in enumerate(cases))
+            case types.PrimitiveType(name="bool"):
+                return Split(literal=True), Split(literal=False)
+            case types.StructType() | types.RecordType():
+                return (Split(self.context.fields(type_)),)
+            case _:
+                return ()
+
+    #
     # Impls
     #
 
@@ -736,68 +802,6 @@ class Typer:
             f"duplicate method {shared.name!r}: the impl at {place} defines it"
             " for the same type",
         )
-
-    def is_exhaustive(
-        self, rows: tuple[Row, ...], columns: tuple[types.Type, ...]
-    ) -> bool:
-        return not self.is_useful(rows, (None,) * len(columns), columns)
-
-    def is_useful(
-        self, rows: tuple[Row, ...], row: Row, columns: tuple[types.Type, ...]
-    ) -> bool:
-        """Whether `row` matches some tuple of values that no row of `rows` does.
-
-        A match covers every value when a row of wildcards is of no use after
-        its arms, and an arm can be reached when it is of use after the arms
-        before it.
-
-        The first column splits by what its type can be: each case of an enum,
-        each bool, the fields of a struct or record. A pattern that matches
-        anything stays in every split; a type with no such split, like i32,
-        is told apart only by the literals written. A column where neither
-        `row` nor any of `rows` tests anything is not split, which is also what
-        ends the descent into a recursive enum.
-        """
-        if not columns:
-            return not rows
-        first, rest = columns[0], columns[1:]
-        head = row[0]
-        splits = self.type_splits(first)
-        if is_irrefutable(head):
-            if not splits or all(is_irrefutable(r[0]) for r in rows):
-                kept = tuple(r[1:] for r in rows if is_irrefutable(r[0]))
-                return self.is_useful(kept, row[1:], rest)
-        elif not splits:
-            splits = (literal_split(head),)
-        return any(
-            self.is_useful(
-                tuple(
-                    opened + r[1:]
-                    for r in rows
-                    if (opened := split.open(r[0])) is not None
-                ),
-                mine + row[1:],
-                split.columns + rest,
-            )
-            for split in splits
-            if (mine := split.open(head)) is not None
-        )
-
-    def type_splits(self, type_: types.Type) -> tuple[Split, ...]:
-        """The ways a value of the type can be made, when they can be listed."""
-        match type_:
-            case types.BoxType(element=element):
-                # A pattern meets what a box holds, not the box.
-                return self.type_splits(element)
-            case types.EnumType():
-                cases = self.context.cases(type_)
-                return tuple(Split(f, tag) for tag, (_, f) in enumerate(cases))
-            case types.PrimitiveType(name="bool"):
-                return Split(literal=True), Split(literal=False)
-            case types.StructType() | types.RecordType():
-                return (Split(self.context.fields(type_)),)
-            case _:
-                return ()
 
 
 # What a receiver or the head of a construction names when it is no value:
@@ -905,37 +909,8 @@ def expect_type(expected: types.Type, found: types.Type, loc: Loc) -> None:
         raise type_mismatch_error(expected, found, loc)
 
 
-def expect_argument_types(
-    nodes: tuple[ast.Expr, ...],
-    parameters: tuple[types.Type, ...],
-    found: tuple[types.Type, ...],
-) -> None:
-    for node, parameter, type_ in zip(nodes, parameters, found, strict=True):
-        expect_type(parameter, type_, node.loc)
-
-
-def type_mismatch_error(expected: types.Type, found: types.Type, loc: Loc) -> UserError:
-    message = f"expected {types.describe(expected)}, found {types.describe(found)}"
-    return UserError(loc, "type-mismatch", message)
-
-
 # A method's parameter types, past its receiver, and its result type.
 type Signature = tuple[tuple[types.Type, ...], types.Type]
-
-
-def spell_signature(parameters: tuple[types.Type, ...], result: types.Type) -> str:
-    spelled = ", ".join(map(types.describe, parameters))
-    return f"({spelled}) -> {types.describe(result)}"
-
-
-def same_kind(formal: types.ParamType, own: types.Type | types.Declaration) -> bool:
-    """Whether a method's own type parameter has the bounds of the one it
-    stands for, or is a const parameter as it is."""
-    return (
-        isinstance(own, types.ParamType)
-        and own.const == formal.const
-        and set(own.bounds) == set(formal.bounds)
-    )
 
 
 def boxed_hint(expected: types.Type | None) -> types.Type | None:
@@ -973,6 +948,44 @@ def field_indices(
     """Which of the fields each name written is."""
     names = [f.name for f in fields]
     return tuple(names.index(name) for name in written)
+
+
+def is_literal(node: ast.Expr) -> bool:
+    return literal_value(node) is not None
+
+
+def literal_value(node: ast.Expr) -> int | float | None:
+    """The value of a number literal. A sign written on a literal is part of
+    it, so `-128` is an i8 and `-1` takes the type its place expects."""
+    match node:
+        case ast.IntExpr(value=value) | ast.FloatExpr(value=value):
+            return value
+        case ast.UnaryExpr(
+            operator="+" | "-" as sign,
+            operand=ast.IntExpr(value=value) | ast.FloatExpr(value=value),
+        ):
+            return -value if sign == "-" else value
+        case _:
+            return None
+
+
+#
+# Checks
+#
+
+
+def expect_argument_types(
+    nodes: tuple[ast.Expr, ...],
+    parameters: tuple[types.Type, ...],
+    found: tuple[types.Type, ...],
+) -> None:
+    for node, parameter, type_ in zip(nodes, parameters, found, strict=True):
+        expect_type(parameter, type_, node.loc)
+
+
+def type_mismatch_error(expected: types.Type, found: types.Type, loc: Loc) -> UserError:
+    message = f"expected {types.describe(expected)}, found {types.describe(found)}"
+    return UserError(loc, "type-mismatch", message)
 
 
 #
@@ -1042,19 +1055,6 @@ def case_tag(cases: Cases, name: str, of: str, loc: Loc) -> int:
     raise UserError(loc, "missing-case", f"{of} has no case {name}")
 
 
-def chosen_fields(
-    pattern: ast.StructPattern | ast.CasePattern,
-    fields: tuple[types.Field, ...],
-    of: str,
-) -> tuple[int, ...]:
-    require_unique_names(tuple((f.name, f.loc) for f in pattern.fields), "field")
-    names = {f.name for f in fields}
-    for f in pattern.fields:
-        if f.name not in names:
-            raise UserError(f.loc, "missing-field", f"{of} has no field {f.name!r}")
-    return field_indices(fields, (f.name for f in pattern.fields))
-
-
 #
 # Patterns
 #
@@ -1072,6 +1072,24 @@ def declaration_named(
             return declaration
         case found:
             return found
+
+
+def chosen_fields(
+    pattern: ast.StructPattern | ast.CasePattern,
+    fields: tuple[types.Field, ...],
+    of: str,
+) -> tuple[int, ...]:
+    require_unique_names(tuple((f.name, f.loc) for f in pattern.fields), "field")
+    names = {f.name for f in fields}
+    for f in pattern.fields:
+        if f.name not in names:
+            raise UserError(f.loc, "missing-field", f"{of} has no field {f.name!r}")
+    return field_indices(fields, (f.name for f in pattern.fields))
+
+
+#
+# Coverage
+#
 
 
 # A row of patterns, one for each column; None matches anything.
@@ -1118,24 +1136,20 @@ def is_irrefutable(pattern: hir.Pattern | None) -> bool:
 
 
 #
-# Literals
+# Impls
 #
 
 
-def is_literal(node: ast.Expr) -> bool:
-    return literal_value(node) is not None
+def spell_signature(parameters: tuple[types.Type, ...], result: types.Type) -> str:
+    spelled = ", ".join(map(types.describe, parameters))
+    return f"({spelled}) -> {types.describe(result)}"
 
 
-def literal_value(node: ast.Expr) -> int | float | None:
-    """The value of a number literal. A sign written on a literal is part of
-    it, so `-128` is an i8 and `-1` takes the type its place expects."""
-    match node:
-        case ast.IntExpr(value=value) | ast.FloatExpr(value=value):
-            return value
-        case ast.UnaryExpr(
-            operator="+" | "-" as sign,
-            operand=ast.IntExpr(value=value) | ast.FloatExpr(value=value),
-        ):
-            return -value if sign == "-" else value
-        case _:
-            return None
+def same_kind(formal: types.ParamType, own: types.Type | types.Declaration) -> bool:
+    """Whether a method's own type parameter has the bounds of the one it
+    stands for, or is a const parameter as it is."""
+    return (
+        isinstance(own, types.ParamType)
+        and own.const == formal.const
+        and set(own.bounds) == set(formal.bounds)
+    )
