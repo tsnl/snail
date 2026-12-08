@@ -192,9 +192,8 @@ class Program:
         type_ = owned.type
         if not self.context.holds_block(type_):
             return lir.Nothing()
-        nullable = self.context.nullable_box(type_)
-        box = type_ if isinstance(type_, types.BoxType) else nullable and nullable[0]
-        if box:
+        box = self.pointer_box(type_)
+        if box is not None:
             release = self.release_box_function(box.element)
             return lir.Call(release, (owned.ir,), lir.Empty())
         return self.release_at(type_, owned.ir)
@@ -292,10 +291,7 @@ class Program:
         return lir.Let(fresh.name, made, effects_then_value(effects, fresh))
 
     def retain_value(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
-        if self.context.nullable_box(type_) is not None:
-            kept = lir.Call("@retain", (value,), lir.Empty())
-            return lir.If(self.compare("ne", value, 0), kept, lir.Nothing())
-        if isinstance(type_, types.BoxType):
+        if self.pointer_box(type_) is not None:
             return lir.Call("@retain", (value,), lir.Empty())
         return self.retain_at(type_, value)
 
@@ -305,21 +301,13 @@ class Program:
         """For a value that is one block's owner (a box, a span, a text, a
         closure): the function that releases the block, and the block as read
         from the value at an address."""
+        box = self.pointer_box(type_)
+        if box is not None:
+            return self.release_box_function(box.element), self.read_word(address, 0)
         match type_:
-            case types.BoxType() as box:
-                return self.release_box_function(box.element), self.read_word(
-                    address, 0
-                )
-            case types.EnumType() as enum if (
-                self.context.nullable_box(enum) is not None
-            ):
-                nullable = self.context.nullable_box(enum)
-                assert nullable is not None
-                release = self.release_box_function(nullable[0].element)
-                return release, self.read_word(address, 0)
             case types.SpanType(element=element):
                 return self.release_array_function(element), self.read_word(address, 0)
-            case types.PrimitiveType(name="string"):
+            case types.PrimitiveType(name="Text"):
                 return self.release_array_function(types.UINT8), self.read_word(
                     address, 0
                 )
@@ -331,8 +319,6 @@ class Program:
     def retain_at(self, type_: types.Type, address: lir.Expr) -> lir.Expr:
         if not self.context.holds_block(type_):
             return lir.Nothing()
-        if self.context.nullable_box(type_) is not None:
-            return self.retain_value(type_, self.read_word(address, 0))
         found = self.sole_block(type_, address)
         if found is not None:
             return lir.Call("@retain", (found[1],), lir.Empty())
@@ -508,7 +494,7 @@ class Program:
 
     def release_array_function(self, element: types.Type) -> str:
         """The function that gives up one owner of a boxed array, which a
-        `&Arr(T, n)` and every span of it share. Its length is in the block."""
+        `&Arr<T, n>` and every span of it share. Its length is in the block."""
         name = f"@release Span<{types.describe(element, qualified=True)}>"
         box = lir.Local("box", self.pointer)
 
@@ -675,17 +661,23 @@ class Program:
         return self.scalar_type(type_) or self.pointer
 
     def scalar_type(self, type_: types.Type) -> lir.Scalar | None:
-        if self.context.nullable_box(type_) is not None:
+        if self.pointer_box(type_) is not None:
             return self.pointer
         match type_:
-            case types.PrimitiveType(name="string" | "unit"):
+            case types.PrimitiveType(name="Text" | "Unit"):
                 return None
-            case types.PrimitiveType(name="usize") | types.BoxType():
-                return self.pointer
             case types.PrimitiveType(name=name):
-                return lir.Scalar(builtins.VALTYPES[name])
+                return lir.Scalar(builtins.valtype(name, self.pointer.valtype))
             case _:
                 return None
+
+    def pointer_box(self, type_: types.Type) -> types.BoxType | None:
+        """The box a value of the type is the pointer of: a box itself, or an
+        enum that is a box's pointer or zero."""
+        if isinstance(type_, types.BoxType):
+            return type_
+        nullable = self.context.nullable_box(type_)
+        return None if nullable is None else nullable[0]
 
     def offset_address(self, address: lir.Expr, offset: int) -> lir.Expr:
         if offset == 0:
@@ -729,9 +721,8 @@ class Program:
         return lir.Store(address, offset, value, self.memory_width(type_)[0])
 
     def memory_width(self, type_: types.Type) -> tuple[lir.Width, bool]:
-        pointer = isinstance(type_, types.BoxType) or type_ == types.USIZE
-        if pointer or self.context.nullable_box(type_) is not None:
-            return (64 if self.word == 8 else 32), False
+        if self.pointer_box(type_) is not None or type_ == types.USIZE:
+            return self.word_width, False
         assert isinstance(type_, types.PrimitiveType)
         bits = builtins.BITS[type_.name]
         assert bits != 0
@@ -794,28 +785,31 @@ class Program:
         result: types.Type,
         slots: Slots,
     ) -> lir.Expr:
-        if self.in_memory(result):
-            into = slots.take(self.context.layout(result))
-            called = lir.Call(name, (), self.pointer, into)
-            return effects_in_turn((called, self.release_at(result, into)))
-        assert isinstance(result, types.BoxType)
-        release = self.release_box_function(result.element)
-        return lir.Call(release, (lir.Call(name, (), self.pointer),), lir.Empty())
+        """Call the entry and release what it answers. The release may read
+        the answer in this frame, so it is not a tail call, which would give
+        the frame up first."""
+        into = (
+            slots.take(self.context.layout(result)) if self.in_memory(result) else None
+        )
+        called = lir.Call(name, (), self.pointer, into)
+        return lir.Seq(self.release_owned(Typed(called, result)), lir.Nothing())
 
     def in_memory(self, type_: types.Type) -> bool:
         return not self.context.is_zero_size(type_) and self.scalar_type(type_) is None
 
+    @property
+    def word_width(self) -> lir.Width:
+        return 64 if self.word == 8 else 32
+
     def read_word(self, address: lir.Expr, index: int) -> lir.Expr:
-        bits: lir.Width = 64 if self.word == 8 else 32
-        return lir.Load(self.pointer, address, index * self.word, bits)
+        return lir.Load(self.pointer, address, index * self.word, self.word_width)
 
     def write_word(
         self, address: lir.Expr, index: int, value: lir.Expr | int
     ) -> lir.Expr:
-        bits: lir.Width = 64 if self.word == 8 else 32
         if isinstance(value, int):
             value = lir.Const(self.pointer, value)
-        return lir.Store(address, index * self.word, value, bits)
+        return lir.Store(address, index * self.word, value, self.word_width)
 
     def span_bytes_address(self, span: lir.Expr) -> lir.Expr:
         """Where a span of bytes starts: past its box's two words, at its offset."""
@@ -876,7 +870,7 @@ class Program:
         each: lir.Expr,
         site: str,
     ) -> lir.Expr:
-        """`Span(T).make(count, each)`: a span over a new boxed array of
+        """`Span<T>.make(count, each)`: a span over a new boxed array of
         `count` values, the one at each index what a closure answers for it.
         This is the one way to an array whose length is known only when the
         program runs; the span owns the box."""

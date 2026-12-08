@@ -2751,6 +2751,29 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, "infinite-size")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_main_may_answer_what_holds_a_block(self) -> None:
+        # The host is not handed what `main` answers, so the entry releases it.
+        declarations = textwrap.dedent("""\
+            struct Pt { x: Int32, y: Int32 }
+            enum Opt = Nothing | Some { b: &Int32 }
+            struct Print
+            impl Print =
+                extern def print(text: Text) from "snail_runtime__print_utf8"
+            """)
+        answers = (
+            'Opt = Print.print(fmt("{}\\n", 1)); Opt.Some { b = &1 }',
+            "Opt = Opt.Nothing",
+            "&Pt = &Pt { x = 1, y = 2 }",
+            'Text = fmt("{}", 12)',
+            "Pt = Pt { x = 1, y = 2 }",
+        )
+        for answer, arch in itertools.product(answers, ARCHES):
+            with self.subTest(answer=answer, arch=arch):
+                text = f"{declarations}struct Main\nimpl Main =\n    def main() -> {answer}\n"
+                expected = "1\n" if answer.startswith("Opt = Print") else ""
+                self.assertEqual(run(text, arch), expected)
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_blocks_are_counted_and_freed(self) -> None:
         # `run` fails a program that ends with a block not freed, or that
         # grows its memory past what a loop that frees would need.
