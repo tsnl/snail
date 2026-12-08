@@ -298,11 +298,11 @@ class Program:
     ) -> lir.Expr:
         """A span over all of an array, which goes into a new box for it. The
         span owns the box."""
-        size, header = self.context.layout(type_).size, self.box_header_bytes(type_)
+        size = self.context.layout(type_).size
         box = lir.Local(site + ".box", self.pointer)
-        bytes_ = lir.Const(self.pointer, header + size)
+        bytes_ = lir.Const(self.pointer, self.box_bytes(type_))
         made = lir.Call("@alloc", (bytes_,), self.pointer)
-        elements = self.offset_address(box, header)
+        elements = self.offset_address(box, self.box_header_bytes(type_))
         fill = self.copy_into_box(array, type_, elements) if size else (array,)
         writes, slot = self.new_span(slots, box, 0, type_.count)
         counts = self.new_boxed_array(box, type_.count)
@@ -716,10 +716,9 @@ class Program:
         box = lir.Local("box", self.pointer)
 
         def body() -> lir.Expr:
-            header = self.box_header_bytes(element)
-            size = lir.Const(self.pointer, header + self.context.layout(element).size)
+            size = lir.Const(self.pointer, self.box_bytes(element))
             freed = lir.Call("@free", (box, size), lir.Empty())
-            held = self.offset_address(box, header)
+            held = self.offset_address(box, self.box_header_bytes(element))
             return self.if_last_owner(box, (self.released_then(element, held, freed),))
 
         return self.define_once(name, (box,), body)
@@ -884,6 +883,11 @@ class Program:
         if isinstance(type_, types.ArrayType):
             return self.boxed_array_header
         return lir.round_up(self.word, self.context.layout(type_).align)
+
+    def box_bytes(self, element: types.Type) -> int:
+        """The size of a box's block, which its allocation, its free and its
+        reuse all state."""
+        return self.box_header_bytes(element) + self.context.layout(element).size
 
     @property
     def word_width(self) -> lir.Width:
@@ -1775,8 +1779,7 @@ class Lowerer:
         One owner among several gives up its count, and keeps nothing."""
         program, box = self.program, subject.ir
         assert isinstance(subject.type, types.BoxType)
-        element = subject.type.element
-        size = program.box_header_bytes(element) + self.context.layout(element).size
+        size = program.box_bytes(subject.type.element)
         kept = Reusable(self.slots.local(program.pointer), size)
         alone = program.compare("eq", program.read_word(box, 0), 1)
         shared = lir.Seq(lir.Call("@last", (box,), I32), lir.Const(program.pointer, 0))
@@ -1882,8 +1885,7 @@ class Lowerer:
         box = self.slots.local(program.pointer)
         counts = self.new_box_counts(box, value.type)
         fill = (*counts, program.store_value(value.type, box, header, value.ir))
-        size = header + self.context.layout(value.type).size
-        return Typed(self.filled_box(box, size, fill), type_)
+        return Typed(self.filled_box(box, type_.element, fill), type_)
 
     def visit_boxed_fields(
         self,
@@ -1897,8 +1899,7 @@ class Lowerer:
         box = self.slots.local(program.pointer)
         stores = self.field_stores(context.fields(struct), chosen, values, box, header)
         fill = (program.write_word(box, 0, 1), *stores_to_make(stores))
-        size = header + context.layout(struct).size
-        return Typed(self.filled_box(box, size, fill), type_)
+        return Typed(self.filled_box(box, struct, fill), type_)
 
     def visit_boxed_case_expr(
         self,
@@ -1922,17 +1923,16 @@ class Lowerer:
             *self.field_stores(fields, case.chosen, values, box, payload),
         )
         fill = (program.write_word(box, 0, 1), *stores_to_make(stores))
-        size = header + context.layout(enum).size
-        return Typed(self.filled_box(box, size, fill), type_)
+        return Typed(self.filled_box(box, enum, fill), type_)
 
     def filled_box(
         self,
         box: lir.Local,
-        size: int,
+        element: types.Type,
         fill: tuple[lir.Expr, ...],
     ) -> lir.Expr:
-        """A new box of a size, bound to `box` while it is filled."""
-        made = self.new_or_kept_block(size)
+        """A new box of a type, bound to `box` while it is filled."""
+        made = self.new_or_kept_block(self.program.box_bytes(element))
         return lir.Let(box.name, made, effects_then_value(fill, box))
 
     def new_box_counts(self, box: lir.Local, held: types.Type) -> tuple[lir.Expr, ...]:
