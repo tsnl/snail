@@ -127,9 +127,7 @@ class Builder:
             loc=self.loc(node),
             comments=self.comments.get(node.id, ()),
             exports=() if export is None else self.located_names(export),
-            exports_trailing_comma=(
-                export is not None and written(export, "trailing_comma")
-            ),
+            exports_trailing_comma=list_trailing_comma(node, "export"),
             imports=tuple(map(self.import_group, groups)),
             items=tuple(self.commented(n, self.item(n)) for n in items),
         )
@@ -165,7 +163,7 @@ class Builder:
             loc=self.loc(node),
             name=self.name(node),
             formals=self.parameters_as_formals(node),
-            formals_trailing_comma=self.params_trailing_comma(node),
+            formals_trailing_comma=list_trailing_comma(node, "params"),
             fields=tuple(map(self.struct_field, fields)),
             fields_trailing_comma=written(body, "trailing_comma"),
         )
@@ -176,7 +174,7 @@ class Builder:
             loc=self.loc(node),
             name=self.name(node),
             formals=self.parameters_as_formals(node),
-            formals_trailing_comma=self.params_trailing_comma(node),
+            formals_trailing_comma=list_trailing_comma(node, "params"),
             cases=tuple(map(self.enum_case, cases)),
             cases_trailing_comma=written(body, "trailing_comma"),
         )
@@ -208,10 +206,6 @@ class Builder:
             for p in params.children_by_field_name("param")
         )
 
-    def params_trailing_comma(self, node: tree_sitter.Node) -> bool:
-        params = node.child_by_field_name("params")
-        return params is not None and written(params, "trailing_comma")
-
     def binders(self, node: tree_sitter.Node) -> tuple[ast.Formal, ...]:
         binders = node.child_by_field_name("binders")
         if binders is None:
@@ -220,10 +214,6 @@ class Builder:
             self.formal(b, tuple(b.children_by_field_name("bound")))
             for b in binders.children_by_field_name("binder")
         )
-
-    def binders_trailing_comma(self, node: tree_sitter.Node) -> bool:
-        binders = node.child_by_field_name("binders")
-        return binders is not None and written(binders, "trailing_comma")
 
     def formal(
         self, node: tree_sitter.Node, bounds: tuple[tree_sitter.Node, ...]
@@ -287,7 +277,7 @@ class Builder:
         return ast.Impl(
             loc=self.loc(node),
             formals=self.binders(node),
-            formals_trailing_comma=self.binders_trailing_comma(node),
+            formals_trailing_comma=list_trailing_comma(node, "binders"),
             type=self.expr(self.required(node, "type")),
             trait=None if trait is None else self.expr(trait),
             members=self.members(node, abstract=False),
@@ -323,7 +313,7 @@ class Builder:
             loc=loc,
             name=self.name(node),
             formals=self.binders(node),
-            formals_trailing_comma=self.binders_trailing_comma(node),
+            formals_trailing_comma=list_trailing_comma(node, "binders"),
             has_self=params.child_by_field_name("self") is not None,
             params=tuple(map(self.param, params.children_by_field_name("param"))),
             params_trailing_comma=written(params, "trailing_comma"),
@@ -804,6 +794,11 @@ def article(word: str) -> str:
 
 def written(node: tree_sitter.Node, name: str) -> bool:
     return node.child_by_field_name(name) is not None
+
+
+def list_trailing_comma(node: tree_sitter.Node, name: str) -> bool:
+    inner = node.child_by_field_name(name)
+    return inner is not None and written(inner, "trailing_comma")
 
 
 def node_loc(module: feedback.Module, node: tree_sitter.Node) -> feedback.Loc:
