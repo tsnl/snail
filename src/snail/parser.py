@@ -291,47 +291,34 @@ class Builder:
         )
 
     def method(self, node: tree_sitter.Node, abstract: bool) -> ast.Def:
-        """A def with its parameters. Only a trait's may leave out its body.
-        Its result type is written: it is not inferred yet."""
-        if node.type == "extern_def":
-            return self.extern_def(node)
+        """A def with its parameters. Only a trait's may leave out its body,
+        and an extern has its link name in place of one. Its result type is
+        written: it is not inferred yet. An extern answers unit when it states
+        no result."""
         loc, params = self.loc(node), node.child_by_field_name("params")
-        result, body = (
-            node.child_by_field_name("type"),
-            node.child_by_field_name("body"),
+        result, body, link_name = (
+            node.child_by_field_name(n) for n in ("type", "body", "link_name")
         )
         if params is None:
             message = f"a method takes parameters: def {self.name(node)}(): T"
             raise UserError(loc, "invalid-syntax", message)
-        if result is None:
+        if result is None and link_name is None:
             message = "state the result type, def f(..): T = ..; it is not inferred yet"
             raise UserError(loc, "inferred-result", message)
-        if body is None and not abstract:
+        if body is None and link_name is None and not abstract:
             message = "only a trait's method may leave out its body"
             raise UserError(loc, "invalid-syntax", message)
         return ast.Def(
             loc=loc,
             name=self.name(node),
+            link_name=None if link_name is None else self.string(link_name),
             formals=self.binders(node),
             formals_trailing_comma=list_trailing_comma(node, "binders"),
             has_self=params.child_by_field_name("self") is not None,
             params=tuple(map(self.param, params.children_by_field_name("param"))),
             params_trailing_comma=written(params, "trailing_comma"),
-            return_type=self.expr(result),
-            body=None if body is None else self.expr(body),
-        )
-
-    def extern_def(self, node: tree_sitter.Node) -> ast.Def:
-        params, result = self.required(node, "params"), node.child_by_field_name("type")
-        link_name = self.required(node, "link_name")
-        return ast.Def(
-            loc=self.loc(node),
-            name=self.name(node),
-            link_name=self.string(link_name),
-            has_self=params.child_by_field_name("self") is not None,
-            params=tuple(map(self.param, params.children_by_field_name("param"))),
-            params_trailing_comma=written(params, "trailing_comma"),
             return_type=None if result is None else self.expr(result),
+            body=None if body is None else self.expr(body),
         )
 
     def param(self, node: tree_sitter.Node) -> ast.Param:
