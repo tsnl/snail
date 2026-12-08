@@ -240,7 +240,7 @@ class Body:
             case ast.ConstructionExpr():
                 return self.construction_expr(node, expected)
             case ast.CaseExpr():
-                case = WrittenCase(node.loc, None, node.case, node.fields)
+                case = WrittenCase(node.loc, node.case, node.fields)
                 return self.case_expr(case, None, expected)
             case ast.LambdaExpr():
                 return self.lambda_expr(node, expected)
@@ -597,9 +597,7 @@ class Body:
         if isinstance(written, ast.DotExpr):
             enum = self.head(written.receiver)
             if enum is not None:
-                case = WrittenCase(
-                    node.loc, written.receiver, written.member, node.fields
-                )
+                case = WrittenCase(node.loc, written.member, node.fields)
                 return self.case_expr(case, enum, expected)
         head = self.head(written)
         callee = self.typer.construction_callee(node, head, expected)
@@ -638,7 +636,7 @@ class Body:
         """A field of a value, or a case of an enum, `List.Nil`."""
         enum = self.head(node.receiver)
         if enum is not None:
-            case = WrittenCase(node.loc, node.receiver, node.member, ())
+            case = WrittenCase(node.loc, node.member, ())
             return self.case_expr(case, enum, expected)
         receiver = read_through_boxes(self.expr(node.receiver))
         index, type_ = self.typer.visit_dot_expr(node, receiver.type)

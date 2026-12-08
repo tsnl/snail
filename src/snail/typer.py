@@ -356,10 +356,14 @@ class Typer:
     ) -> tuple[types.EnumDecl, types.Type | None]:
         """The enum a case is of, the one written or for `.Some` the one its
         place expects, and the type its arguments are read off."""
-        if case.enum is not None:
+        if head is not None:
             declaration, seed = constructed_declaration(head, expected)
             if not isinstance(declaration, types.EnumDecl):
-                named = head_name(case.enum) or "this"
+                named = (
+                    head.name
+                    if isinstance(head, types.NamedDecl)
+                    else types.describe(head)
+                )
                 message = f"{named} is not an enum"
                 raise UserError(case.loc, "not-an-enum", message)
             return declaration, seed
@@ -819,7 +823,6 @@ class WrittenCase:
     `.Some { .. }` with no enum, which its place says."""
 
     loc: Loc
-    enum: ast.Expr | None
     name: str
     fields: tuple[ast.RecordField, ...]
 
@@ -1031,16 +1034,6 @@ def constructor_callee(
     formals = tuple(f.name for f in type_.declaration.node.formals)
     parameters = tuple(declared_types[f.name] for f in written)
     return Callee(formals, parameters, type_, {})
-
-
-def head_name(node: ast.Expr) -> str | None:
-    """The name a written type is headed by, `Option` in `Option(T)`: none
-    for a box, a record or a closure's type."""
-    match node:
-        case ast.NameExpr(name=name) | ast.CallExpr(callee=ast.NameExpr(name=name)):
-            return name
-        case _:
-            return None
 
 
 def chosen_fields(
