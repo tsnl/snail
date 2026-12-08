@@ -19,14 +19,12 @@ the executable as a whole:
   host code allocates.
 """
 
-import dataclasses
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, replace
-from typing import cast
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 
 from . import lir
 
-__all__ = ["STACK_BYTES", "emit"]
+__all__ = ["emit"]
 
 
 #
@@ -49,7 +47,7 @@ def emit(executable: lir.Executable) -> str:
         memory.runtime(),
         *(emit_function(f, memory) for f in functions if f.link_name is None),
     )
-    return "(module\n" + "\n".join(s for s in sections if s) + ")\n"
+    return "(module\n" + "\n".join(sections) + ")\n"
 
 
 @dataclass(frozen=True)
@@ -73,9 +71,8 @@ class Memory:
 
     def fields(self) -> tuple[str, ...]:
         p = self.pointer
-        index = "i64 " if p == "i64" else ""
         return (
-            f'(memory (export "memory") {index}{self.heap // PAGE + 1})',
+            f'(memory (export "memory") {p} {self.heap // PAGE + 1})',
             f"(global {SP} (mut {p}) ({p}.const {self.stack}))",
             f"(global {HEAP} (mut {p}) ({p}.const {self.heap}))",
         )
@@ -120,6 +117,7 @@ PAGE = 65536
 SP = '$"@sp"'
 HEAP = '$"@heap"'
 BASE = '$"@base"'
+RESULT = '$"@result"'
 
 # The allocator and the counting of owners. `p` is the pointer type, `word`
 # its size in bytes, `bits` in bits, `shift` the log of `word`, `header` the
@@ -225,7 +223,7 @@ RUNTIME = """\
 
 
 def emit_import(function: lir.Function) -> str:
-    """Import an extern. A unit result is the i32 a JS `undefined` converts to: 0."""
+    """Import an extern by the name the runtime knows it by."""
     assert function.link_name is not None
     return (
         f'(import "snail_runtime" {quoted(function.link_name)} '
@@ -246,14 +244,12 @@ class Context:
 def emit_function(function: lir.Function, memory: Memory) -> str:
     assert function.body is not None
     context = Context(memory.pointer, memory.heap, function.frame)
-    scoped = Renaming({p.name for p in function.parameters}).rename(function.body, {})
-    body = instructions_for(scoped, True, context)
+    renaming = Renaming({p.name for p in function.parameters})
+    body = instructions_for(renaming.rename(function.body, {}), True, context)
+    locals_ = {n: t for n, t in renaming.bound.items() if not isinstance(t, lir.Empty)}
     if function.frame:
-        body = (*enter_frame(context), *body, *leave_frame(function.result))
-    locals_ = {
-        **{n: t for n, t in bound_locals(scoped) if not isinstance(t, lir.Empty)},
-        **frame_locals(function, memory.pointer),
-    }
+        body, held = framed(body, function.result, context)
+        locals_ |= held
     spelled = "".join(
         f"\n  (local {identifier(n)} {value_type(t)})" for n, t in locals_.items()
     )
@@ -275,20 +271,17 @@ def enter_frame(context: Context) -> tuple[str, ...]:
     )
 
 
-def leave_frame(result: lir.Type) -> tuple[str, ...]:
-    """Give the frame back, keeping the result that is on Wasm's stack."""
+def framed(
+    body: tuple[str, ...], result: lir.Type, context: Context
+) -> tuple[tuple[str, ...], dict[str, lir.Type]]:
+    """A body that takes a frame and gives it back, keeping the result that
+    is on Wasm's stack; and the locals that needs."""
     leave = f"(global.set {SP} (local.get {BASE}))"
+    base: dict[str, lir.Type] = {"@base": lir.Scalar(context.pointer)}
     if isinstance(result, lir.Empty):
-        return (leave,)
-    return '(local.set $"@result")', leave, '(local.get $"@result")'
-
-
-def frame_locals(function: lir.Function, pointer: lir.ValType) -> dict[str, lir.Type]:
-    if not function.frame:
-        return {}
-    if isinstance(function.result, lir.Empty):
-        return {"@base": lir.Scalar(pointer)}
-    return {"@base": lir.Scalar(pointer), "@result": function.result}
+        return (*enter_frame(context), *body, leave), base
+    kept = (f"(local.set {RESULT})", leave, f"(local.get {RESULT})")
+    return (*enter_frame(context), *body, *kept), {**base, "@result": result}
 
 
 @dataclass
@@ -297,10 +290,12 @@ class Renaming:
 
     A `let` binds its name in its body alone, so one function may bind a name
     twice, even at two types: `f(1)(2)` binds `closure@1:1` for each call. The
-    first binding of a name keeps it; a later one is numbered.
+    first binding of a name keeps it; a later one is numbered. `bound` is each
+    name bound, and its type.
     """
 
     taken: set[str]
+    bound: dict[str, lir.Type] = field(default_factory=dict[str, lir.Type])
 
     def fresh(self, name: str) -> str:
         count, candidate = 1, name
@@ -317,6 +312,7 @@ class Renaming:
             case lir.Let(name=name, value=value, body=inner):
                 value = self.rename(value, names)
                 bound = self.fresh(name)
+                self.bound[bound] = value.type
                 inside = self.rename(inner, {**names, name: bound})
                 return lir.Let(bound, value, inside)
             case _:
@@ -461,7 +457,7 @@ def one_instruction(expr: lir.Expr, tail: bool, context: Context) -> str:
         case lir.Unreachable():
             return "(unreachable)"
         case lir.Let() | lir.Seq():
-            return operand(expr, context)
+            raise AssertionError("instructions_for runs these in line")
 
 
 def if_instruction(expr: lir.If, tail: bool, context: Context) -> str:
@@ -497,27 +493,6 @@ def address_plus(address: str, offset: int, pointer: lir.ValType) -> str:
     return (
         f"({pointer}.add {address} ({pointer}.const {offset}))" if offset else address
     )
-
-
-def bound_locals(expr: lir.Expr) -> Iterator[tuple[str, lir.Type]]:
-    """Every local a body binds, with its type."""
-    if isinstance(expr, lir.Let):
-        yield expr.name, expr.value.type
-    for child in subexpressions(expr):
-        yield from bound_locals(child)
-
-
-def subexpressions(expr: lir.Expr) -> tuple[lir.Expr, ...]:
-    """The expressions directly inside one."""
-    found: list[lir.Expr] = []
-    for f in dataclasses.fields(expr):
-        value = cast(object, getattr(expr, f.name))
-        if isinstance(value, lir.EXPRESSIONS):
-            found.append(value)
-        elif isinstance(value, tuple):
-            items = cast(tuple[object, ...], value)
-            found.extend(i for i in items if isinstance(i, lir.EXPRESSIONS))
-    return tuple(found)
 
 
 #
