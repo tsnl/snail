@@ -5,7 +5,7 @@ schema_version = 1
 description = "Syntax highlighting for Snail"
 
 # A commit on main whose generated parser has every node the queries name:
-# `./pin-grammar` moves it on to the last one that changed the parser.
+# `./pin-grammar.sh` moves it on to the last one that changed the parser.
 [grammars.snail]
 repository = "https://github.com/tsnl/snail"
 rev = "b5016cf2f13609efa05e815057156244dfe26659"
