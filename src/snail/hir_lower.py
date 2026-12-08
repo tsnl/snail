@@ -108,16 +108,16 @@ class Program:
     ) -> None:
         match node:
             case ast.Struct() | ast.Enum():
-                self.lower_type(rigid_declared_type(module, node), node)
+                self.require_declared_type_holds(module, node)
             case ast.Trait():
                 self.lower_trait(module, node)
 
-    def lower_type(
-        self, type_: types.StructType | types.EnumType, node: ast.Struct | ast.Enum
+    def require_declared_type_holds(
+        self, module: types.Module, node: ast.Struct | ast.Enum
     ) -> None:
         """A struct's or an enum's fields at its type parameters: their types'
         bounds hold, and the type has a size."""
-        context = self.context
+        context, type_ = self.context, rigid_declared_type(module, node)
         written = (
             node.field_list
             if isinstance(node, ast.Struct)
