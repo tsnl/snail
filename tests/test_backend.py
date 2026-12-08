@@ -2789,7 +2789,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(run(text, arch), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
-    def test_a_block_of_half_the_addresses_traps(self) -> None:
+    def test_a_block_of_more_than_half_the_addresses_traps(self) -> None:
         # No size class holds it; only the host can ask for one.
         text = 'struct Host impl Host = extern def huge() from "huge" struct Main impl Main = def main() = Host.huge()'
         halves: dict[vocab.Arch, str] = {"wasm32": "2 ** 31", "wasm64": "2n ** 63n"}

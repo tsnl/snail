@@ -196,8 +196,8 @@ the earlier one takes a counted copy first. In `a.concat(f(a))`, `f` may free
 The compiler emits it as Wasm, with no host code. Whoever frees a block says
 its size, so a block carries none.
 
-- A size is rounded up to a power of two, 16 at least. One of half the
-  addresses or more traps.
+- A size is rounded up to a power of two, 16 at least. One of more than
+  half the addresses traps.
 - Each size has a list of the blocks freed at it, linked through their first
   words. An empty list takes a block from the end of the heap, growing the
   memory.

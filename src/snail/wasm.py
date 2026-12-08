@@ -127,9 +127,9 @@ RESULT = '$"@result"'
 # A block's size is rounded up to a power of two, 16 at least, and each size
 # has a list of the blocks freed at it, linked through their first words. An
 # empty list takes a block from the end of the heap, growing the memory. A
-# size of half the addresses or more has no list, and traps, as does a block
-# past the last address. Whoever frees a block says its size, so a block
-# carries none.
+# size of more than half the addresses has no list, and traps, as does a
+# block past the last address. Whoever frees a block says its size, so a
+# block carries none.
 #
 # A counted block starts with its count of owners. A count of -1 marks data
 # the executable came with, which is never freed. `@last` gives up one owner and
