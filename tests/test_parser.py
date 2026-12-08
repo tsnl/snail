@@ -596,9 +596,33 @@ class ParserTests(unittest.TestCase):
         self.assert_parse_error(
             "argument-count", in_def('fmt("{} {}", 1)'), in_def('fmt("none", 1)')
         )
+        # A hole is `{}`, and any other brace is written twice.
+        self.assert_parse_error(
+            "invalid-format",
+            *(
+                in_def(f"fmt({literal}, 1)")
+                for literal in ('"{x}"', '"{"', '"}"', '"{0}"', '"{} }"')
+            ),
+        )
         # Every escape a string has.
         escaped = expression(r'"\n\r\t\0\\\"\u{e9}\u{1F40C}"', ast.StringExpr)
         self.assertEqual(escaped.value, '\n\r\t\0\\"é🐌')
+        # And no other, in a string or an extern's name.
+        self.assert_parse_error(
+            "invalid-escape",
+            *(
+                in_def(literal)
+                for literal in (
+                    r'"\q"',
+                    r'"\x41"',
+                    r'"\u00e9"',
+                    r'"\u{D800}"',
+                    r'"\u{110000}"',
+                    r'"\N{BULLET}"',
+                )
+            ),
+            r'def E := struct {}; impl E { extern def f() from "\x"; }',
+        )
         # A float literal is finite, as a value and as a pattern.
         self.assert_parse_error(
             "literal-out-of-range",

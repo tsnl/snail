@@ -2180,11 +2180,6 @@ class BackendTests(unittest.TestCase):
             plain = 'print(fmt("{}", Plain {}))'
             compile_text(main_program(plain, "def Plain := struct {};"))
         self.assertEqual(raised.exception.id, "unsatisfied-bound")
-        for literal in ('"{x}"', '"{"', '"}"', '"{0}"', '"{} }"'):
-            with self.subTest(literal=literal):
-                with self.assertRaises(UserError) as raised:
-                    compile_text(main_program(f"print(fmt({literal}, 1))"))
-                self.assertEqual(raised.exception.id, "invalid-format")
         # `<<` shifts integers, and nothing else.
         shift = "def main(): i32 = 1 << 4;"
         self.assertEqual(execute(compile_text(shift)), "16")
@@ -2595,20 +2590,6 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(compile_text(text).wat.count("(data "), 1)
         escapes = r'print("\t|\\|\"|\u{e9}|\u{1F40C}|\0|\n")'
         self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐌|\0|\n')
-        for literal in (
-            r'"\q"',
-            r'"\x41"',
-            r'"\u00e9"',
-            r'"\u{D800}"',
-            r'"\u{110000}"',
-            r'"\N{BULLET}"',
-        ):
-            with self.subTest(literal=literal), self.assertRaises(UserError) as raised:
-                compile_text(main_program(f"print({literal})"))
-            self.assertEqual(raised.exception.id, "invalid-escape")
-        with self.assertRaises(UserError) as raised:
-            compile_text(r'def E := struct {}; impl E { extern def f() from "\x"; }')
-        self.assertEqual(raised.exception.id, "invalid-escape")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_number_rules(self) -> None:
