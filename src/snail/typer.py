@@ -33,7 +33,6 @@ from .scopes import (
 )
 
 __all__ = [
-    "Call",
     "Callee",
     "Head",
     "Operation",
@@ -593,11 +592,12 @@ class Typer:
         method: Method,
         callee: Callee,
         arguments: tuple[types.Type, ...],
-    ) -> Call:
+    ) -> tuple[tuple[types.Type, ...], types.Type]:
+        """The type arguments of a method's call, and its result type."""
         type_arguments = callee.type_arguments(node.loc)
         self.require_method_bounds(method, type_arguments, node.loc)
         callee.expect_argument_types(node.arguments, arguments)
-        return Call(method, type_arguments, callee.result_type(node.loc))
+        return type_arguments, callee.result_type(node.loc)
 
     #
     # Patterns
@@ -826,13 +826,6 @@ class Operation:
     template: str | None
     type: types.Type
     overflow: str | None = None
-
-
-@dataclass(frozen=True)
-class Call:
-    method: Method
-    type_arguments: tuple[types.Type, ...]
-    result: types.Type
 
 
 @dataclass(frozen=True)

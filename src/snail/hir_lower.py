@@ -745,12 +745,14 @@ class Body:
         typer = self.typer
         callee = typer.method_callee(method, node, expected)
         arguments, callee = self.arguments_in_turn(callee, node.arguments)
-        call = typer.visit_method_call(node, method, callee, types_of(arguments))
+        type_arguments, result = typer.visit_method_call(
+            node, method, callee, types_of(arguments)
+        )
         return hir.MethodCall(
             loc=node.loc,
-            type=call.result,
-            method=call.method,
-            type_arguments=call.type_arguments,
+            type=result,
+            method=method,
+            type_arguments=type_arguments,
             arguments=given + arguments,
         )
 
