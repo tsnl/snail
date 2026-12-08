@@ -2730,6 +2730,8 @@ class BackendTests(unittest.TestCase):
             "def Shape := trait {\n    def area(self): i32;\n};\ndef Sq := struct {};\nimpl Sq: Shape {\n    def area(self): i64 = 1;\n}": "signature-mismatch",
             # A method's type parameter needs the bounds the trait gives it.
             "def Tr := trait {\n    for[T: Type]\n    def f(self, x: T): T;\n};\ndef S := struct {};\nimpl S: Tr {\n    for[T: Eq]\n    def f(self, x: T): T = x;\n}": "signature-mismatch",
+            # A const parameter stands only for a const parameter.
+            "def Tr := trait {\n    for[n: usize]\n    def f(self, a: Arr(i32, n)): usize;\n};\ndef S := struct {};\nimpl S: Tr {\n    for[T: Type]\n    def f(self, a: Arr(i32, 3)): usize = 3;\n}": "signature-mismatch",
             'def Show := trait {\n    def show(self): string;\n};\nimpl i32: Show {\n    def show(self): string = "int";\n}\nfor[T: Type]\nimpl T: Show {\n    def show(self): string = "any";\n}': "overlapping-impls",
             "def P := struct {};\nimpl P {\n    def f(): i32 = 1;\n}\nimpl P {\n    def f(): i32 = 2;\n}": "duplicate-name",
             "def B(T: Type) := struct { x: T };\nfor[T: Type]\nimpl B(T) {\n    def f(self): i32 = 1;\n}\nimpl B(i32) {\n    def f(self): i32 = 2;\n}": "duplicate-name",
@@ -2789,6 +2791,20 @@ class BackendTests(unittest.TestCase):
             """)
         body = "{ let q = g(Pair { a = true, b = false }, 3); show(q.a); show(q.b) }"
         self.assertEqual(run(main_program(body, declarations)), "true\n3\n")
+        # A trait's method may take a const parameter of its own.
+        declarations = textwrap.dedent("""\
+            def Tr := trait {
+                for[n: usize]
+                def f(self, a: Arr(i32, n)): usize;
+            };
+            def S := struct {};
+            impl S: Tr {
+                for[m: usize]
+                def f(self, a: Arr(i32, m)): usize = m;
+            }
+            """)
+        body = "{ show(S {}.f([1, 2, 3])); show(Tr.f(S {}, [1])) }"
+        self.assertEqual(run(main_program(body, declarations)), "3\n1\n")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_boxes(self) -> None:
