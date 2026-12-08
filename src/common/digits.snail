@@ -16,7 +16,7 @@ def signed(value: i64): string = if (value < 0) {
 # zero before them. All twenty a u64 can have are worked out, and the
 # text is the ones that count.
 def unsigned(value: u64): string = {
-    let count = count(value);
+    let count = digit_count(value);
     let digits = [
         digit(value, 10000000000000000000),
         digit(value, 1000000000000000000),
@@ -42,8 +42,8 @@ def unsigned(value: u64): string = {
     string(digits.span().subspan(20 - count, count))
 };
 
-# How many digits an integer has; 0 has one.
-def count(value: u64): usize = if (value < 10) { 1 } else { 1 + count(value / 10) };
+# 0 has one digit.
+def digit_count(value: u64): usize = if (value < 10) { 1 } else { 1 + digit_count(value / 10) };
 
 # The digit of an integer at a power of ten, as its ASCII byte.
 def digit(value: u64, power: u64): u8 = u8(value / power % 10) + 48;
