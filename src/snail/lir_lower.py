@@ -266,11 +266,7 @@ class Program:
             self.arithmetic("mul", offset, stride),
         )
         elements = self.offset_address(fresh, header)
-        copied = lir.Builtin(
-            "(memory.copy {0} {1} {2})",
-            (elements, source, self.arithmetic("mul", count, stride)),
-            lir.Empty(),
-        )
+        copied = lir.Copy(elements, source, self.arithmetic("mul", count, stride))
         kept: lir.Expr = lir.Nothing()
         if self.context.holds_block(element):
             each = self.each_function("keep", element)
@@ -674,10 +670,7 @@ class Program:
             return address
         if isinstance(address, lir.Frame):
             return lir.Frame(address.offset + offset, address.type)
-        p = self.pointer.valtype
-        return lir.Builtin(
-            f"({p}.add {{0}} ({p}.const {offset}))", (address,), self.pointer
-        )
+        return self.arithmetic("add", address, offset)
 
     def load_value(
         self,
@@ -1220,13 +1213,9 @@ class TextJoin:
 
     def end(self, index: int) -> lir.Expr:
         """Where the literal after a value ends."""
-        p = self.program.pointer.valtype
+        add = self.program.arithmetic
         after = len(self.literals[index + 1])
-        return lir.Builtin(
-            f"({p}.add ({p}.add {{0}} {{1}}) ({p}.const {after}))",
-            (self.start(index), self.length(index)),
-            self.program.pointer,
-        )
+        return add("add", add("add", self.start(index), self.length(index)), after)
 
     def bindings(
         self, values: tuple[lir.Expr, ...]
@@ -1250,29 +1239,20 @@ class TextJoin:
     def copy_literal(
         self, index: int, bytes_: lir.Expr, to: lir.Expr
     ) -> tuple[lir.Expr, ...]:
-        p = self.program.pointer.valtype
+        program = self.program
         start = self.data + sum(map(len, self.literals[:index]))
         length = len(self.literals[index])
-        copy = lir.Builtin(
-            f"(memory.copy ({p}.add {{0}} {{1}}) ({p}.const {start})"
-            f" ({p}.const {length}))",
-            (bytes_, to),
-            lir.Empty(),
-        )
+        target = program.arithmetic("add", bytes_, to)
+        copy = lir.Copy(target, lir.Const(program.pointer, start), length)
         return (copy,) if length else ()
 
     def copy_value(self, index: int, bytes_: lir.Expr) -> tuple[lir.Expr, ...]:
         """A value's bytes, then the literal after it."""
         program = self.program
-        p = program.pointer.valtype
         start, length = self.start(index), self.length(index)
         source = program.span_bytes_address(self.value(index))
-        copy = lir.Builtin(
-            f"(memory.copy ({p}.add {{0}} {{1}}) {{2}} {{3}})",
-            (bytes_, start, source, length),
-            lir.Empty(),
-        )
-        end = lir.Builtin(f"({p}.add {{0}} {{1}})", (start, length), program.pointer)
+        copy = lir.Copy(program.arithmetic("add", bytes_, start), source, length)
+        end = program.arithmetic("add", start, length)
         return (copy, *self.copy_literal(index + 1, bytes_, end))
 
 

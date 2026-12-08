@@ -450,7 +450,12 @@ def one_instruction(expr: lir.Expr, tail: bool, context: Context) -> str:
             return store_instruction(expr, context)
         case lir.Copy(target=target, source=source, size=size):
             to, from_ = operand(target, context), operand(source, context)
-            return f"(memory.copy {to} {from_} ({p}.const {size}))"
+            count = (
+                f"({p}.const {size})"
+                if isinstance(size, int)
+                else operand(size, context)
+            )
+            return f"(memory.copy {to} {from_} {count})"
         case lir.Frame(offset=offset):
             return address_plus(f"(local.get {BASE})", offset, p)
         case lir.Unreachable():

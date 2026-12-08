@@ -297,11 +297,12 @@ class Store:
 
 @dataclass(frozen=True)
 class Copy:
-    """Copy `size` bytes from one address to another."""
+    """Copy `size` bytes from one address to another: a number of them, or
+    a count the program works out as it runs."""
 
     target: Expr
     source: Expr
-    size: int
+    size: int | Expr
 
     @property
     def type(self) -> Type:
@@ -424,7 +425,8 @@ def format_expr(expr: Expr, indent: str) -> str:
             return f"(store{width} {address_} +{offset} {value_})"
         case Copy(target=target, source=source, size=size):
             target_, source_ = format_expr(target, inner), format_expr(source, inner)
-            return f"(copy {target_} {source_} {size})"
+            size_ = size if isinstance(size, int) else format_expr(size, inner)
+            return f"(copy {target_} {source_} {size_})"
         case Frame(offset=offset):
             return f"frame+{offset}"
         case Unreachable():
