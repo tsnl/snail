@@ -21,6 +21,7 @@ from .scopes import (
     Scope,
     require_unique_names,
     resolve_type,
+    rigid_declared_type,
     with_rigid_parameters,
     with_supertraits,
 )
@@ -106,9 +107,24 @@ class Program:
     ) -> None:
         match node:
             case ast.Struct() | ast.Enum():
-                self.context.layout(self.context.rigid_declared_type(module, node))
+                self.lower_type(rigid_declared_type(module, node), node)
             case ast.Trait():
                 self.lower_trait(module, node)
+
+    def lower_type(
+        self, type_: types.StructType | types.EnumType, node: ast.Struct | ast.Enum
+    ) -> None:
+        """A struct's or an enum's fields at its type parameters: their types'
+        bounds hold, and the type has a size."""
+        context = self.context
+        written = (
+            node.field_list
+            if isinstance(node, ast.Struct)
+            else tuple(f for c in node.cases for f in c.fields)
+        )
+        for f, held in zip(written, context.held_fields(type_), strict=True):
+            context.require_type_bounds(held.type, f.declaration.type.loc)
+        context.layout(type_)
 
     def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
         trait = module.visible[node.name]
@@ -119,11 +135,11 @@ class Program:
     def lower_impl(self, impl: types.ImplDecl) -> None:
         context, module, node = self.context, impl.module, impl.node
         scope = with_rigid_parameters(module.visible, module, node.formals)
-        self_type = context.resolve_bounded_type(node.type, scope)
-        Typer(context, module).visit_impl(impl, self_type, scope)
+        context.require_type_bounds(impl.head, node.type.loc)
+        Typer(context, module).visit_impl(impl, scope)
         via = f" as {impl.trait.qualified}" if impl.trait is not None else ""
-        owner = types.describe(self_type, qualified=True) + via
-        self.lower_defs(node.def_list, scope, self_type, owner, module)
+        owner = types.describe(impl.head, qualified=True) + via
+        self.lower_defs(node.def_list, scope, impl.head, owner, module)
 
     def lower_functions(self, module: types.Module) -> None:
         """A module's functions, which take no receiver and see no `Self`."""

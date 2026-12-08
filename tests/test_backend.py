@@ -269,6 +269,12 @@ class BackendTests(unittest.TestCase):
                 "def Shape := trait { def area(self): i32; }; def Inner(U: Shape) := struct { u: U }; def K := trait { def f(self): Inner(bool); };",
                 "unsatisfied-bound",
             ),
+            # A field's bounds hold by the impls that settle: F holds a
+            # closure, so it has no automatic Eq.
+            (
+                "def NeedsEq(T: Eq) := struct { x: T }; def F := struct { f: Fn(i32) -> i32 }; def G := struct { n: NeedsEq(F) };",
+                "unsatisfied-bound",
+            ),
             (
                 "def S := struct { f: Fn(i32) -> i32 }; def same(a: S, b: S): bool = a == b;",
                 "undefined-operator",
@@ -1570,6 +1576,22 @@ class BackendTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(UserError) as raised:
                 compile_text(f"def main(): unit = ();\n{text}")
             self.assertEqual(raised.exception.id, id_)
+        # A record of type parameters is Pod or not at the parameters, where
+        # one takes no room, and a bound proved there is not proved again at
+        # each type they stand for, through a signature or a field: here
+        # `{ a: T, b: i8 }` is Pod at T = i32, though it has a gap there. A
+        # cast checks its sizes again where it meets closed types.
+        compile_text(
+            textwrap.dedent("""\
+                def NeedsPod(T: Pod) := struct { x: T };
+                def W(T: Pod) := struct { r: NeedsPod({ a: T, b: i8 }) };
+                for[T: Pod]
+                def wrap(x: T): W(T) = W { r = NeedsPod { x = { a = x, b = 2 } } };
+                for[T: Pod]
+                def bare(x: T): NeedsPod({ a: T, b: i8 }) = NeedsPod { x = { a = x, b = 2 } };
+                def main(): unit = { let w = wrap(1); let n = bare(1); () };
+                """)
+        )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_consts(self) -> None:

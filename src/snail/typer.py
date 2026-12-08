@@ -710,32 +710,26 @@ class Typer:
     # Impls
     #
 
-    def visit_impl(
-        self,
-        impl: types.ImplDecl,
-        self_type: types.Type,
-        scope: Scope,
-    ) -> None:
+    def visit_impl(self, impl: types.ImplDecl, scope: Scope) -> None:
         self.reject_overlap(impl)
         if impl.trait is None:
             return
-        self.context.require_impl_holds(impl, self_type)
+        self.context.require_impl_holds(impl)
         for d in impl.node.def_list:
-            self.require_trait_signature(impl, impl.trait, d, self_type, scope)
+            self.require_trait_signature(impl, impl.trait, d, scope)
 
     def require_trait_signature(
         self,
         impl: types.ImplDecl,
         trait: types.TraitDecl,
         d: ast.Def,
-        self_type: types.Type,
         impl_scope: Scope,
     ) -> None:
         required = next(m for m in trait.node.body if m.name == d.name)
-        visible = {**trait.module.visible, "Self": self_type}
+        visible = {**trait.module.visible, "Self": impl.head}
         wanted = self.signature_shape(required, visible, trait.module)
         if wanted == self.signature_shape(
-            d, {**impl_scope, "Self": self_type}, impl.module
+            d, {**impl_scope, "Self": impl.head}, impl.module
         ):
             return
         scope = with_rigid_parameters(visible, trait.module, required.formals)
@@ -782,10 +776,8 @@ class Typer:
         if later.trait is None and not shares:
             return False
         return (
-            self.context.match_impl(earlier, self.context.rigid_impl_type(later))
-            is not None
-            or self.context.match_impl(later, self.context.rigid_impl_type(earlier))
-            is not None
+            self.context.match_impl(earlier, later.head) is not None
+            or self.context.match_impl(later, earlier.head) is not None
         )
 
     def report_overlap(self, earlier: types.ImplDecl, later: types.ImplDecl) -> None:

@@ -47,6 +47,7 @@ __all__ = [
     "instantiate",
     "is_rigid",
     "number",
+    "parts",
 ]
 
 
@@ -90,23 +91,24 @@ def describe(type_: Type, qualified: bool = False) -> str:
 
 def is_rigid(type_: Type) -> bool:
     """Whether a type mentions a type parameter."""
+    return isinstance(type_, ParamType) or any(map(is_rigid, parts(type_)))
+
+
+def parts(type_: Type) -> tuple[Type, ...]:
+    """The types a type is made of, the length of an array among them."""
     match type_:
-        case ParamType():
-            return True
         case ArrayType(element=element, length=length):
-            return is_rigid(element) or is_rigid(length)
-        case SpanType(element=element):
-            return is_rigid(element)
-        case BoxType(element=element):
-            return is_rigid(element)
+            return element, length
+        case SpanType(element=element) | BoxType(element=element):
+            return (element,)
         case RecordType(fields=fields):
-            return any(is_rigid(f.type) for f in fields)
+            return tuple(f.type for f in fields)
         case StructType(arguments=arguments) | EnumType(arguments=arguments):
-            return any(map(is_rigid, arguments))
+            return arguments
         case FnType(params=params, result=result):
-            return any(map(is_rigid, (*params, result)))
-        case PrimitiveType() | LengthType():
-            return False
+            return (*params, result)
+        case PrimitiveType() | ParamType() | LengthType():
+            return ()
 
 
 def number(length: LengthType | ParamType) -> int:
@@ -264,6 +266,7 @@ class ImplDecl:
     node: ast.Impl
     trait: TraitDecl | None
     module: Module
+    head: Type
     functions: bool = False
 
 
