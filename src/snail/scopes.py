@@ -752,16 +752,6 @@ def ambiguous_method_error(
     )
 
 
-def const_parameter(formal: ast.Formal, type_: ast.Expr) -> types.ParamType:
-    """A parameter that stands for a number, which is a usize for now."""
-    match type_:
-        case ast.NameExpr(name="usize"):
-            return types.ParamType(formal.name, (), const=True)
-        case _:
-            message = f"a const parameter is a usize for now: {formal.name}: usize"
-            raise UserError(type_.loc, "type-mismatch", message)
-
-
 def lookup_type(scope: Scope, name: str, loc: Loc) -> types.Type | types.Declaration:
     if name not in scope:
         raise UserError(loc, "missing-symbol", f"unknown type {name!r}")
@@ -1242,11 +1232,18 @@ def rigid_parameters(
 
 def type_parameter(formal: ast.Formal, module: types.Module) -> types.ParamType:
     require_free_type_name(formal.name, formal.loc)
-    if formal.type is not None:
-        return const_parameter(formal, formal.type)
-    bounds = tuple(trait_named(b, module.visible) for b in formal.bounds)
-    closure = dict.fromkeys(b for bound in bounds for b in with_supertraits(bound))
-    return types.ParamType(formal.name, tuple(closure))
+    match formal.type:
+        case None:
+            bounds = tuple(trait_named(b, module.visible) for b in formal.bounds)
+            closure = dict.fromkeys(
+                b for bound in bounds for b in with_supertraits(bound)
+            )
+            return types.ParamType(formal.name, tuple(closure))
+        case ast.NameExpr(name="usize"):
+            return types.ParamType(formal.name, (), const=True)
+        case written:
+            message = f"a const parameter is a usize for now: {formal.name}: usize"
+            raise UserError(written.loc, "type-mismatch", message)
 
 
 def with_supertraits(trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
