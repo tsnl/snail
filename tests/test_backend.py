@@ -416,9 +416,9 @@ class BackendTests(unittest.TestCase):
                 "specialization-limit",
             ),
             (
-                "struct Pair<T: Any> { a: T, b: T } "
-                "enum Nest<T: Any> = Leaf { v: T } | More { x: &Nest<Pair<T>> } "
-                "struct Main impl Main = def main() = let n: Nest<Int32> = Nest.Leaf { v = 1 } in ()",
+                "def Pair(T: Type) := struct { a: T, b: T }; "
+                "def Nest(T: Type) := enum { Leaf { v: T }, More { x: &Nest(Pair(T)) } }; "
+                "def main(): unit = { let n: Nest(i32) = Nest.Leaf { v = 1 }; () };",
                 "specialization-limit",
             ),
         )
@@ -2764,29 +2764,27 @@ class BackendTests(unittest.TestCase):
     def test_main_may_answer_what_holds_a_block(self) -> None:
         # The host is not handed what `main` answers, so the entry releases it.
         declarations = textwrap.dedent("""\
-            struct Pt { x: Int32, y: Int32 }
-            enum Opt = Nothing | Some { b: &Int32 }
-            struct Print
-            impl Print =
-                extern def print(text: Text) from "snail_runtime__print_utf8"
+            def Pt := struct { x: i32, y: i32 };
+            def Opt := enum { Nothing, Some { b: &i32 } };
+            extern def print(text: string) from "snail_runtime__print_utf8";
             """)
         answers = (
-            'Opt = Print.print(fmt("{}\\n", 1)); Opt.Some { b = &1 }',
+            'Opt = { print(fmt("{}\\n", 1)); Opt.Some { b = &1 } }',
             "Opt = Opt.Nothing",
             "&Pt = &Pt { x = 1, y = 2 }",
-            'Text = fmt("{}", 12)',
-            'Pt = Print.print(fmt("{}\\n", 1)); Pt { x = 1, y = 2 }',
+            'string = fmt("{}", 12)',
+            'Pt = { print(fmt("{}\\n", 1)); Pt { x = 1, y = 2 } }',
         )
         for answer, arch in itertools.product(answers, ARCHES):
             with self.subTest(answer=answer, arch=arch):
-                text = f"{declarations}struct Main\nimpl Main =\n    def main() -> {answer}\n"
-                expected = "1\n" if "Print.print" in answer else ""
+                text = f"{declarations}def main(): {answer};\n"
+                expected = "1\n" if "print(" in answer else ""
                 self.assertEqual(run(text, arch), expected)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_a_block_of_more_than_half_the_addresses_traps(self) -> None:
         # No size class holds it; only the host can ask for one.
-        text = 'struct Host impl Host = extern def huge() from "huge" struct Main impl Main = def main() = Host.huge()'
+        text = 'extern def huge() from "huge"; def main(): unit = huge();'
         halves: dict[Arch, str] = {"wasm32": "2 ** 31", "wasm64": "2n ** 63n"}
         for arch, half in halves.items():
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
