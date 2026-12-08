@@ -479,8 +479,9 @@ class Owner:
         function owns it as it owns a value it just made. A lent variable is
         nobody's here to own."""
         uses = self.program.uses
-        copied = id(node) in uses.copied and not value.lent
-        if copied and self.context.holds_block(value.type):
+        if value.lent:
+            return value
+        if id(node) in uses.copied and self.context.holds_block(value.type):
             # A later operand hands the variable away: this is a copy of the
             # function's own. As an argument of a call that is over by then, or
             # a box such an argument reads through, it needs no copy: it stays
@@ -488,12 +489,11 @@ class Owner:
             if id(node) in uses.lendable:
                 return replace(value, stays=True)
             return self.counted_copy(value)
-        if id(node) in uses.also_handed and not value.lent:
-            return replace(value, stays=False)
-        last = id(node) in uses.last
-        if value.lent or not last:
-            return replace(value, stays=not last)
-        return replace(value, owned=self.own(value), stays=False)
+        if id(node) in uses.also_handed:
+            return value
+        if id(node) not in uses.last:
+            return replace(value, stays=True)
+        return replace(value, owned=self.own(value))
 
     def counted_copy(self, value: Value) -> Value:
         """A value with one more owner, which the function owns."""
@@ -844,8 +844,7 @@ class Owner:
             return False
         if argument.lent:
             return True
-        stands = argument.stays and isinstance(argument.expr, mir.Local)
-        return stands and not self.owns(argument)
+        return argument.stays and isinstance(argument.expr, mir.Local)
 
     #
     # Ownership
@@ -967,9 +966,10 @@ class Value:
     # outlives it. A parameter the caller keeps, and what is read out
     # of one.
     lent: bool = False
-    # A variable where it is mentioned and used again afterwards: it is
-    # still there when a call it is passed to returns, so the call may be
-    # lent it. A part read out of a variable at its last use is not.
+    # A variable not lent to the function, where it is mentioned and used
+    # again afterwards: it is still there when a call it is passed to
+    # returns, so the call may be lent it. A part read out of a variable at
+    # its last use is not.
     stays: bool = False
 
     @property
