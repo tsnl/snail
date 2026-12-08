@@ -1946,6 +1946,10 @@ class BackendTests(unittest.TestCase):
             "impl Point { def f(): unit = (); }": "orphan-impl",
             # A builtin type belongs to no module.
             "def main(): unit = (); impl string { def f(): unit = (); }": "orphan-impl",
+            # An impl whose type names no type is wrong for that first.
+            "def main(): unit = (); impl Unknown { def f(): unit = (); }": "missing-symbol",
+            "def main(): unit = (); def Tr := trait {}; "
+            "impl Tr { def f(): unit = (); }": "trait-as-type",
             # A trait's methods are in scope only where the trait is.
             "import { geo.points { Point } } "
             "def main(): unit = { let s = Point { x = 1, y = 2 }.area(); };": "missing-method",
