@@ -52,7 +52,7 @@ def entry_main(context: Context) -> Method:
         raise UserError(module.node.loc, "invalid-entry", message)
     node = main.node
     if node.formals or node.params or node.link_name is not None:
-        message = "main takes no arguments and no type parameters"
+        message = "main has a body, and takes no arguments and no type parameters"
         raise UserError(node.loc, "invalid-entry", message)
     return function_method(main)
 
