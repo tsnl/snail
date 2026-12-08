@@ -198,6 +198,10 @@ class BackendTests(unittest.TestCase):
                 "invalid-entry",
             ),
             (
+                'extern def main(): unit from "m";',
+                "invalid-entry",
+            ),
+            (
                 "def main(): unit = { let x = 1.5 & 2.5; () };",
                 "undefined-operator",
             ),
