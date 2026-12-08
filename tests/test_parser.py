@@ -77,11 +77,11 @@ class ParserTests(unittest.TestCase):
             ),
         )
         self.assertEqual(b.comments, ("Second struct",))
-        self.assertEqual(a.field_list[0].comments, ())
-        self.assertEqual(len(a.field_list), 2)
-        self.assertFalse(a.field_list_trailing_comma)
+        self.assertEqual(a.fields[0].comments, ())
+        self.assertEqual(len(a.fields), 2)
+        self.assertFalse(a.fields_trailing_comma)
         self.assertEqual(expect(impl, ast.Impl).comments, ("Its methods",))
-        self.assertEqual(expect(impl, ast.Impl).def_list[0].comments, ("Method",))
+        self.assertEqual(expect(impl, ast.Impl).members[0].comments, ("Method",))
         # Every def ends at its `;`, and an impl at its brace.
         self.assert_parse_error(
             "invalid-syntax",
@@ -115,9 +115,9 @@ class ParserTests(unittest.TestCase):
         struct = expect(module.definitions[0], ast.Struct)
         impl = expect(module.definitions[1], ast.Impl)
         trait = expect(module.definitions[2], ast.Trait)
-        self.assertTrue(struct.field_list_trailing_comma)
+        self.assertTrue(struct.fields_trailing_comma)
         # A type is an expression: a name, or a call of one with its arguments.
-        array = expect(struct.field_list[0].declaration.type, ast.CallExpr)
+        array = expect(struct.fields[0].declaration.type, ast.CallExpr)
         self.assertEqual(name_of(array.callee), "Arr")
         self.assertFalse(array.arguments_trailing_comma)
         record, length = array.arguments
@@ -134,9 +134,9 @@ class ParserTests(unittest.TestCase):
         (formal,) = impl.formals
         self.assertEqual((formal.name, names(formal.bounds)), ("T", ["I", "J"]))
         self.assertFalse(impl.formals_trailing_comma)
-        self.assertTrue(impl.def_list[0].params_trailing_comma)
-        self.assertEqual(name_of(impl.def_list[0].return_type), "bool")
-        self.assertIsNone(trait.body[0].body)
+        self.assertTrue(impl.members[0].params_trailing_comma)
+        self.assertEqual(name_of(impl.members[0].return_type), "bool")
+        self.assertIsNone(trait.members[0].body)
 
     def test_polymorphic_declarations_and_nested_arguments(self) -> None:
         module = parse_text(
@@ -168,7 +168,7 @@ class ParserTests(unittest.TestCase):
         (formal,) = box.formals
         self.assertEqual((formal.name, names(formal.bounds)), ("T", ["Type"]))
         self.assertTrue(box.formals_trailing_comma)
-        method = impl.def_list[0]
+        method = impl.members[0]
         self.assertEqual(method.comments, ("Method docs",))
         self.assertEqual([f.name for f in method.formals], ["U"])
         self.assertTrue(method.formals_trailing_comma)
@@ -209,7 +209,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             (length.name, length.bounds, name_of(length.type)), ("n", (), "usize")
         )
-        method = impl.def_list[0]
+        method = impl.members[0]
         self.assertEqual([f.name for f in method.formals], ["V"])
         self.assertFalse(method.formals_trailing_comma)
         self.assertTrue(method.has_self)
@@ -245,7 +245,7 @@ class ParserTests(unittest.TestCase):
         )
         box = expect(module.definitions[0], ast.Struct)
         self.assertFalse(box.formals_trailing_comma)
-        instance, static = expect(module.definitions[1], ast.Impl).def_list
+        instance, static = expect(module.definitions[1], ast.Impl).members
         self.assertTrue(instance.has_self)
         self.assertEqual(instance.params, ())
         self.assertTrue(instance.params_trailing_comma)
@@ -334,7 +334,7 @@ class ParserTests(unittest.TestCase):
         )
         self.assertEqual((print_.return_type, print_.body), (None, None))
         self.assertEqual(name_of(sqrt.return_type), "f64")
-        length = expect(module.definitions[0], ast.Impl).def_list[0]
+        length = expect(module.definitions[0], ast.Impl).members[0]
         self.assertEqual((length.link_name, length.has_self), ("string_len", True))
         # Only a trait's method may leave out its body.
         self.assert_parse_error(
@@ -403,7 +403,7 @@ class ParserTests(unittest.TestCase):
         trait = expect(module.definitions[0], ast.Trait)
         self.assertEqual(trait.comments, ("Equal by value.",))
         self.assertEqual(names(trait.supers), ["PartialEq", "Hash"])
-        abstract, concrete = trait.body
+        abstract, concrete = trait.members
         self.assertEqual(abstract.comments, ("Whether the two are equal.",))
         self.assertTrue(abstract.has_self)
         self.assertIsNone(abstract.body)
@@ -429,7 +429,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([f.name for f in fields], ["x", "y"])
         # The brace after an impl's type opens its body: it constructs nothing.
         self.assertIsInstance(generic.type, ast.CallExpr)
-        self.assertEqual([d.name for d in generic.def_list], ["get"])
+        self.assertEqual([d.name for d in generic.members], ["get"])
         # A head is a name, a call of one, a box, parentheses or a record type.
         self.assert_parse_error(
             "invalid-syntax",
@@ -464,7 +464,7 @@ class ParserTests(unittest.TestCase):
             """)
         )
         impl, struct, enum = module.definitions
-        f, g = expect(impl, ast.Impl).def_list
+        f, g = expect(impl, ast.Impl).members
         self.assertEqual(f.comments, ("Doubled.", "Trails f, which starts its line."))
         self.assertEqual(expect(f.body, ast.NameExpr).comments, ())
         self.assertEqual(g.comments, ("g's: a def's body goes on its line.",))
@@ -473,7 +473,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             struct.comments, ("S's: a blank line between does not matter.",)
         )
-        self.assertEqual(struct.field_list[0].comments, ("The count.",))
+        self.assertEqual(struct.fields[0].comments, ("The count.",))
         self.assertEqual(expect(enum, ast.Enum).cases[0].comments, ("B's",))
         self.assertEqual(module.comments, ("The end of the file is the module's.",))
 
@@ -549,9 +549,9 @@ class ParserTests(unittest.TestCase):
             " impl Marker: Any {} impl Marker {}"
         )
         marker, any_, with_trait, own = module.definitions
-        self.assertEqual(expect(marker, ast.Struct).field_list, ())
-        self.assertEqual(expect(any_, ast.Trait).body, ())
-        self.assertEqual(expect(with_trait, ast.Impl).def_list, ())
+        self.assertEqual(expect(marker, ast.Struct).fields, ())
+        self.assertEqual(expect(any_, ast.Trait).members, ())
+        self.assertEqual(expect(with_trait, ast.Impl).members, ())
         self.assertIsNone(expect(own, ast.Impl).trait)
         self.assert_parse_error(
             "invalid-syntax",
@@ -1041,7 +1041,7 @@ class ParserTests(unittest.TestCase):
         )
         a, s, p = (
             expect(f.declaration.type, ast.CallExpr)
-            for f in expect(module.definitions[0], ast.Struct).field_list
+            for f in expect(module.definitions[0], ast.Struct).fields
         )
         self.assertEqual(name_of(a.callee), "Arr")
         element, length = a.arguments
@@ -1070,13 +1070,13 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((element.name, element.type), ("T", None))
         self.assertEqual((rows.name, rows.bounds), ("rows", ()))
         self.assertEqual(name_of(rows.type), "usize")
-        cells = expect(matrix, ast.Struct).field_list[0].declaration.type
+        cells = expect(matrix, ast.Struct).fields[0].declaration.type
         self.assertEqual(names(expect(cells, ast.CallExpr).arguments), ["T", "rows"])
         impl = expect(impl, ast.Impl)
         self.assertEqual(
             (impl.formals[0].name, name_of(impl.formals[0].type)), ("n", "usize")
         )
-        call = expect(impl.def_list[0].body, ast.MethodCallExpr)
+        call = expect(impl.members[0].body, ast.MethodCallExpr)
         three, n = call.arguments
         self.assertEqual((expect(three, ast.IntExpr).value, name_of(n)), (3, "n"))
 
@@ -1091,7 +1091,7 @@ class ParserTests(unittest.TestCase):
             module = parser.parse(
                 feedback.Module(path, path.read_bytes().decode("utf-8"))
             )
-            value = expect(module.definitions[0], ast.Impl).def_list[0].body
+            value = expect(module.definitions[0], ast.Impl).members[0].body
             assert value is not None
             self.assertEqual(value.loc.span.beg.line, 1)
             self.assertEqual(value.loc.span.beg.column, 15)

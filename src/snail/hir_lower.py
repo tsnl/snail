@@ -121,7 +121,7 @@ class Program:
         bounds hold, and the type has a size."""
         context, type_ = self.context, rigid_declared_type(module, node)
         written = (
-            node.field_list
+            node.fields
             if isinstance(node, ast.Struct)
             else tuple(f for c in node.cases for f in c.fields)
         )
@@ -132,14 +132,14 @@ class Program:
     def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
         trait = module.visible[node.name]
         assert isinstance(trait, types.TraitDecl)
-        for d in node.body:
+        for d in node.members:
             self.functions[d] = self.lower_def(trait, d)
 
     def lower_impl(self, impl: types.ImplDecl) -> None:
         context, node = self.context, impl.node
         context.require_type_bounds(impl.head, node.type.loc)
         Typer(context, impl.module).visit_impl(impl)
-        for d in node.def_list:
+        for d in node.members:
             self.functions[d] = self.lower_def(impl, d)
 
     def lower_functions(self, module: types.Module) -> None:

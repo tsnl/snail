@@ -72,8 +72,8 @@ class BackendTests(unittest.TestCase):
         _, print_impl = stages.parsed[0].definitions
         (main,) = stages.parsed[0].functions
         assert isinstance(print_impl, ast.Impl)
-        self.assertEqual(print_impl.def_list[0].link_name, "print")
-        self.assertIsNone(print_impl.def_list[0].body)
+        self.assertEqual(print_impl.members[0].link_name, "print")
+        self.assertIsNone(print_impl.members[0].body)
         # A type's method is called on the type's name.
         call = main.body
         assert isinstance(call, ast.MethodCallExpr)

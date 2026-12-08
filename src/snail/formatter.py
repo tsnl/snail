@@ -69,8 +69,8 @@ def item(node: ast.Item) -> str:
 
 
 def struct(node: ast.Struct) -> str:
-    fields = [field(f) for f in node.field_list]
-    written = braces(fields, node.field_list_trailing_comma)
+    fields = [field(f) for f in node.fields]
+    written = braces(fields, node.fields_trailing_comma)
     return f"{type_head(node)} := struct {written};"
 
 
@@ -99,12 +99,12 @@ def field(node: ast.Field) -> str:
 def trait(node: ast.Trait) -> str:
     supers = " + ".join(inline(t) for t in node.supers)
     head = f"def {node.name} := trait" + (f": {supers}" if supers else "")
-    return f"{head} {members(node.body)};"
+    return f"{head} {members(node.members)};"
 
 
 def impl(node: ast.Impl) -> str:
     implemented = f": {inline(node.trait)}" if node.trait is not None else ""
-    text = f"impl {inline(node.type)}{implemented} {members(node.def_list)}"
+    text = f"impl {inline(node.type)}{implemented} {members(node.members)}"
     return binders(node.formals, node.formals_trailing_comma) + text
 
 

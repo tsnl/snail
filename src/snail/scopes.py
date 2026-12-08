@@ -657,7 +657,7 @@ class Method:
         own = zip((f.name for f in self.node.formals), arguments, strict=True)
         bound = {**dict(self.bindings), **dict(own)}
         trait = self.trait
-        if trait is None or self.node not in trait.node.body:
+        if trait is None or self.node not in trait.node.members:
             return bound
         return {**bound, "Self": self.receiver}
 
@@ -823,7 +823,7 @@ def declare_name(
     require_free_type_name(node.name, node.loc)
     match node:
         case ast.Trait():
-            return types.TraitDecl(node, module, methods_by_name(node.body))
+            return types.TraitDecl(node, module, methods_by_name(node.members))
         case ast.Struct():
             return types.StructDecl(node, module)
         case ast.Enum():
@@ -899,7 +899,7 @@ def already_named(name: str, first: Named, written: Loc | None) -> TypeCheckErro
 
 
 def declare_impl(node: ast.Impl, module: types.Module) -> types.ImplDecl:
-    require_one_import_per_extern(node.def_list, node.formals)
+    require_one_import_per_extern(node.members, node.formals)
     require_parameters_in_type(node)
     trait = None if node.trait is None else trait_named(node.trait, module.visible)
     impl = impl_declaration(node, trait, module)
@@ -914,7 +914,7 @@ def impl_declaration(
     """An impl, with its type at its type parameters."""
     scope = with_rigid_parameters(module.visible, module, node.formals)
     head = resolve_type(node.type, scope)
-    return types.ImplDecl(node, trait, module, head, methods_by_name(node.def_list))
+    return types.ImplDecl(node, trait, module, head, methods_by_name(node.members))
 
 
 def methods_by_name(defs: tuple[ast.Def, ...]) -> Mapping[str, ast.Def]:
@@ -923,7 +923,7 @@ def methods_by_name(defs: tuple[ast.Def, ...]) -> Mapping[str, ast.Def]:
 
 
 def declared_fields(declaration: types.StructDecl) -> tuple[types.Field, ...]:
-    return resolve_fields(declaration.node.field_list, rigid_scope(declaration))
+    return resolve_fields(declaration.node.fields, rigid_scope(declaration))
 
 
 def declared_cases(declaration: types.EnumDecl) -> Cases:
@@ -1109,7 +1109,7 @@ def automatic_impl(node: ast.Struct | ast.Enum, trait: str) -> ast.Impl:
         ast.CallExpr(loc=loc, callee=named, arguments=arguments) if arguments else named
     )
     defs = (equality_method(node, loc),) if trait == "PartialEq" else ()
-    return ast.Impl(loc=loc, formals=formals, trait=bound, type=head, def_list=defs)
+    return ast.Impl(loc=loc, formals=formals, trait=bound, type=head, members=defs)
 
 
 def equality_method(node: ast.Struct | ast.Enum, loc: Loc) -> ast.Def:
@@ -1130,7 +1130,7 @@ def equality_method(node: ast.Struct | ast.Enum, loc: Loc) -> ast.Def:
 
 
 def struct_equality(node: ast.Struct, loc: Loc) -> ast.Expr:
-    names = tuple(f.declaration.name for f in node.field_list)
+    names = tuple(f.declaration.name for f in node.fields)
     pairs = tuple(
         (field_read("self", name, loc), field_read("other", name, loc))
         for name in names

@@ -163,8 +163,8 @@ class Struct(Node):
     name: str
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    field_list: tuple[Field, ...] = ()
-    field_list_trailing_comma: bool = False
+    fields: tuple[Field, ...] = ()
+    fields_trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -201,7 +201,7 @@ class Trait(Node):
     comments: tuple[str, ...] = ()
     name: str
     supers: tuple[Expr, ...] = ()
-    body: tuple[Def, ...] = ()
+    members: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -213,7 +213,7 @@ class Impl(Node):
     formals_trailing_comma: bool = False
     type: Expr
     trait: Expr | None = None
-    def_list: tuple[Def, ...] = ()
+    members: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)

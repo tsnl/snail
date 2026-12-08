@@ -172,8 +172,8 @@ class Builder:
             name=self.name(node),
             formals=self.parameters_as_formals(node),
             formals_trailing_comma=self.params_trailing_comma(node),
-            field_list=tuple(map(self.struct_field, fields)),
-            field_list_trailing_comma=written(body, "trailing_comma"),
+            fields=tuple(map(self.struct_field, fields)),
+            fields_trailing_comma=written(body, "trailing_comma"),
         )
 
     def enum(self, node: tree_sitter.Node, body: tree_sitter.Node) -> ast.Enum:
@@ -197,7 +197,7 @@ class Builder:
             loc=self.loc(node),
             name=self.name(node),
             supers=tuple(map(self.expr, body.children_by_field_name("super"))),
-            body=tuple(self.method(m, abstract=True) for m in members),
+            members=tuple(self.method(m, abstract=True) for m in members),
         )
 
     def parameters_as_formals(self, node: tree_sitter.Node) -> tuple[ast.Formal, ...]:
@@ -296,7 +296,7 @@ class Builder:
             formals_trailing_comma=self.binders_trailing_comma(node),
             type=self.expr(self.required(node, "type")),
             trait=None if trait is None else self.expr(trait),
-            def_list=tuple(self.method(m, abstract=False) for m in members),
+            members=tuple(self.method(m, abstract=False) for m in members),
         )
 
     def method(self, node: tree_sitter.Node, abstract: bool) -> ast.Def:

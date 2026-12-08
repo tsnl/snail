@@ -731,7 +731,7 @@ class Typer:
                 f"this impl of {later.trait.name} and the one at {place}"
                 " are for the same type",
             )
-        shared = next(d for d in later.node.def_list if d.name in earlier.methods)
+        shared = next(d for d in later.node.members if d.name in earlier.methods)
         raise TypeCheckError(
             shared.loc,
             "duplicate-name",
