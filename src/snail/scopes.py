@@ -32,7 +32,6 @@ __all__ = [
     "resolve_result_type",
     "resolve_type",
     "rigid_declared_type",
-    "round_up",
     "signature_scope",
     "trait_named",
     "type_names_mentioned",
@@ -427,7 +426,7 @@ class Context:
 
     @property
     def word(self) -> int:
-        return 8 if self.pointer.valtype == "i64" else 4
+        return lir.word_size(self.pointer.valtype)
 
     def is_zero_size(self, type_: types.Type) -> bool:
         """`unit`, an array of none or of zero-size values, or a struct of them.
@@ -495,8 +494,8 @@ class Context:
         """A tag, then room for the largest case."""
         cases = tuple(self.layout_of_fields(fields) for _, fields in self.cases(type_))
         align = max(TAG_BYTES, *(c.align for c in cases))
-        size = round_up(TAG_BYTES, align) + max(c.size for c in cases)
-        return Layout(round_up(size, align), align)
+        size = lir.round_up(TAG_BYTES, align) + max(c.size for c in cases)
+        return Layout(lir.round_up(size, align), align)
 
     def layout_of_fields(self, fields: tuple[types.Field, ...]) -> Layout:
         return self.layout_in_sequence(tuple(f.type for f in fields))[1]
@@ -528,14 +527,14 @@ class Context:
         size, align = 0, 1
         for type_ in sequence:
             inner = self.layout(type_)
-            size = round_up(size, inner.align)
+            size = lir.round_up(size, inner.align)
             offsets.append(size)
             size += inner.size
             align = max(align, inner.align)
-        return tuple(offsets), Layout(round_up(size, align), align)
+        return tuple(offsets), Layout(lir.round_up(size, align), align)
 
     def payload_offset(self, type_: types.EnumType) -> int:
-        return round_up(TAG_BYTES, self.layout(type_).align)
+        return lir.round_up(TAG_BYTES, self.layout(type_).align)
 
     def cases(self, type_: types.EnumType) -> Cases:
         declared = self.enum_cases[type_.declaration]
@@ -778,7 +777,7 @@ class Layout:
     @property
     def stride(self) -> int:
         """How far apart two of these are in an array."""
-        return round_up(self.size, self.align)
+        return lir.round_up(self.size, self.align)
 
 
 #
@@ -1459,10 +1458,6 @@ TAG_BYTES = 4
 # larger types of itself, as `def Bad(T: Type) := struct { x: Bad(Pair(T)) };`
 # does, never comes to a repeat.
 LAYOUT_DEPTH = 100
-
-
-def round_up(value: int, to: int) -> int:
-    return (value + to - 1) // to * to
 
 
 def require_unique_names(names: tuple[tuple[str, Loc], ...], what: str) -> None:

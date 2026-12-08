@@ -47,6 +47,8 @@ __all__ = [
     "data_end",
     "format_lir",
     "map_children",
+    "round_up",
+    "word_size",
 ]
 
 
@@ -99,6 +101,10 @@ def data_end(data: Iterable[Data]) -> int:
 NULL_BYTES = 16
 
 
+def round_up(value: int, to: int) -> int:
+    return (value + to - 1) // to * to
+
+
 @dataclass(frozen=True)
 class Data:
     """Bytes at an address the executable's memory starts with."""
@@ -131,6 +137,11 @@ class Function:
 
 
 type ValType = Literal["i32", "i64", "f32", "f64"]
+
+
+def word_size(pointer: ValType) -> int:
+    return 8 if pointer == "i64" else 4
+
 
 # How many bits a value takes in memory, which for a narrow integer is fewer
 # than the i32 that holds it in a local.

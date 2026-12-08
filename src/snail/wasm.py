@@ -64,8 +64,8 @@ class Memory:
     def of(executable: lir.Executable) -> Memory:
         """The allocator keeps a list of free blocks for each bit of an
         address, a word each."""
-        lists = round_up(lir.data_end(executable.data), 16)
-        word = word_bytes(executable.pointer)
+        lists = lir.round_up(lir.data_end(executable.data), 16)
+        word = lir.word_size(executable.pointer)
         stack = lists + 8 * word * word
         return Memory(executable.pointer, lists, stack, stack + STACK_BYTES)
 
@@ -78,7 +78,7 @@ class Memory:
         )
 
     def runtime(self) -> str:
-        word = word_bytes(self.pointer)
+        word = lir.word_size(self.pointer)
         return RUNTIME.format(
             p=self.pointer,
             word=word,
@@ -88,10 +88,6 @@ class Memory:
             lists=self.lists,
             stack=self.stack,
         )
-
-
-def word_bytes(pointer: lir.ValType) -> int:
-    return 8 if pointer == "i64" else 4
 
 
 def table_fields(table: tuple[str, ...]) -> tuple[str, ...]:
@@ -533,7 +529,3 @@ def operands(exprs: tuple[lir.Expr, ...], context: Context) -> str:
 def indented(lines: tuple[str, ...], depth: int = 1) -> str:
     prefix = "  " * depth
     return "\n".join(prefix + line.replace("\n", "\n" + prefix) for line in lines)
-
-
-def round_up(value: int, to: int) -> int:
-    return (value + to - 1) // to * to

@@ -16,7 +16,7 @@ from typing import Literal
 
 from . import builtins, lir, mir, types
 from .feedback import Loc, UserError
-from .scopes import Builtin, Context, Layout, Method, round_up
+from .scopes import Builtin, Context, Layout, Method
 
 __all__ = ["lower"]
 
@@ -714,7 +714,7 @@ class Program:
         and for an array its length, which a span of it will need."""
         if isinstance(type_, types.ArrayType):
             return self.boxed_array_header
-        return round_up(self.word, self.context.layout(type_).align)
+        return lir.round_up(self.word, self.context.layout(type_).align)
 
     def static_block(self, content: bytes, align: int) -> int:
         """Bytes in the module's data, put there once however often asked."""
@@ -727,7 +727,7 @@ class Program:
         return lir.data_end(self.statics)
 
     def static_data(self, content: bytes, align: int) -> int:
-        address = round_up(self.data_end, align)
+        address = lir.round_up(self.data_end, align)
         self.statics.append(lir.Data(address, content))
         return address
 
@@ -740,7 +740,7 @@ class Program:
         Equal literals are one."""
         if content not in self.texts:
             word = self.word
-            box = round_up(self.data_end, word)
+            box = lir.round_up(self.data_end, word)
             padding = bytes(-len(content) % word)
             array = self.word_bytes(-1, len(content)) + content + padding
             span = self.word_bytes(box, 0, len(content))
@@ -1298,7 +1298,7 @@ class Slots:
     set_aside: int | None = None
 
     def take(self, layout: Layout) -> lir.Frame:
-        offset = round_up(self.size, layout.align)
+        offset = lir.round_up(self.size, layout.align)
         self.size = offset + layout.size
         return lir.Frame(offset, self.pointer)
 
@@ -1307,7 +1307,7 @@ class Slots:
         slot of the body, at an offset every alignment divides. Each tail
         call of the function puts them in the same place, since one runs."""
         if self.set_aside is None:
-            self.set_aside = round_up(self.size, FRAME_ALIGN)
+            self.set_aside = lir.round_up(self.size, FRAME_ALIGN)
         self.size = max(self.size, self.set_aside + size)
         return self.set_aside
 
@@ -1318,7 +1318,7 @@ class Slots:
 
     @property
     def frame(self) -> int:
-        return round_up(self.size, FRAME_ALIGN)
+        return lir.round_up(self.size, FRAME_ALIGN)
 
 
 #
