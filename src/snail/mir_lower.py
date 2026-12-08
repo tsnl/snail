@@ -16,7 +16,7 @@ from typing import TypeIs, cast
 
 from . import ast, hir, mir, types
 from .excepts import UserError
-from .scopes import Builtin, Context, Method
+from .scopes import Builtin, Context, Method, function_method
 
 __all__ = ["lower"]
 
@@ -47,14 +47,14 @@ def entry_main(context: Context) -> Method:
     """The entry's own function `main`, which takes nothing."""
     module = context.entry
     main = module.functions.get("main")
-    if main is None or main.impl.module is not module:
+    if main is None or main.module is not module:
         message = "a program starts at its own main: def main(): unit = ..;"
         raise UserError(module.node.loc, "invalid-entry", message)
     node = main.node
     if node.formals or node.params or node.link_name is not None:
         message = "main takes no arguments and no type parameters"
         raise UserError(node.loc, "invalid-entry", message)
-    return context.function(main)
+    return function_method(main)
 
 
 #

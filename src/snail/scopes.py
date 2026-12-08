@@ -22,6 +22,7 @@ __all__ = [
     "Scope",
     "bind_type_parameters",
     "declare",
+    "function_method",
     "head_name",
     "impl_owner",
     "lookup_type",
@@ -91,21 +92,8 @@ class Context:
     enum_cases: Mapping[types.EnumDecl, Cases]
     layouts: dict[types.Type, Layout] = field(default_factory=dict)
     laying_out: list[types.Type] = field(default_factory=list)
-    requirements: dict[types.TraitDecl, types.ImplDecl] = field(default_factory=dict)
     matching: set[tuple[str, str]] = field(default_factory=set)
     counted: dict[types.Type, bool] = field(default_factory=dict)
-
-    def caller_declaration(self, method: Method) -> ast.Def:
-        """The declaration a caller checks against: a trait's, when it has one."""
-        trait = method.impl.trait
-        if trait is None:
-            return method.node
-        return next(m for m in trait.node.body if m.name == method.node.name)
-
-    def declaring_module(self, method: Method, node: ast.Def) -> types.Module:
-        if node in method.impl.node.def_list or method.impl.trait is None:
-            return method.impl.module
-        return method.impl.trait.module
 
     def lookup_method(
         self,
@@ -188,10 +176,10 @@ class Context:
         promised = tuple(
             m
             for m in self.bound_methods(receiver, name)
-            if only is None or m.impl.trait is only
+            if only is None or m.trait is only
         )
-        traits = {m.impl.trait for m in promised}
-        return tuple(m for m in found if m.impl.trait not in traits) + promised
+        traits = {m.trait for m in promised}
+        return tuple(m for m in found if m.trait not in traits) + promised
 
     def has_no_padding(self, type_: types.StructType | types.RecordType) -> bool:
         sizes = (self.layout(f.type).size for f in self.fields(type_))
@@ -248,15 +236,11 @@ class Context:
         assert isinstance(type_, types.StructType | types.EnumType) and trait
         return all(self.implements(f.type, trait) for f in self.held_fields(type_))
 
-    def function(self, declared: types.FunctionDecl) -> Method:
-        """A function is a method of its module, which takes no receiver."""
-        return Method(types.UNIT, declared.node, declared.impl, ())
-
     def bound_methods(self, receiver: types.ParamType, name: str) -> tuple[Method, ...]:
         """A bound's method, as its trait declares it: the parameter stands
         for no type yet."""
         return tuple(
-            Method(receiver, d, self.bound_impl(trait), ())
+            Method(receiver, d, trait, ())
             for trait in receiver.bounds
             for d in trait.node.body
             if d.name == name
@@ -269,34 +253,23 @@ class Context:
         bound promised comes from the impl of its trait for the receiver:
         every impl is tried, since the orphan rule keeps them coherent."""
         receiver = types.instantiate(method.receiver, arguments)
-        trait, name = method.impl.trait, method.node.name
-        if trait is None or method.impl is not self.requirements.get(trait):
+        trait, name = method.home, method.node.name
+        if not isinstance(trait, types.TraitDecl):
             bindings = tuple(
                 (formal, types.instantiate(type_, arguments))
                 for formal, type_ in method.bindings
             )
-            return Method(receiver, method.node, method.impl, bindings)
+            return replace(method, receiver=receiver, bindings=bindings)
         found = tuple(
             m
             for impl in self.impls
             if impl.trait is trait
             for m in self.impl_method(impl, receiver, name)
         )
-        if len(found) != 1:
+        if len(found) > 1:
             raise ambiguous_method_error(method.receiver, name, found, loc)
+        assert found, "a bound that was proved has an impl"
         return found[0]
-
-    def type_arguments(
-        self, method: Method, arguments: tuple[types.Type, ...]
-    ) -> Mapping[str, types.Type]:
-        """What each type parameter in a method's body stands for at its type
-        arguments: the impl's, the method's own, and in a trait's own method
-        `Self`, which is the receiver."""
-        own = zip((f.name for f in method.node.formals), arguments, strict=True)
-        bound = {**dict(method.bindings), **dict(own)}
-        if method.node in method.impl.node.def_list:
-            return bound
-        return {**bound, "Self": method.receiver}
 
     def cast(self, source: types.Type, target: types.Type, loc: Loc) -> Builtin:
         """`value.cast(To)`: both types are Pod, and of one size. A type
@@ -318,22 +291,6 @@ class Context:
                     f" {types.describe(target)} is {now}: a cast keeps every byte",
                 )
         return Builtin("cast", source, target)
-
-    def bound_impl(self, trait: types.TraitDecl) -> types.ImplDecl:
-        """What a bound promises before any type is known: an impl of the trait
-        with no methods of its own, so a call sees the trait's declarations."""
-        if trait not in self.requirements:
-            loc = trait.node.loc
-            node = ast.Impl(
-                loc=loc,
-                type=ast.NameExpr(loc=loc, name="Self"),
-                trait=ast.NameExpr(loc=loc, name=trait.name),
-            )
-            self_type = types.ParamType("Self", with_supertraits(trait))
-            self.requirements[trait] = types.ImplDecl(
-                node, trait, trait.module, self_type
-            )
-        return self.requirements[trait]
 
     def impl_method(
         self, impl: types.ImplDecl, receiver: types.Type, name: str
@@ -633,8 +590,8 @@ class Context:
         """Every definition a method may turn out to be once its receiver is
         known: itself, or for what a bound promised, the trait's own and each
         impl's."""
-        trait, name = method.impl.trait, method.node.name
-        if trait is None or method.impl is not self.requirements.get(trait):
+        trait, name = method.home, method.node.name
+        if not isinstance(trait, types.TraitDecl):
             return (method.node,)
         written = (i.node.def_list for i in self.impls if i.trait is trait)
         defs = (trait.node.body, *written)
@@ -643,20 +600,66 @@ class Context:
 
 @dataclass(frozen=True)
 class Method:
-    """A method found for a receiver, with the type arguments its impl matched."""
+    """A method found for a receiver, with the type arguments its impl
+    matched. Its home is the impl it was found in, the trait whose bound
+    promised it before any type is known, or the module of a function."""
 
     receiver: types.Type
     node: ast.Def
-    impl: types.ImplDecl
+    home: types.ImplDecl | types.TraitDecl | types.Module
     bindings: tuple[tuple[str, types.Type], ...]
 
     @property
     def name(self) -> str:
-        if self.impl.functions:
-            return f"{self.impl.module.name}.{self.node.name}"
-        trait = self.impl.trait
+        if isinstance(self.home, types.Module):
+            return f"{self.home.name}.{self.node.name}"
+        trait = self.trait
         via = f" as {trait.qualified}" if trait is not None else ""
         return f"{types.describe(self.receiver, qualified=True)}{via}.{self.node.name}"
+
+    @property
+    def trait(self) -> types.TraitDecl | None:
+        match self.home:
+            case types.TraitDecl():
+                return self.home
+            case types.ImplDecl(trait=trait):
+                return trait
+            case types.Module():
+                return None
+
+    @property
+    def caller_declaration(self) -> ast.Def:
+        """The declaration a caller checks against: a trait's, when it has one."""
+        trait = self.trait
+        if trait is None:
+            return self.node
+        return next(m for m in trait.node.body if m.name == self.node.name)
+
+    @property
+    def declaring_module(self) -> types.Module:
+        """The module the caller's declaration is written in."""
+        trait, home = self.trait, self.home
+        if trait is not None:
+            return trait.module
+        return home if isinstance(home, types.Module) else home.module
+
+    def type_arguments(
+        self, arguments: tuple[types.Type, ...]
+    ) -> Mapping[str, types.Type]:
+        """What each type parameter in the method's body stands for at its type
+        arguments: the impl's, the method's own, and in a trait's own method
+        `Self`, which is the receiver."""
+        own = zip((f.name for f in self.node.formals), arguments, strict=True)
+        bound = {**dict(self.bindings), **dict(own)}
+        trait = self.trait
+        if trait is None or self.node not in trait.node.body:
+            return bound
+        return {**bound, "Self": self.receiver}
+
+
+def function_method(declared: types.FunctionDecl) -> Method:
+    """A function is a method of its module, which takes no receiver."""
+    return Method(types.UNIT, declared.node, declared.module, ())
 
 
 @dataclass(frozen=True)
@@ -715,7 +718,7 @@ def ambiguous_method_error(
     loc: Loc,
 ) -> TypeCheckError:
     places = ", ".join(
-        m.impl.node.loc.as_link() if isinstance(m, Method) else "builtin" for m in found
+        m.home.node.loc.as_link() if isinstance(m, Method) else "builtin" for m in found
     )
     return TypeCheckError(
         loc,
@@ -814,17 +817,12 @@ def declare_constants(module: types.Module) -> dict[str, types.ConstDecl]:
 
 
 def declare_functions(module: types.Module) -> dict[str, types.FunctionDecl]:
-    """A module's functions, the methods of an impl of its own."""
-    functions, loc = module.node.functions, module.node.loc
+    functions = module.node.functions
     for d in functions:
         require_free_type_name(d.name, d.loc)
     require_unique_members(functions)
-    node = ast.Impl(
-        loc=loc, type=ast.NameExpr(loc=loc, name=module.name), def_list=functions
-    )
-    require_one_import_per_extern(node)
-    impl = types.ImplDecl(node, None, module, types.UNIT, functions=True)
-    return {d.name: types.FunctionDecl(d, impl) for d in functions}
+    require_one_import_per_extern(functions, ())
+    return {d.name: types.FunctionDecl(d, module) for d in functions}
 
 
 def exported_names(
@@ -884,7 +882,7 @@ def already_named(name: str, first: Named, written: Loc | None) -> TypeCheckErro
 
 def declare_impl(node: ast.Impl, module: types.Module) -> types.ImplDecl:
     require_unique_members(node.def_list)
-    require_one_import_per_extern(node)
+    require_one_import_per_extern(node.def_list, node.formals)
     require_parameters_in_type(node)
     trait = None if node.trait is None else trait_named(node.trait, module.visible)
     if trait is not None:
@@ -938,10 +936,12 @@ def substituted(
     )
 
 
-def require_one_import_per_extern(node: ast.Impl) -> None:
+def require_one_import_per_extern(
+    defs: tuple[ast.Def, ...], enclosing: tuple[ast.Formal, ...]
+) -> None:
     """The host supplies one function for an import, not one per type."""
-    for d in node.def_list:
-        if d.link_name is not None and (d.formals or node.formals):
+    for d in defs:
+        if d.link_name is not None and (d.formals or enclosing):
             raise TypeCheckError(
                 d.loc,
                 "extern-signature",

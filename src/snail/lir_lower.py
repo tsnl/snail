@@ -120,7 +120,7 @@ class Program:
     def lower_method(self, specialization: Specialization) -> lir.Function:
         method, function = specialization.method, specialization.function
         name, into = specialization.name, specialization.into
-        arguments = self.context.type_arguments(method, specialization.arguments)
+        arguments = method.type_arguments(specialization.arguments)
         slots = Slots(self.pointer)
         walk = Body(Lowerer(self, name, slots, {}), arguments)
         parameters = tuple(

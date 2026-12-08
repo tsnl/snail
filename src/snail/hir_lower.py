@@ -19,6 +19,7 @@ from .scopes import (
     Context,
     Method,
     Scope,
+    function_method,
     require_unique_names,
     resolve_type,
     rigid_declared_type,
@@ -682,7 +683,7 @@ class Body:
             method=function.name,
             arguments=node.arguments,
         )
-        return self.called(self.typer.context.function(function), None, call, expected)
+        return self.called(function_method(function), None, call, expected)
 
     def closure_call(self, node: ast.CallExpr) -> hir.Expr:
         callee = self.expr(node.callee)

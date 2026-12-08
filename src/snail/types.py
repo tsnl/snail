@@ -247,10 +247,10 @@ class ConstDecl:
 
 @dataclass(frozen=True, eq=False)
 class FunctionDecl:
-    """A def at the top of a module, a method of the module's own impl."""
+    """A def at the top of a module."""
 
     node: ast.Def
-    impl: ImplDecl
+    module: Module
 
     @property
     def name(self) -> str:
@@ -259,15 +259,12 @@ class FunctionDecl:
 
 @dataclass(frozen=True, eq=False)
 class ImplDecl:
-    """An impl block; without a trait it is the anonymous trait of its type.
-    The functions of a module are an impl of their own, named by the
-    module, with no type."""
+    """An impl block; without a trait it is the anonymous trait of its type."""
 
     node: ast.Impl
     trait: TraitDecl | None
     module: Module
     head: Type
-    functions: bool = False
 
 
 #

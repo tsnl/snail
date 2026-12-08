@@ -593,13 +593,13 @@ class Typer:
     ) -> Signature:
         """A method as its caller sees it: a trait's declaration when it has
         one, in the caller's own types."""
-        view = self.context.caller_declaration(method)
+        view = method.caller_declaration
         if len(node.arguments) != len(view.params):
             wanted = f"{node.method} expects {len(view.params)} arguments"
             message = f"{wanted}, got {len(node.arguments)}"
             raise TypeCheckError(node.loc, "argument-count", message)
         written = {
-            **self.context.declaring_module(method, view).visible,
+            **method.declaring_module.visible,
             **dict(method.bindings),
             "Self": method.receiver,
         }
@@ -617,7 +617,7 @@ class Typer:
     ) -> Mapping[str, types.Type]:
         """A call's type arguments before its arguments are seen: what the
         expected type says of the result."""
-        view = self.context.caller_declaration(method)
+        view = method.caller_declaration
         if not view.formals or view.return_type is None or expected is None:
             return {}
         formals = frozenset(f.name for f in view.formals)
@@ -626,8 +626,7 @@ class Typer:
     def require_method_bounds(
         self, method: Method, type_arguments: tuple[types.Type, ...], loc: Loc
     ) -> None:
-        view = self.context.caller_declaration(method)
-        home = self.context.declaring_module(method, view)
+        view, home = method.caller_declaration, method.declaring_module
         self.context.require_bounds(view.formals, type_arguments, loc, home)
 
     def visit_method_call(
