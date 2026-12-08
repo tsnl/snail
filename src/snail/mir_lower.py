@@ -852,8 +852,8 @@ class Owner:
 
     def own(self, variable: Value) -> mir.Local | None:
         """Note that the function owns a variable from its last use on."""
-        name = variable.expr
-        if copied_freely(name.type) or not isinstance(name, mir.Local):
+        name = cast(mir.Local, variable.expr)
+        if copied_freely(name.type):
             return None
         self.pending.append(name)
         return name
