@@ -177,6 +177,7 @@ class Program:
             if node.has_self
             else ()
         )
+        require_unique_names(tuple((p.name, p.loc) for p in node.params), "parameter")
         written = tuple(
             hir.Parameter(loc=p.loc, name=p.name, type=resolve(p.type, scope))
             for p in node.params

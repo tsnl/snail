@@ -725,7 +725,7 @@ class Typer:
         d: ast.Def,
         impl_scope: Scope,
     ) -> None:
-        required = next(m for m in trait.node.body if m.name == d.name)
+        required = trait.methods[d.name]
         visible = {**trait.module.visible, "Self": impl.head}
         wanted = self.signature_shape(required, visible, trait.module)
         if wanted == self.signature_shape(
@@ -771,8 +771,7 @@ class Typer:
                 self.report_overlap(earlier, later)
 
     def impls_overlap(self, earlier: types.ImplDecl, later: types.ImplDecl) -> bool:
-        names = {d.name for d in earlier.node.def_list}
-        shares = any(d.name in names for d in later.node.def_list)
+        shares = not earlier.methods.keys().isdisjoint(later.methods)
         if later.trait is None and not shares:
             return False
         return (
@@ -789,8 +788,7 @@ class Typer:
                 f"this impl of {later.trait.name} and the one at {place}"
                 " are for the same type",
             )
-        names = {d.name for d in earlier.node.def_list}
-        shared = next(d for d in later.node.def_list if d.name in names)
+        shared = next(d for d in later.node.def_list if d.name in earlier.methods)
         raise TypeCheckError(
             shared.loc,
             "duplicate-name",

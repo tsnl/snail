@@ -240,10 +240,9 @@ class Context:
         """A bound's method, as its trait declares it: the parameter stands
         for no type yet."""
         return tuple(
-            Method(receiver, d, trait, ())
+            Method(receiver, trait.methods[name], trait, ())
             for trait in receiver.bounds
-            for d in trait.node.body
-            if d.name == name
+            if name in trait.methods
         )
 
     def instantiate_method(
@@ -295,9 +294,8 @@ class Context:
     def impl_method(
         self, impl: types.ImplDecl, receiver: types.Type, name: str
     ) -> tuple[Method, ...]:
-        defs = impl.node.def_list + (impl.trait.node.body if impl.trait else ())
-        node = next((d for d in defs if d.name == name and d.body is not None), None)
-        node = node or next((d for d in defs if d.name == name), None)
+        inherited = impl.trait.methods.get(name) if impl.trait else None
+        node = impl.methods.get(name) or inherited
         if node is None:
             return ()
         bindings = self.match_impl(impl, receiver)
@@ -593,9 +591,8 @@ class Context:
         trait, name = method.home, method.node.name
         if not isinstance(trait, types.TraitDecl):
             return (method.node,)
-        written = (i.node.def_list for i in self.impls if i.trait is trait)
-        defs = (trait.node.body, *written)
-        return tuple(d for body in defs for d in body if d.name == name)
+        written = (i.methods.get(name) for i in self.impls if i.trait is trait)
+        return tuple(d for d in (trait.methods.get(name), *written) if d is not None)
 
 
 @dataclass(frozen=True)
@@ -633,7 +630,7 @@ class Method:
         trait = self.trait
         if trait is None:
             return self.node
-        return next(m for m in trait.node.body if m.name == self.node.name)
+        return trait.methods[self.node.name]
 
     @property
     def declaring_module(self) -> types.Module:
@@ -793,21 +790,13 @@ def declare_name(
     node: ast.Struct | ast.Enum | ast.Trait, module: types.Module
 ) -> types.Declaration:
     require_free_type_name(node.name, node.loc)
-    if isinstance(node, ast.Trait):
-        require_unique_members(node.body)
-        return types.TraitDecl(node, module)
-    require_unique_names(tuple((f.name, f.loc) for f in node.formals), "type parameter")
-    if isinstance(node, ast.Struct):
-        require_unique_fields(node.field_list)
-        return types.StructDecl(node, module)
-    require_unique_names(tuple((c.name, c.loc) for c in node.cases), "case")
-    for case in node.cases:
-        require_unique_fields(case.fields)
-    return types.EnumDecl(node, module)
-
-
-def require_unique_fields(fields: tuple[ast.Field, ...]) -> None:
-    require_unique_names(tuple((f.declaration.name, f.loc) for f in fields), "field")
+    match node:
+        case ast.Trait():
+            return types.TraitDecl(node, module, methods_by_name(node.body))
+        case ast.Struct():
+            return types.StructDecl(node, module)
+        case ast.Enum():
+            return types.EnumDecl(node, module)
 
 
 def declare_constants(module: types.Module) -> dict[str, types.ConstDecl]:
@@ -820,7 +809,6 @@ def declare_functions(module: types.Module) -> dict[str, types.FunctionDecl]:
     functions = module.node.functions
     for d in functions:
         require_free_type_name(d.name, d.loc)
-    require_unique_members(functions)
     require_one_import_per_extern(functions, ())
     return {d.name: types.FunctionDecl(d, module) for d in functions}
 
@@ -881,13 +869,11 @@ def already_named(name: str, first: Named, written: Loc | None) -> TypeCheckErro
 
 
 def declare_impl(node: ast.Impl, module: types.Module) -> types.ImplDecl:
-    require_unique_members(node.def_list)
     require_one_import_per_extern(node.def_list, node.formals)
     require_parameters_in_type(node)
     trait = None if node.trait is None else trait_named(node.trait, module.visible)
-    if trait is not None:
-        require_exactly_abstract_methods(node, trait)
     impl = impl_declaration(node, trait, module)
+    require_exactly_abstract_methods(impl)
     require_impl_at_home(impl)
     return impl
 
@@ -897,7 +883,13 @@ def impl_declaration(
 ) -> types.ImplDecl:
     """An impl, with its type at its type parameters."""
     scope = with_rigid_parameters(module.visible, module, node.formals)
-    return types.ImplDecl(node, trait, module, resolve_type(node.type, scope))
+    head = resolve_type(node.type, scope)
+    return types.ImplDecl(node, trait, module, head, methods_by_name(node.def_list))
+
+
+def methods_by_name(defs: tuple[ast.Def, ...]) -> Mapping[str, ast.Def]:
+    require_unique_names(tuple((d.name, d.loc) for d in defs), "method")
+    return {d.name: d for d in defs}
 
 
 def declared_fields(declaration: types.StructDecl) -> tuple[types.Field, ...]:
@@ -905,10 +897,9 @@ def declared_fields(declaration: types.StructDecl) -> tuple[types.Field, ...]:
 
 
 def declared_cases(declaration: types.EnumDecl) -> Cases:
-    scope = rigid_scope(declaration)
-    return tuple(
-        (c.name, resolve_fields(c.fields, scope)) for c in declaration.node.cases
-    )
+    scope, cases = rigid_scope(declaration), declaration.node.cases
+    require_unique_names(tuple((c.name, c.loc) for c in cases), "case")
+    return tuple((c.name, resolve_fields(c.fields, scope)) for c in cases)
 
 
 def rigid_scope(declaration: types.StructDecl | types.EnumDecl) -> Scope:
@@ -919,6 +910,7 @@ def rigid_scope(declaration: types.StructDecl | types.EnumDecl) -> Scope:
 def resolve_fields(
     fields: tuple[ast.Field, ...], scope: Scope
 ) -> tuple[types.Field, ...]:
+    require_unique_names(tuple((f.declaration.name, f.loc) for f in fields), "field")
     return tuple(
         types.Field(f.declaration.name, resolve_type(f.declaration.type, scope))
         for f in fields
@@ -950,7 +942,6 @@ def require_one_import_per_extern(
 
 
 def require_parameters_in_type(node: ast.Impl) -> None:
-    require_unique_names(tuple((f.name, f.loc) for f in node.formals), "type parameter")
     mentioned = type_names_mentioned(node.type)
     for formal in node.formals:
         if formal.name not in mentioned:
@@ -995,23 +986,26 @@ def declared_by(type_: types.Type) -> types.StructDecl | types.EnumDecl | None:
             return None
 
 
-def require_exactly_abstract_methods(node: ast.Impl, trait: types.TraitDecl) -> None:
+def require_exactly_abstract_methods(impl: types.ImplDecl) -> None:
     """An impl of a trait defines its abstract methods and overrides nothing."""
-    members = {m.name: m for m in trait.node.body}
-    for d in node.def_list:
-        if d.name not in members:
+    trait = impl.trait
+    if trait is None:
+        return
+    for name, d in impl.methods.items():
+        if name not in trait.methods:
             raise TypeCheckError(
-                d.loc, "not-a-trait-method", f"{d.name} is not a method of {trait.name}"
+                d.loc, "not-a-trait-method", f"{name} is not a method of {trait.name}"
             )
-        if members[d.name].body is not None:
+        if trait.methods[name].body is not None:
             raise TypeCheckError(
-                d.loc, "override", f"{d.name} would override {trait.name}.{d.name}"
+                d.loc, "override", f"{name} would override {trait.name}.{name}"
             )
-    defined = {d.name for d in node.def_list}
-    for name, member in members.items():
-        if member.body is None and name not in defined:
+    for name, member in trait.methods.items():
+        if member.body is None and name not in impl.methods:
             raise TypeCheckError(
-                node.loc, "missing-implementation", f"this impl does not define {name}"
+                impl.node.loc,
+                "missing-implementation",
+                f"this impl does not define {name}",
             )
 
 
@@ -1031,15 +1025,6 @@ def require_free_type_name(name: str, loc: Loc) -> None:
     if name in BUILTIN_TYPE_NAMES:
         raise TypeCheckError(
             loc, "duplicate-name", f"{name} is a type already; choose another name"
-        )
-
-
-def require_unique_members(defs: tuple[ast.Def, ...]) -> None:
-    require_unique_names(tuple((d.name, d.loc) for d in defs), "method")
-    for d in defs:
-        require_unique_names(tuple((p.name, p.loc) for p in d.params), "parameter")
-        require_unique_names(
-            tuple((f.name, f.loc) for f in d.formals), "type parameter"
         )
 
 
@@ -1227,6 +1212,7 @@ def rigid_declared_type(
 def rigid_parameters(
     scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
 ) -> dict[str, types.ParamType]:
+    found: dict[str, types.ParamType] = {}
     for formal in formals:
         if formal.name in scope:
             raise TypeCheckError(
@@ -1235,7 +1221,11 @@ def rigid_parameters(
                 f"{formal.name} already names a type here; a type parameter"
                 " cannot take its name",
             )
-    return {f.name: type_parameter(f, module) for f in formals}
+        if formal.name in found:
+            message = f"duplicate type parameter {formal.name!r}"
+            raise TypeCheckError(formal.loc, "duplicate-name", message)
+        found[formal.name] = type_parameter(formal, module)
+    return found
 
 
 def type_parameter(formal: ast.Formal, module: types.Module) -> types.ParamType:

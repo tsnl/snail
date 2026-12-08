@@ -225,6 +225,7 @@ class EnumDecl:
 class TraitDecl:
     node: ast.Trait
     module: Module
+    methods: Mapping[str, ast.Def]
 
     @property
     def name(self) -> str:
@@ -265,6 +266,7 @@ class ImplDecl:
     trait: TraitDecl | None
     module: Module
     head: Type
+    methods: Mapping[str, ast.Def]
 
 
 #
