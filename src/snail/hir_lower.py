@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from . import ast, hir, types
-from .feedback import UserError
+from .feedback import Loc, UserError
 from .scopes import (
     BUILTIN_TYPE_NAMES,
     GENERIC_TYPE_NAMES,
@@ -34,6 +34,7 @@ from .scopes import (
 from .typer import (
     Callee,
     Head,
+    Operation,
     Parts,
     Typer,
     WrittenCase,
@@ -343,12 +344,7 @@ class Body:
     def unary_expr(self, node: ast.UnaryExpr) -> hir.Expr:
         operand = self.expr(node.operand)
         operation = self.typer.visit_unary_expr(node, operand.type)
-        return hir.Operation(
-            loc=node.loc,
-            type=operation.type,
-            template=operation.template,
-            operands=(operand,),
-        )
+        return typed_operation(node.loc, operation, (operand,))
 
     def deref_expr(self, node: ast.DerefExpr) -> hir.Expr:
         receiver = self.expr(node.receiver)
@@ -393,23 +389,12 @@ class Body:
         operation = self.typer.visit_binary_expr(
             node, found, left.type, right.type, first
         )
-        return hir.Operation(
-            loc=node.loc,
-            type=operation.type,
-            template=operation.template,
-            operands=(left, right),
-            overflow=operation.overflow,
-        )
+        return typed_operation(node.loc, operation, (left, right))
 
     def conversion(self, node: ast.CallExpr, target: types.PrimitiveType) -> hir.Expr:
         value = self.expr(self.typer.conversion_operand(node, target))
         conversion = self.typer.visit_conversion(node, target, value.type)
-        return hir.Operation(
-            loc=node.loc,
-            type=conversion.type,
-            template=conversion.template,
-            operands=(value,),
-        )
+        return typed_operation(node.loc, conversion, (value,))
 
     def fmt_expr(self, node: ast.FmtExpr) -> hir.Expr:
         arguments = tuple(self.expr(a) for a in node.arguments)
@@ -791,6 +776,18 @@ class Body:
 def literal_first(node: ast.BinaryExpr) -> bool:
     """`0 == n`: a literal has no effects, so its type can come second."""
     return is_literal(node.left) and not is_literal(node.right)
+
+
+def typed_operation(
+    loc: Loc, found: Operation, operands: tuple[hir.Expr, ...]
+) -> hir.Expr:
+    return hir.Operation(
+        loc=loc,
+        type=found.type,
+        template=found.template,
+        operands=operands,
+        overflow=found.overflow,
+    )
 
 
 def is_constant(node: ast.Expr) -> bool:
