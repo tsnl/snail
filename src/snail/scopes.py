@@ -2,7 +2,7 @@
 and what is known of each type.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from typing import Literal
@@ -18,13 +18,16 @@ __all__ = [
     "Builtin",
     "Cast",
     "Context",
+    "Home",
     "Layout",
     "Method",
     "Scope",
     "declare",
+    "declared_method",
     "function_method",
     "impl_owner",
     "lookup_type",
+    "module_of",
     "require_unique_names",
     "resolve_result_type",
     "resolve_type",
@@ -637,10 +640,7 @@ class Method:
     @property
     def declaring_module(self) -> types.Module:
         """The module the caller's declaration is written in."""
-        trait, home = self.trait, self.home
-        if trait is not None:
-            return trait.module
-        return home if isinstance(home, types.Module) else home.module
+        return module_of(self.trait or self.home)
 
     def type_arguments(
         self, arguments: tuple[types.Type, ...]
@@ -658,7 +658,12 @@ class Method:
 
 def function_method(declared: types.FunctionDecl) -> Method:
     """A function is a method of its module, which takes no receiver."""
-    return Method(types.UNIT, declared.node, declared.module, ())
+    return declared_method(declared.module, declared.node)
+
+
+def declared_method(home: Home, node: ast.Def) -> Method:
+    """A method where it is declared, at its own type parameters."""
+    return Method(self_type(home), node, home, ())
 
 
 @dataclass(frozen=True)
@@ -1193,18 +1198,33 @@ def with_rigid_parameters(
 
 def signature_scope(home: Home, node: ast.Def) -> Scope:
     """What names mean in a method's signature and body: what its module
-    sees, its impl's type parameters and its own, and `Self`, which in a
-    trait is whatever type has the trait."""
+    sees, its impl's type parameters and its own, and `Self`."""
+    module = module_of(home)
     match home:
         case types.Module():
-            module, enclosing = home, home.visible
-        case types.TraitDecl(module=module):
-            self_type = types.ParamType("Self", with_supertraits(home))
-            enclosing = {**module.visible, "Self": self_type}
-        case types.ImplDecl(module=module):
+            enclosing = module.visible
+        case types.TraitDecl():
+            enclosing = {**module.visible, "Self": self_type(home)}
+        case types.ImplDecl():
             formals = rigid_parameters(module.visible, module, home.node.formals)
-            enclosing = {**module.visible, **formals, "Self": home.head}
+            enclosing = {**module.visible, **formals, "Self": self_type(home)}
     return with_rigid_parameters(enclosing, module, node.formals)
+
+
+def self_type(home: Home) -> types.Type:
+    """The receiver of a method where it is declared: an impl's type, in a
+    trait whatever type has the trait, and for a function none at all."""
+    match home:
+        case types.ImplDecl(head=head):
+            return head
+        case types.TraitDecl():
+            return types.ParamType("Self", with_supertraits(home))
+        case types.Module():
+            return types.UNIT
+
+
+def module_of(home: Home) -> types.Module:
+    return home if isinstance(home, types.Module) else home.module
 
 
 def rigid_declared_type(
@@ -1302,11 +1322,15 @@ def resolve_part(node: ast.Expr, scope: Scope) -> types.Type:
             raise TypeCheckError(node.loc, "not-a-type", "expected a type")
 
 
-def resolve_result_type(node: ast.Def, scope: Scope) -> types.Type:
+def resolve_result_type(
+    node: ast.Def,
+    scope: Scope,
+    resolve: Callable[[ast.Expr, Scope], types.Type] = resolve_type,
+) -> types.Type:
     """An extern that writes no result type answers unit."""
     if node.return_type is None:
         return types.UNIT
-    return resolve_type(node.return_type, scope)
+    return resolve(node.return_type, scope)
 
 
 def resolve_record_type(node: ast.RecordType, scope: Scope) -> types.RecordType:

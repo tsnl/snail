@@ -17,12 +17,17 @@ from .scopes import (
     PRIMITIVES,
     Builtin,
     Context,
+    Home,
     Method,
     Scope,
+    declared_method,
     function_method,
+    module_of,
     require_unique_names,
+    resolve_result_type,
     resolve_type,
     rigid_declared_type,
+    signature_scope,
     with_rigid_parameters,
     with_supertraits,
 )
@@ -124,52 +129,32 @@ class Program:
         context.layout(type_)
 
     def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
+        """A trait's methods. What it names as its supertraits are traits,
+        whether or not it has a method to type at them."""
         trait = module.visible[node.name]
         assert isinstance(trait, types.TraitDecl)
-        self_type = types.ParamType("Self", with_supertraits(trait))
-        self.lower_defs(node.body, module.visible, self_type, trait.qualified, module)
+        with_supertraits(trait)
+        for d in node.body:
+            self.functions[d] = self.lower_def(trait, d)
 
     def lower_impl(self, impl: types.ImplDecl) -> None:
         context, module, node = self.context, impl.module, impl.node
         scope = with_rigid_parameters(module.visible, module, node.formals)
         context.require_type_bounds(impl.head, node.type.loc)
         Typer(context, module).visit_impl(impl, scope)
-        via = f" as {impl.trait.qualified}" if impl.trait is not None else ""
-        owner = types.describe(impl.head, qualified=True) + via
-        self.lower_defs(node.def_list, scope, impl.head, owner, module)
+        for d in node.def_list:
+            self.functions[d] = self.lower_def(impl, d)
 
     def lower_functions(self, module: types.Module) -> None:
-        """A module's functions, which take no receiver and see no `Self`."""
         for d in module.node.functions:
-            scope = with_rigid_parameters(module.visible, module, d.formals)
-            function = self.lower_def(d, scope, types.UNIT, module.name, module)
-            self.functions[d] = function
+            self.functions[d] = self.lower_def(module, d)
 
-    def lower_defs(
-        self,
-        defs: tuple[ast.Def, ...],
-        enclosing: Scope,
-        self_type: types.Type,
-        owner: str,
-        module: types.Module,
-    ) -> None:
-        for d in defs:
-            scope = with_rigid_parameters(
-                {**enclosing, "Self": self_type}, module, d.formals
-            )
-            self.functions[d] = self.lower_def(d, scope, self_type, owner, module)
-
-    def lower_def(
-        self,
-        node: ast.Def,
-        scope: Scope,
-        self_type: types.Type,
-        owner: str,
-        module: types.Module,
-    ) -> hir.Function:
-        resolve = self.context.resolve_bounded_type
+    def lower_def(self, home: Home, node: ast.Def) -> hir.Function:
+        context, scope = self.context, signature_scope(home, node)
+        resolve = context.resolve_bounded_type
+        method = declared_method(home, node)
         receiver = (
-            (hir.Parameter(loc=node.loc, name="self", type=self_type),)
+            (hir.Parameter(loc=node.loc, name="self", type=method.receiver),)
             if node.has_self
             else ()
         )
@@ -178,17 +163,16 @@ class Program:
             hir.Parameter(loc=p.loc, name=p.name, type=resolve(p.type, scope))
             for p in node.params
         )
-        returned = node.return_type
-        result = types.UNIT if returned is None else resolve(returned, scope)
+        result = resolve_result_type(node, scope, resolve)
         parameters = receiver + written
         body = None
         if node.body is not None:
             values = {p.name: p.type for p in parameters}
-            typed = Body(Typer(self.context, module), scope, values)
+            typed = Body(Typer(context, module_of(home)), scope, values)
             body = typed.expr_of_type(node.body, result)
         return hir.Function(
             loc=node.loc,
-            name=f"{owner}.{node.name}",
+            name=method.name,
             parameters=parameters,
             result=result,
             body=body,
