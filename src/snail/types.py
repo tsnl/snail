@@ -34,6 +34,7 @@ __all__ = [
     "ImplDecl",
     "LengthType",
     "Module",
+    "NamedDecl",
     "ParamType",
     "PrimitiveType",
     "RecordType",
