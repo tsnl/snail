@@ -1172,9 +1172,9 @@ class FunctionEnd:
     def can_write(self, call: lir.Call) -> bool:
         """Whether a call's function could write its answer where it is told."""
         specialization = self.program.requested.get(call.function)
-        if specialization is None or call.into is not None:
-            return False
-        return specialization.method.node.body is not None
+        return (
+            specialization is not None and specialization.method.node.link_name is None
+        )
 
     def call_into(self, call: lir.Call, address: lir.Expr) -> lir.Call:
         specialization = replace(self.program.requested[call.function], into=True)
