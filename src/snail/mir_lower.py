@@ -160,7 +160,7 @@ class Body:
     def dead(self, node: hir.Expr) -> tuple[mir.Expr, ...]:
         """What drops, on entry to a branch, the variables that neither it
         nor what follows uses."""
-        return self.drops_named(self.uses.dead.get(id(node), ()))
+        return self.drops_named(self.uses.dead[id(node)])
 
     def expr(self, node: hir.Expr) -> Value:
         mark = self.owner.pending_mark()
@@ -267,7 +267,7 @@ class Body:
     ) -> tuple[Body, Around]:
         """A `let` of one name, which owns the value unless the body never
         uses it."""
-        unused = pattern.name in self.uses.unused.get(id(body), frozenset())
+        unused = pattern.name in self.uses.unused[id(body)]
         held = init.expr if unused else self.owner.for_new_owner(init)
         inner, name = self.with_name(pattern, init.type)
         return inner, partial(let, name, held)
@@ -342,7 +342,7 @@ class Body:
         """Each name the body uses owns its part of the subject, so the
         subject can be dropped before the body. A part of a lent subject is
         lent."""
-        unused = self.uses.unused.get(id(body), frozenset())
+        unused = self.uses.unused[id(body)]
         inner, held = self, list[tuple[str, mir.Expr]]()
         for written, value in test.bindings:
             if written.name not in unused:
@@ -362,7 +362,7 @@ class Body:
         if not names_fields(pattern) or not owner.owns_whole(subject, pattern):
             return None
         fields = owner.context.case_fields(pattern.type, pattern.tag)
-        unused = self.uses.unused.get(id(body), frozenset())
+        unused = self.uses.unused[id(body)]
         inner, names = self, list[str | None]([None] * len(fields))
         for index, written in zip(pattern.chosen, pattern.fields, strict=True):
             if isinstance(written, hir.Bind) and written.name not in unused:
@@ -679,7 +679,7 @@ class Owner:
     ) -> tuple[Value, ...]:
         """What a closure captures. A variable used last there is the
         closure's to own from then on, unless it is lent."""
-        moved = self.program.uses.moved.get(id(node), frozenset())
+        moved = self.program.uses.moved[id(node)]
         mine = {n for n in moved if not values[n].lent}
         return tuple(
             replace(values[n], owned=self.own(values[n])) if n in mine else values[n]
