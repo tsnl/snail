@@ -300,7 +300,7 @@ class Program:
         match type_:
             case types.SpanType(element=element):
                 return self.release_array_function(element), self.read_word(value, 0)
-            case types.PrimitiveType(name="Text"):
+            case types.PrimitiveType(name="string"):
                 release = self.release_array_function(types.UINT8)
                 return release, self.read_word(value, 0)
             case types.FnType():
@@ -478,7 +478,7 @@ class Program:
 
     def release_array_function(self, element: types.Type) -> str:
         """The function that gives up one owner of a boxed array, which a
-        `&Arr<T, n>` and every span of it share. Its length is in the block."""
+        `&Arr(T, n)` and every span of it share. Its length is in the block."""
         name = f"@release Span<{types.describe(element, qualified=True)}>"
         box = lir.Local("box", self.pointer)
 
@@ -650,7 +650,7 @@ class Program:
         if self.pointer_box(type_) is not None:
             return self.pointer
         match type_:
-            case types.PrimitiveType(name="Text" | "Unit"):
+            case types.PrimitiveType(name="string" | "unit"):
                 return None
             case types.PrimitiveType(name=name):
                 return lir.Scalar(builtins.valtype(name, self.pointer.valtype))
@@ -857,7 +857,7 @@ class Program:
         each: lir.Expr,
         site: str,
     ) -> lir.Expr:
-        """`Span<T>.make(count, each)`: a span over a new boxed array of
+        """`Span(T).make(count, each)`: a span over a new boxed array of
         `count` values, the one at each index what a closure answers for it.
         This is the one way to an array whose length is known only when the
         program runs; the span owns the box."""
