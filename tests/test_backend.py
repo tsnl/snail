@@ -46,7 +46,6 @@ ARCHES: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
 
 class BackendTests(unittest.TestCase):
     def test_browser_runner(self) -> None:
-        bundle = dist.Bundle(Path("build/main.wasm"), Path("build/main.html"))
         serve = Mock(side_effect=KeyboardInterrupt)
         instance = SimpleNamespace(server_port=12345, serve_forever=serve)
         with (
@@ -56,7 +55,7 @@ class BackendTests(unittest.TestCase):
             patch.object(dist.webbrowser, "open") as open_browser,
             patch("builtins.print"),
         ):
-            self.assertEqual(dist.execute(bundle), 0)
+            self.assertEqual(dist.execute(Path("build/main"), "browser"), 0)
             server.assert_called_once()
             open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
             serve.assert_called_once()
@@ -2865,8 +2864,9 @@ class BackendTests(unittest.TestCase):
             ):
                 with self.subTest(path=path.name, arch=arch):
                     output = Path(directory) / arch / path.stem
-                    bundle = build(PARSER, Config(path, output, arch))
-                    self.assertEqual(run_bundle(bundle), outputs[path.stem])
+                    config = Config(path, output, arch)
+                    build(PARSER, config)
+                    self.assertEqual(run_bundle(config.output), outputs[path.stem])
 
     def test_each_stage_is_written_as_it_is_made(self) -> None:
         hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
@@ -2902,7 +2902,7 @@ class BackendTests(unittest.TestCase):
             redirect_stdout(stdout),
             redirect_stderr(stderr),
         ):
-            dist.serve_page(dist.Bundle(Path("Main.wasm"), Path("Main.html")))
+            dist.serve_page(Path("Main.html"))
         open_.assert_called_once_with("http://127.0.0.1:8000/Main.html")
         self.assertEqual(stdout.getvalue(), "")
         notice = "info[serving-page]: Serving http://127.0.0.1:8000/Main.html (Ctrl-C to stop)\n"
@@ -2919,29 +2919,30 @@ class BackendTests(unittest.TestCase):
             extern def print_utf8(text: Span(u8)) from "snail_runtime__print_utf8";
             """)
         assert NODE is not None
-        targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
-        for target in targets:
-            with tempfile.TemporaryDirectory() as directory:
-                files = {"main.snail": text}
-                bundle = build(PARSER, config_in(Path(directory), files, target=target))
-                command = (NODE, str(bundle.entry))
-                if target == "browser":
-                    runtime = bundle.entry.with_name("snail_runtime_browser.mjs")
-                    harness = (
-                        'const {readFile} = await import("node:fs/promises");'
-                        "globalThis.fetch = async url => new Response(await readFile(url));"
-                        "globalThis.document = {getElementById: () => ({append: text => process.stdout.write(text)}), createTextNode: text => text};"
-                        f"const {{instantiate}} = await import({str(runtime)!r});"
-                        f"(await instantiate({str(bundle.wasm)!r})).exports.main();"
+        with tempfile.TemporaryDirectory() as directory:
+            config = config_in(Path(directory), {"main.snail": text})
+            build(PARSER, config)
+            page = dist.entry(config.output, "browser")
+            self.assertIn('from "./snail_runtime_browser.mjs"', page.read_text())
+            runtime = page.with_name("snail_runtime_browser.mjs")
+            wasm = config.output.with_suffix(".wasm")
+            harness = (
+                'const {readFile} = await import("node:fs/promises");'
+                "globalThis.fetch = async url => new Response(await readFile(url));"
+                "globalThis.document = {getElementById: () => ({append: text => process.stdout.write(text)}), createTextNode: text => text};"
+                f"const {{instantiate}} = await import({str(runtime)!r});"
+                f"(await instantiate({str(wasm)!r})).exports.main();"
+            )
+            commands = {
+                "nodejs": (NODE, str(dist.entry(config.output, "nodejs"))),
+                "browser": (NODE, "--input-type=module", "-e", harness),
+            }
+            for target, command in commands.items():
+                with self.subTest(target=target):
+                    result = subprocess.run(
+                        command, capture_output=True, text=True, check=True
                     )
-                    command = (NODE, "--input-type=module", "-e", harness)
-                    self.assertIn(
-                        'from "./snail_runtime_browser.mjs"', bundle.entry.read_text()
-                    )
-                result = subprocess.run(
-                    command, capture_output=True, text=True, check=True
-                )
-                self.assertEqual(result.stdout, "héllo 🌍\ndone")
+                    self.assertEqual(result.stdout, "héllo 🌍\ndone")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.snail"
             path.write_text(text)
@@ -2952,16 +2953,14 @@ class BackendTests(unittest.TestCase):
                     "snail",
                     "build",
                     str(path),
-                    "--target",
-                    "nodejs",
                 ),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(
-                Path(result.stdout.strip()).with_name("hello.wasm").is_file()
-            )
+            bundle = Path(result.stdout.strip())
+            for name in ("hello.wasm", "main.mjs", "hello.html"):
+                self.assertTrue((bundle / name).is_file(), name)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_run_command(self) -> None:
@@ -3072,20 +3071,21 @@ def run(text: str, arch: vocab.Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
     with tempfile.TemporaryDirectory() as directory:
         config = config_in(Path(directory), {"main.snail": text}, arch)
-        return run_bundle(build(PARSER, config))
+        build(PARSER, config)
+        return run_bundle(config.output)
 
 
-def run_bundle(bundle: dist.Bundle) -> str:
-    """Run a Node bundle's program and answer its output. A program that ends
-    with a block allocated and not freed fails."""
+def run_bundle(output: Path) -> str:
+    """Run the program a bundle holds under Node and answer its output. A
+    program that ends with a block allocated and not freed fails."""
     assert NODE is not None
-    script = bundle.entry.with_name("checked.mjs")
+    script = output.with_name("checked.mjs")
     script.write_text(
         textwrap.dedent(f"""\
         import {{ readFile }} from "node:fs/promises";
         import {{ instantiate }} from "./snail_runtime_common.mjs";
 
-        const bytes = await readFile(new URL("./{bundle.wasm.name}", import.meta.url));
+        const bytes = await readFile(new URL("./{output.name}.wasm", import.meta.url));
         const instance = await instantiate(bytes, (text) => process.stdout.write(text));
         instance.exports.main();
         const live = instance.exports.snail_live_blocks();
@@ -3139,7 +3139,6 @@ def config_in(
     directory: Path,
     files: Mapping[str, str],
     arch: vocab.Arch = "wasm32",
-    target: vocab.Target = "nodejs",
     path: str = "main.snail",
 ) -> Config:
     """Write the files to the directory, and answer how to build the program
@@ -3147,7 +3146,7 @@ def config_in(
     for name, text in files.items():
         (directory / name).parent.mkdir(parents=True, exist_ok=True)
         (directory / name).write_text(textwrap.dedent(text))
-    return Config(directory / path, directory / "build", arch, target)
+    return Config(directory / path, directory / "build", arch)
 
 
 PARSER = Parser()

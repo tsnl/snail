@@ -28,9 +28,14 @@ def main() -> None:
             case "fmt":
                 format_files(parser, cast(list[Path], args.paths))
             case "build":
-                print(build(parser, config_of(args)).entry)
+                config = config_of(args)
+                build(parser, config)
+                print(config.output_directory)
             case "run":
-                raise SystemExit(dist.execute(build(parser, config_of(args))))
+                config = config_of(args)
+                build(parser, config)
+                target = cast(vocab.Target, args.target)
+                raise SystemExit(dist.execute(config.output, target))
     except UserError as error:
         feedback.print(error.message, id=error.id, loc=error.loc)
         raise SystemExit(1) from None
@@ -49,9 +54,16 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
         " or format Snail sources."
     )
     commands = command_line.add_subparsers(dest="command", required=True)
-    for command in ("build", "run"):
-        help_ = f"{command.capitalize()} a Snail program"
-        configure_arguments(commands.add_parser(command, help=help_))
+    building = commands.add_parser("build", help="Build a Snail program")
+    configure_arguments(building)
+    running = commands.add_parser("run", help="Run a Snail program")
+    configure_arguments(running)
+    running.add_argument(
+        "--target",
+        choices=("nodejs", "browser"),
+        default="nodejs",
+        help="run it under NodeJS, or serve its page to a browser",
+    )
     formatting = commands.add_parser("fmt", help="Format Snail sources in place")
     formatting.add_argument("paths", nargs="+", type=Path, help="Snail source file")
     return command_line.parse_args(argv)
@@ -63,7 +75,6 @@ def config_of(args: argparse.Namespace) -> Config:
         path,
         default_output_directory(path),
         cast(vocab.Arch, args.arch),
-        cast(vocab.Target, args.target),
     )
 
 
@@ -81,9 +92,6 @@ def format_files(parser: Parser, paths: list[Path]) -> None:
 
 def configure_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("path", type=Path, help="Snail source file with a main")
-    command.add_argument(
-        "--target", choices=("nodejs", "browser"), default=Config.target
-    )
     command.add_argument(
         "--arch",
         choices=("wasm32", "wasm64"),

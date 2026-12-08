@@ -42,7 +42,6 @@ class Config:
     path: Path
     output_directory: Path
     arch: vocab.Arch = "wasm32"
-    target: vocab.Target = "nodejs"
 
     @property
     def output(self) -> Path:
@@ -61,9 +60,9 @@ class Stages:
     wat: str
 
 
-def build(parser: Parser, config: Config) -> dist.Bundle:
+def build(parser: Parser, config: Config) -> None:
     compile_program(parser, config)
-    return dist.build(config.output, config.target)
+    dist.build(config.output)
 
 
 def compile_program(parser: Parser, config: Config) -> Stages:

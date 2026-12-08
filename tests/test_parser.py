@@ -1098,7 +1098,8 @@ class ParserTests(unittest.TestCase):
         for refused in (
             command[:-1],
             [*command, "--emit", "ast"],
-            [*command, "--target", "node"],
+            # Every build is for both targets; only `run` takes one.
+            [*command, "--target", "browser"],
             [*command, "--runtime-wasm", "runtime.wasm"],
             [sys.executable, "-m", "snail", str(path)],
         ):
@@ -1121,7 +1122,7 @@ class ParserTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 output = Path("build/snail") / f"example.part-{digest}"
-                self.assertEqual(result.stdout.strip(), str(output / "main.mjs"))
+                self.assertEqual(result.stdout.strip(), str(output))
                 # A stage's file is the whole stem, `.part` too, and its suffix.
                 suffixes = (".ast", ".hir", ".mir", ".lir", ".wat", ".wasm")
                 stages = {f"example.part{s}" for s in suffixes}

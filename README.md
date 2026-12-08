@@ -23,18 +23,20 @@ starts at that file's own `main`, `def main(): unit = ...;`, which takes nothing
 ```sh
 uv run snail build examples/hello_world.snail
 uv run snail run examples/hello_world.snail
-uv run snail build examples/hello_world.snail --target browser
+uv run snail run examples/hello_world.snail --target browser
 uv run snail run examples/hello_world.snail --arch wasm64
 ```
 
-Outputs are written under `build/snail/<stem>-<digest>/`, named by the source
-file's stem and a digest of its path. `build` prints the generated entry
-point. `run` builds and executes NodeJS bundles, or serves browser bundles over
-localhost and opens the browser (Ctrl-C to stop). Targets are `nodejs` (the
-default) and `browser`. `--arch` says how wide an address is: `wasm32` (the
-default) or `wasm64`. A build empties its output directory, and writes each
-stage's output there as the stage is made, so a failure leaves only those before
-it: `<stem>.ast` for every module of the program, `<stem>.hir`, `<stem>.mir`,
+`build` writes a bundle to a directory of the program's own,
+`build/snail/<stem>-<digest>/`, named by the source file's stem and a digest of
+its path, and prints the directory. The bundle is `<stem>.wasm`, the runtime,
+and an entry point for each target: `main.mjs` for NodeJS and `<stem>.html` for
+a browser. `run` builds the bundle and runs it under NodeJS, or with
+`--target browser` serves the page over localhost and opens the browser (Ctrl-C
+to stop). `--arch` says how wide an address is: `wasm32` (the default) or
+`wasm64`. A build empties its output directory, and writes each stage's output
+there as the stage is made, so a failure leaves only those before it:
+`<stem>.ast` for every module of the program, `<stem>.hir`, `<stem>.mir`,
 `<stem>.lir` and `<stem>.wat`.
 
 ## Format
@@ -416,6 +418,6 @@ Binaryen and Node on `PATH`; otherwise those integration tests are skipped.
 `src/snail/snail_runtime_common.mjs` instantiates a program and supplies its
 one import, writing text out, which it reads straight from the program's memory.
 `snail_runtime_nodejs.mjs` and `snail_runtime_browser.mjs` load the
-module and write output for their platform. A bundle copies the common module and
-its target's, and starts the program from `main.mjs` (NodeJS) or an inline script
-in `<stem>.html` (browser).
+module and write output for their platform. A bundle copies all three, and
+starts the program from `main.mjs` (NodeJS) or an inline script in
+`<stem>.html` (a browser).
