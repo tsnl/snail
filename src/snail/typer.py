@@ -30,6 +30,8 @@ from .scopes import (
     resolve_result_type,
     resolve_type,
     type_names_mentioned,
+    type_parameter,
+    with_rigid_parameters,
 )
 
 __all__ = [
@@ -736,8 +738,7 @@ class Typer:
             d, {**impl_scope, "Self": self_type}, impl.module
         ):
             return
-        context = self.context
-        scope = context.with_rigid_parameters(visible, trait.module, required.formals)
+        scope = with_rigid_parameters(visible, trait.module, required.formals)
         must = f"{d.name} must take {spell_signature(required, scope)}"
         message = f"{must} to implement {trait.name}"
         raise TypeCheckError(d.loc, "signature-mismatch", message)
@@ -762,7 +763,7 @@ class Typer:
     def parameter_by_position(
         self, formal: ast.Formal, index: int, module: types.Module
     ) -> types.ParamType:
-        bounds = self.context.type_parameter(formal, module).bounds
+        bounds = type_parameter(formal, module).bounds
         ordered = tuple(sorted(bounds, key=lambda b: b.qualified))
         return types.ParamType(f"#{index}", ordered)
 

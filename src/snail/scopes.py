@@ -30,6 +30,9 @@ __all__ = [
     "round_up",
     "trait_named",
     "type_names_mentioned",
+    "type_parameter",
+    "with_rigid_parameters",
+    "with_supertraits",
 ]
 
 
@@ -89,46 +92,6 @@ class Context:
     enum_cases: dict[
         types.EnumType, tuple[tuple[str, tuple[types.Field, ...]], ...]
     ] = field(default_factory=dict)
-
-    def type_parameter(
-        self, formal: ast.Formal, module: types.Module
-    ) -> types.ParamType:
-        require_free_type_name(formal.name, formal.loc)
-        if formal.type is not None:
-            return const_parameter(formal, formal.type)
-        bounds = tuple(trait_named(b, module.visible) for b in formal.bounds)
-        closure = dict.fromkeys(
-            b for bound in bounds for b in self.with_supertraits(bound)
-        )
-        return types.ParamType(formal.name, tuple(closure))
-
-    def rigid_parameters(
-        self, scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
-    ) -> dict[str, types.ParamType]:
-        for formal in formals:
-            if formal.name in scope:
-                raise TypeCheckError(
-                    formal.loc,
-                    "duplicate-name",
-                    f"{formal.name} already names a type here; a type parameter"
-                    " cannot take its name",
-                )
-        return {f.name: self.type_parameter(f, module) for f in formals}
-
-    def with_supertraits(self, trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
-        return (trait, *self.supertraits(trait))
-
-    def supertraits(self, trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
-        found: dict[types.TraitDecl, None] = {}
-        pending = [trait_named(n, trait.module.visible) for n in trait.node.supers]
-        while pending:
-            super_ = pending.pop()
-            if super_ is not trait and super_ not in found:
-                found[super_] = None
-                pending.extend(
-                    trait_named(n, super_.module.visible) for n in super_.node.supers
-                )
-        return tuple(found)
 
     def caller_declaration(self, method: Method) -> ast.Def:
         """The declaration a caller checks against: a trait's, when it has one."""
@@ -419,7 +382,7 @@ class Context:
         assert trait is not None
         if trait is pod and impl.module is not pod.module:
             self.require_pod(impl, receiver)
-        for super_ in self.supertraits(trait):
+        for super_ in supertraits(trait):
             if not self.implements(receiver, super_):
                 raise TypeCheckError(
                     impl.node.loc,
@@ -459,13 +422,8 @@ class Context:
             case types.PrimitiveType() | types.ParamType() | types.LengthType():
                 pass
 
-    def with_rigid_parameters(
-        self, scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
-    ) -> Scope:
-        return {**scope, **self.rigid_parameters(scope, module, formals)}
-
     def rigid_impl_type(self, impl: types.ImplDecl) -> types.Type:
-        scope = self.with_rigid_parameters(
+        scope = with_rigid_parameters(
             impl.module.visible, impl.module, impl.node.formals
         )
         return resolve_type(impl.node.type, scope)
@@ -698,7 +656,7 @@ class Context:
         self, module: types.Module, node: ast.Struct | ast.Enum
     ) -> types.StructType | types.EnumType:
         declaration = module.visible[node.name]
-        formals = self.rigid_parameters(module.visible, module, node.formals)
+        formals = rigid_parameters(module.visible, module, node.formals)
         arguments = tuple(formals.values())
         if isinstance(declaration, types.StructDecl):
             return types.StructType(declaration, arguments)
@@ -1290,6 +1248,57 @@ def all_equal(pairs: tuple[tuple[ast.Expr, ast.Expr], ...], loc: Loc) -> ast.Exp
         tests[1:],
         tests[0],
     )
+
+
+#
+# Type parameters
+#
+
+
+def with_rigid_parameters(
+    scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
+) -> Scope:
+    return {**scope, **rigid_parameters(scope, module, formals)}
+
+
+def rigid_parameters(
+    scope: Scope, module: types.Module, formals: tuple[ast.Formal, ...]
+) -> dict[str, types.ParamType]:
+    for formal in formals:
+        if formal.name in scope:
+            raise TypeCheckError(
+                formal.loc,
+                "duplicate-name",
+                f"{formal.name} already names a type here; a type parameter"
+                " cannot take its name",
+            )
+    return {f.name: type_parameter(f, module) for f in formals}
+
+
+def type_parameter(formal: ast.Formal, module: types.Module) -> types.ParamType:
+    require_free_type_name(formal.name, formal.loc)
+    if formal.type is not None:
+        return const_parameter(formal, formal.type)
+    bounds = tuple(trait_named(b, module.visible) for b in formal.bounds)
+    closure = dict.fromkeys(b for bound in bounds for b in with_supertraits(bound))
+    return types.ParamType(formal.name, tuple(closure))
+
+
+def with_supertraits(trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
+    return (trait, *supertraits(trait))
+
+
+def supertraits(trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
+    found: dict[types.TraitDecl, None] = {}
+    pending = [trait_named(n, trait.module.visible) for n in trait.node.supers]
+    while pending:
+        super_ = pending.pop()
+        if super_ is not trait and super_ not in found:
+            found[super_] = None
+            pending.extend(
+                trait_named(n, super_.module.visible) for n in super_.node.supers
+            )
+    return tuple(found)
 
 
 #

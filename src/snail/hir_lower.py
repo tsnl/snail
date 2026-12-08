@@ -21,6 +21,8 @@ from .scopes import (
     Scope,
     require_unique_names,
     resolve_type,
+    with_rigid_parameters,
+    with_supertraits,
 )
 from .typer import (
     Parts,
@@ -111,12 +113,12 @@ class Program:
     def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
         trait = module.visible[node.name]
         assert isinstance(trait, types.TraitDecl)
-        self_type = types.ParamType("Self", self.context.with_supertraits(trait))
+        self_type = types.ParamType("Self", with_supertraits(trait))
         self.lower_defs(node.body, module.visible, self_type, trait.qualified, module)
 
     def lower_impl(self, impl: types.ImplDecl) -> None:
         context, module, node = self.context, impl.module, impl.node
-        scope = context.with_rigid_parameters(module.visible, module, node.formals)
+        scope = with_rigid_parameters(module.visible, module, node.formals)
         self_type = context.resolve_bounded_type(node.type, scope)
         Typer(context, module).visit_impl(impl, self_type, scope)
         via = f" as {impl.trait.qualified}" if impl.trait is not None else ""
@@ -126,9 +128,7 @@ class Program:
     def lower_functions(self, module: types.Module) -> None:
         """A module's functions, which take no receiver and see no `Self`."""
         for d in module.node.functions:
-            scope = self.context.with_rigid_parameters(
-                module.visible, module, d.formals
-            )
+            scope = with_rigid_parameters(module.visible, module, d.formals)
             function = self.lower_def(d, scope, types.UNIT, module.name, module)
             self.functions[d] = function
 
@@ -141,7 +141,7 @@ class Program:
         module: types.Module,
     ) -> None:
         for d in defs:
-            scope = self.context.with_rigid_parameters(
+            scope = with_rigid_parameters(
                 {**enclosing, "Self": self_type}, module, d.formals
             )
             self.functions[d] = self.lower_def(d, scope, self_type, owner, module)
