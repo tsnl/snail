@@ -469,14 +469,17 @@ class Typer:
     #
 
     def receiver_method(
-        self, node: ast.MethodCallExpr, receiver: types.Type
+        self,
+        node: ast.MethodCallExpr,
+        receiver: types.Type,
+        trait: types.TraitDecl | None = None,
     ) -> tuple[types.Type, Method | Builtin | Cast | None]:
         """A method of the box itself, or else of what it holds, and the
         type it was found for."""
-        found = self.find_method(receiver, node.method, node.loc)
+        found = self.find_method(receiver, node.method, node.loc, trait)
         while found is None and isinstance(receiver, types.BoxType):
             receiver = receiver.element
-            found = self.find_method(receiver, node.method, node.loc)
+            found = self.find_method(receiver, node.method, node.loc, trait)
         return receiver, found
 
     def trait_call(

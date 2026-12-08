@@ -2723,8 +2723,8 @@ class BackendTests(unittest.TestCase):
                 def both(value: T): string = A.name(value).concat(B.name(value));
             }
             """)
-        body = '{ show(fmt("{}{}{}", A.name(S {}), B.name(S {}), G.both(S {}))); show(A.twice(S {}, 7)); show(A.twice(S {}, 8)) }'
-        self.assertEqual(run(main_program(body, declarations)), "abab\n7\n8\n")
+        body = '{ show(fmt("{}{}{}", A.name(S {}), B.name(S {}), G.both(S {}))); show(A.twice(S {}, 7)); show(A.twice(S {}, 8)); show(B.name(&S {})) }'
+        self.assertEqual(run(main_program(body, declarations)), "abab\n7\n8\nb\n")
         failures = {
             "show(S {}.name())": "ambiguous-method",
             "show(A.name())": "receiver-mismatch",

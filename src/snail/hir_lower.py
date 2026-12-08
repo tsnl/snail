@@ -710,15 +710,10 @@ class Body:
         receiver names says which."""
         typer, named = self.typer, self.head(node.receiver)
         match named:
-            case None:
-                receiver = self.expr(node.receiver)
-                owner, found = typer.receiver_method(node, receiver.type)
-                return self.method_call(owner, found, receiver, node, expected)
-            case types.TraitDecl():
-                call = typer.trait_call(node, named)
+            case None | types.TraitDecl():
+                call = node if named is None else typer.trait_call(node, named)
                 receiver = self.expr(call.receiver)
-                owner = receiver.type
-                found = typer.find_method(owner, call.method, call.loc, named)
+                owner, found = typer.receiver_method(call, receiver.type, named)
                 return self.method_call(owner, found, receiver, call, expected)
             case types.StructDecl() | types.EnumDecl():
                 # A generic type named alone has no methods.
