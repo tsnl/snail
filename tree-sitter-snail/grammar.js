@@ -23,7 +23,7 @@ export default grammar({
     // precedence. The shape of the rules settles every choice.
     conflicts: _ => [],
 
-    // Formers delimit definitions and expressions even without newlines.
+    // A keyword is never an identifier.
     reserved: {
         global: _ => [
             "struct", "enum", "trait", "impl", "for", "def", "let", "self",
@@ -47,7 +47,8 @@ export default grammar({
         //
 
         // Each file is a module. `export { Point }` exports Point's bundle:
-        // the declaration and its impls. A def is exported by its name.
+        // the declaration and its impls. A function or a const is exported
+        // alone.
         export: $ => seq("export", "{", comma(field("name", $.identifier)), "}"),
 
         // `import { geo.points { Point } }` reads geo/points.snail.
@@ -434,8 +435,9 @@ export default grammar({
         // Terminals
         //
 
-        // Identifiers start with a letter or underscore, as in the skeleton.
-        // Underscores alone are a hole.
+        // An identifier has a letter, and starts with it or with an
+        // underscore; an underscore followed by nothing but digits and
+        // underscores is a hole.
         identifier: _ => /(_[0-9_]*)?[A-Za-z][a-zA-Z0-9_]*/,
         hole: _ => /_[0-9_]*/,
 
