@@ -1499,18 +1499,17 @@ class Body:
         return tuple(map(self.stored, nodes))
 
     def box_expr(self, node: mir.Box) -> Typed:
-        """`&E.C { .. }` and `&S { .. }` are built where their box keeps them."""
+        """`&E.C { .. }`, `&S { .. }` and `&{ .. }` are built where their box
+        keeps them."""
         lowerer, type_, operand = self.lowerer, self.type_of(node), node.operand
         assert isinstance(type_, types.BoxType)
         match operand:
             case mir.Case(values=values):
                 stored = self.all_stored(values)
                 return lowerer.visit_boxed_case_expr(type_, operand, stored)
-            case mir.Record(chosen=chosen, values=values) if isinstance(
-                type_.element, types.StructType
-            ):
+            case mir.Record(chosen=chosen, values=values):
                 return lowerer.visit_boxed_fields(
-                    type_, type_.element, chosen, self.all_stored(values)
+                    type_, chosen, self.all_stored(values)
                 )
             case _:
                 return lowerer.visit_box_expr(type_, self.stored(operand))
@@ -1890,16 +1889,16 @@ class Lowerer:
     def visit_boxed_fields(
         self,
         type_: types.BoxType,
-        struct: types.StructType,
         chosen: tuple[int, ...],
         values: tuple[Typed, ...],
     ) -> Typed:
-        program, context = self.program, self.context
-        header = program.box_header_bytes(struct)
+        program, element = self.program, type_.element
+        header = program.box_header_bytes(element)
         box = self.slots.local(program.pointer)
-        stores = self.field_stores(context.fields(struct), chosen, values, box, header)
+        fields = self.context.fields(element)
+        stores = self.field_stores(fields, chosen, values, box, header)
         fill = (program.write_word(box, 0, 1), *stores_to_make(stores))
-        return Typed(self.filled_box(box, struct, fill), type_)
+        return Typed(self.filled_box(box, element, fill), type_)
 
     def visit_boxed_case_expr(
         self,
