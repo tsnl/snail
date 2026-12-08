@@ -27,8 +27,8 @@ from .scopes import (
     with_supertraits,
 )
 from .typer import (
+    Callee,
     Parts,
-    Signature,
     Typer,
     WrittenCase,
     boxed_hint,
@@ -597,10 +597,10 @@ class Body:
                 return self.case_expr(case, expected)
             case _:
                 pass
-        signature = self.typer.construction_signature(node, expected, self.scope)
+        callee = self.typer.construction_callee(node, expected, self.scope)
         written = tuple(f.value for f in node.fields)
-        values, signature = self.arguments_in_turn(signature, written)
-        type_ = self.typer.visit_construction_expr(node, signature, types_of(values))
+        values, callee = self.arguments_in_turn(callee, written)
+        type_ = self.typer.visit_construction_expr(node, callee, types_of(values))
         return self.record(node, type_, values)
 
     def record(
@@ -614,10 +614,10 @@ class Body:
         return hir.Record(loc=node.loc, type=type_, chosen=chosen, values=values)
 
     def case_expr(self, case: WrittenCase, expected: types.Type | None) -> hir.Expr:
-        signature = self.typer.case_signature(case, expected, self.scope)
+        callee = self.typer.case_callee(case, expected, self.scope)
         written = tuple(f.value for f in case.fields)
-        values, signature = self.arguments_in_turn(signature, written)
-        parts = self.typer.visit_case_expr(case, signature, types_of(values))
+        values, callee = self.arguments_in_turn(callee, written)
+        parts = self.typer.visit_case_expr(case, callee, types_of(values))
         assert parts.tag is not None
         return hir.Case(
             loc=case.loc,
@@ -732,7 +732,7 @@ class Body:
 
     def called(
         self,
-        callee: Method | Builtin,
+        method: Method | Builtin,
         receiver: hir.Expr | None,
         node: ast.MethodCallExpr,
         expected: types.Type | None,
@@ -741,19 +741,19 @@ class Body:
         to, which the builtin already holds."""
         typer, loc = self.typer, node.loc
         given = () if receiver is None else (receiver,)
-        if isinstance(callee, Builtin):
-            written = () if callee.name == "cast" else node.arguments
+        if isinstance(method, Builtin):
+            written = () if method.name == "cast" else node.arguments
             arguments = tuple(
                 self.expr(a, parameter)
-                for a, parameter in zip(written, callee.params, strict=True)
+                for a, parameter in zip(written, method.params, strict=True)
             )
-            result = typer.visit_builtin_call(written, callee, types_of(arguments))
+            result = typer.visit_builtin_call(written, method, types_of(arguments))
             return hir.MethodCall(
-                loc=loc, type=result, method=callee, arguments=given + arguments
+                loc=loc, type=result, method=method, arguments=given + arguments
             )
-        signature = typer.method_signature(callee, node, expected, self.scope)
-        arguments, signature = self.arguments_in_turn(signature, node.arguments)
-        call = typer.visit_method_call(node, callee, signature, types_of(arguments))
+        callee = typer.method_callee(method, node, expected)
+        arguments, callee = self.arguments_in_turn(callee, node.arguments)
+        call = typer.visit_method_call(node, method, callee, types_of(arguments))
         return hir.MethodCall(
             loc=loc,
             type=call.result,
@@ -763,13 +763,13 @@ class Body:
         )
 
     def arguments_in_turn(
-        self, signature: Signature, nodes: tuple[ast.Expr, ...]
-    ) -> tuple[tuple[hir.Expr, ...], Signature]:
+        self, callee: Callee, nodes: tuple[ast.Expr, ...]
+    ) -> tuple[tuple[hir.Expr, ...], Callee]:
         values: list[hir.Expr] = []
         for index, node in enumerate(nodes):
-            values.append(self.expr(node, signature.expected_argument_type(index)))
-            signature = signature.with_argument_type(index, values[-1].type)
-        return tuple(values), signature
+            values.append(self.expr(node, callee.expected_argument_type(index)))
+            callee = callee.with_argument_type(index, values[-1].type, node.loc)
+        return tuple(values), callee
 
     def resolve_type(self, node: ast.Expr) -> types.Type:
         return self.typer.context.resolve_bounded_type(node, self.scope)

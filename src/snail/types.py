@@ -9,7 +9,7 @@ declarations compare by identity, so types are nominal.
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from functools import partial, reduce
+from functools import partial
 
 from . import ast, vocab
 
@@ -47,6 +47,7 @@ __all__ = [
     "instantiation",
     "is_closed",
     "is_length",
+    "parameter_names",
     "parts",
     "record_type",
 ]
@@ -92,7 +93,14 @@ def describe(type_: Type, qualified: bool = False) -> str:
 
 def is_closed(type_: Type) -> bool:
     """Whether a type mentions no type parameter."""
-    return not isinstance(type_, ParamType) and all(map(is_closed, parts(type_)))
+    return not parameter_names(type_)
+
+
+def parameter_names(type_: Type) -> frozenset[str]:
+    """The names of the type parameters a type mentions."""
+    if isinstance(type_, ParamType):
+        return frozenset((type_.name,))
+    return frozenset[str]().union(*map(parameter_names, parts(type_)))
 
 
 def is_length(type_: Type) -> bool:
@@ -155,20 +163,42 @@ def instantiate(type_: Type, arguments: Mapping[str, Type]) -> Type:
 
 def instantiation(
     pattern: Type, actual: Type, bound: Mapping[str, Type]
-) -> Mapping[str, Type]:
+) -> Mapping[str, Type] | None:
     """What each type parameter of a pattern stands for in a type of the
-    pattern's shape, for `instantiate` to put in its place: the first place
-    a parameter is met binds it, to a length when it is a const parameter."""
+    pattern's shape, for `instantiate` to put in its place, or None for a
+    type of another shape. The first place a parameter is met binds it, to a
+    length when it is a const parameter; one `bound` holds stays as it is."""
     match pattern:
-        case ParamType(name=name) if name not in bound and (
-            pattern.const == is_length(actual)
-        ):
-            return {**bound, name: actual}
-        case _ if type(pattern) is type(actual):
-            pairs = zip(parts(pattern), parts(actual), strict=False)
-            return reduce(lambda acc, pair: instantiation(*pair, acc), pairs, bound)
-        case _:
+        case ParamType(name=name) if name in bound:
             return bound
+        case ParamType(name=name):
+            return (
+                {**bound, name: actual} if pattern.const == is_length(actual) else None
+            )
+        case _ if not same_shape(pattern, actual):
+            return None
+        case _:
+            found = bound
+            for part, given in zip(parts(pattern), parts(actual), strict=True):
+                found = instantiation(part, given, found)
+                if found is None:
+                    return None
+            return found
+
+
+def same_shape(pattern: Type, actual: Type) -> bool:
+    """Whether two types differ at most in their parts."""
+    match pattern, actual:
+        case StructType() | EnumType(), StructType() | EnumType():
+            return pattern.declaration is actual.declaration
+        case RecordType(), RecordType():
+            return [f.name for f in pattern.fields] == [f.name for f in actual.fields]
+        case FnType(), FnType():
+            return len(pattern.params) == len(actual.params)
+        case ArrayType() | SpanType() | BoxType(), _:
+            return type(pattern) is type(actual)
+        case _:
+            return pattern == actual
 
 
 type Type = (

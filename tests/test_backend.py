@@ -363,6 +363,16 @@ class BackendTests(unittest.TestCase):
                 "def L(T: Type) := enum { E, N { value: T } }; def main(): unit = { let x = L.E; () };",
                 "cannot-infer",
             ),
+            # An argument of another shape than its parameter is no type
+            # the parameter's type parameters could stand for.
+            (
+                "def Pair(A: Type, B: Type) := struct { a: A, b: B }; def Other(A: Type, B: Type) := struct { a: A, b: B }; for[T: Type] def f(p: Pair(T, T)): T = p.a; def main(): unit = { let q = f(Other { a = 1, b = 2 }); () };",
+                "type-mismatch",
+            ),
+            (
+                "for[T: Type] def f(p: &T): unit = (); def main(): unit = f(1);",
+                "type-mismatch",
+            ),
             (
                 "def main(): unit = { let f = |x| x; () };",
                 "missing-annotation",
@@ -2729,6 +2739,19 @@ class BackendTests(unittest.TestCase):
             """)
         body = "{ show(G.twice(S { n = 2 })); show(S { n = 2 }.map(|x: i32| x + 1)) }"
         self.assertEqual(run(main_program(body, declarations)), "s!s\n3\n")
+        # A method's own type parameter may have the name of its caller's.
+        declarations = textwrap.dedent("""\
+            def Pair(A: Type, B: Type) := struct { a: A, b: B };
+            for[T: Type]
+            impl Pair(T, T) {
+                for[U: Type]
+                def with(self, x: U): Pair(T, U) = Pair { a = self.a, b = x };
+            }
+            for[U: Type]
+            def g(p: Pair(U, U), x: i32): Pair(U, i32) = p.with(x);
+            """)
+        body = "{ let q = g(Pair { a = true, b = false }, 3); show(q.a); show(q.b) }"
+        self.assertEqual(run(main_program(body, declarations)), "true\n3\n")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_boxes(self) -> None:

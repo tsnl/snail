@@ -21,7 +21,6 @@ __all__ = [
     "Layout",
     "Method",
     "Scope",
-    "bind_type_parameters",
     "declare",
     "function_method",
     "impl_owner",
@@ -31,6 +30,7 @@ __all__ = [
     "resolve_type",
     "rigid_declared_type",
     "round_up",
+    "signature_scope",
     "trait_named",
     "type_names_mentioned",
     "type_parameter",
@@ -51,6 +51,8 @@ type Named = types.Declaration | types.ConstDecl | types.FunctionDecl
 type Cases = tuple[tuple[str, tuple[types.Field, ...]], ...]
 
 type Owner = types.Declaration | Literal["builtin types"]
+
+type Home = types.ImplDecl | types.TraitDecl | types.Module
 
 
 def declare(parsed: tuple[ast.Module, ...], pointer: lir.Scalar) -> Context:
@@ -309,14 +311,12 @@ class Context:
         """Bind the impl's type parameters to the receiver, or answer None
         where the impl does not apply: a bound the bindings do not satisfy
         makes it so."""
-        formals, bound = impl.node.formals, types.instantiation(impl.head, receiver, {})
-        if any(f.name not in bound for f in formals):
-            return None
-        if types.instantiate(impl.head, bound) != receiver:
+        bound = types.instantiation(impl.head, receiver, {})
+        if bound is None or types.instantiate(impl.head, bound) != receiver:
             return None
         if not self.bounds_hold(impl, bound):
             return None
-        return tuple((f.name, bound[f.name]) for f in formals)
+        return tuple((f.name, bound[f.name]) for f in impl.node.formals)
 
     def bounds_hold(
         self,
@@ -605,7 +605,7 @@ class Method:
 
     receiver: types.Type
     node: ast.Def
-    home: types.ImplDecl | types.TraitDecl | types.Module
+    home: Home
     bindings: tuple[tuple[str, types.Type], ...]
 
     @property
@@ -1191,6 +1191,22 @@ def with_rigid_parameters(
     return {**scope, **rigid_parameters(scope, module, formals)}
 
 
+def signature_scope(home: Home, node: ast.Def) -> Scope:
+    """What names mean in a method's signature and body: what its module
+    sees, its impl's type parameters and its own, and `Self`, which in a
+    trait is whatever type has the trait."""
+    match home:
+        case types.Module():
+            module, enclosing = home, home.visible
+        case types.TraitDecl(module=module):
+            self_type = types.ParamType("Self", with_supertraits(home))
+            enclosing = {**module.visible, "Self": self_type}
+        case types.ImplDecl(module=module):
+            formals = rigid_parameters(module.visible, module, home.node.formals)
+            enclosing = {**module.visible, **formals, "Self": home.head}
+    return with_rigid_parameters(enclosing, module, node.formals)
+
+
 def rigid_declared_type(
     module: types.Module, node: ast.Struct | ast.Enum
 ) -> types.StructType | types.EnumType:
@@ -1383,66 +1399,6 @@ def require_kinds(
             wants = "a length" if formal.type is not None else "a type"
             message = f"{formal.name} takes {wants}, not {types.describe(argument)}"
             raise TypeCheckError(loc, "type-mismatch", message)
-
-
-def bind_type_parameters(
-    pattern: ast.Expr,
-    actual: types.Type,
-    formals: frozenset[str],
-    bound: Mapping[str, types.Type],
-) -> Mapping[str, types.Type]:
-    """What a written type's parameters stand for in a type that matches it."""
-    match pattern, actual:
-        case ast.NameExpr(name=name), _ if name in formals:
-            return bound if name in bound else {**bound, name: actual}
-        case ast.ParenExpr(value=ast.Expr() as value), _:
-            return bind_type_parameters(value, actual, formals, bound)
-        case ast.CallExpr(
-            callee=ast.NameExpr(name="Arr"), arguments=(element, length)
-        ), types.ArrayType():
-            return bind_all(
-                (element, length), (actual.element, actual.length), formals, bound
-            )
-        case ast.CallExpr(
-            callee=ast.NameExpr(name="Span"), arguments=(element,)
-        ), types.SpanType():
-            return bind_type_parameters(element, actual.element, formals, bound)
-        case ast.CallExpr(arguments=patterns), types.StructType(
-            arguments=actuals
-        ) | types.EnumType(arguments=actuals) if len(patterns) == len(actuals):
-            return bind_all(patterns, actuals, formals, bound)
-        case ast.UnaryExpr(operator="&", operand=element), types.BoxType():
-            return bind_type_parameters(element, actual.element, formals, bound)
-        case ast.FnType(params=params, result=result), types.FnType() if len(
-            params
-        ) == len(actual.params):
-            return bind_all(
-                (*params, result), (*actual.params, actual.result), formals, bound
-            )
-        case ast.RecordType(fields=fields), types.RecordType():
-            field_types = {f.name: f.type for f in actual.fields}
-            written = tuple(p for p in fields if p.name in field_types)
-            return bind_all(
-                tuple(p.type for p in written),
-                tuple(field_types[p.name] for p in written),
-                formals,
-                bound,
-            )
-        case _:
-            return bound
-
-
-def bind_all(
-    patterns: tuple[ast.Expr, ...],
-    actuals: tuple[types.Type, ...],
-    formals: frozenset[str],
-    bound: Mapping[str, types.Type],
-) -> Mapping[str, types.Type]:
-    return reduce(
-        lambda acc, pair: bind_type_parameters(pair[0], pair[1], formals, acc),
-        zip(patterns, actuals, strict=True),
-        bound,
-    )
 
 
 #

@@ -22,22 +22,22 @@ from .scopes import (
     Context,
     Method,
     Scope,
-    bind_type_parameters,
     impl_owner,
     lookup_type,
     require_unique_names,
     resolve_result_type,
     resolve_type,
-    type_names_mentioned,
+    rigid_declared_type,
+    signature_scope,
     type_parameter,
     with_rigid_parameters,
 )
 
 __all__ = [
     "Call",
+    "Callee",
     "Operation",
     "Parts",
-    "Signature",
     "Typer",
     "WrittenCase",
     "boxed_hint",
@@ -312,78 +312,78 @@ class Typer:
         )
         return types.record_type(fields)
 
-    def construction_signature(
+    def construction_callee(
         self, node: ast.ConstructionExpr, expected: types.Type | None, scope: Scope
-    ) -> Signature:
-        declaration, bound = self.constructed_declaration(node.type, expected, scope)
+    ) -> Callee:
+        declaration, seed = self.constructed_declaration(node.type, expected, scope)
         if not isinstance(declaration, types.StructDecl):
             raise TypeCheckError(
                 node.loc, "not-a-struct", "only a struct can be constructed"
             )
-        declared = tuple(f.declaration for f in declaration.node.field_list)
+        type_ = rigid_declared_type(declaration.module, declaration.node)
+        declared = self.context.fields(type_)
         if fields_differ(node.fields, declared):
             message = "construction must give exactly the declared fields"
             raise TypeCheckError(node.loc, "field-mismatch", message)
-        return constructor_signature(declaration, declared, node.fields, bound)
+        return constructor_callee(type_, declared, node.fields).seeded(seed)
 
     def visit_construction_expr(
         self,
         node: ast.ConstructionExpr,
-        signature: Signature,
+        callee: Callee,
         values: tuple[types.Type, ...],
     ) -> types.StructType:
-        type_ = signature.result_type(node.loc)
+        type_ = callee.result_type(node.loc)
         assert isinstance(type_, types.StructType)
         self.context.require_type_bounds(type_, node.loc)
-        signature.expect_argument_types(tuple(f.value for f in node.fields), values)
+        callee.expect_argument_types(tuple(f.value for f in node.fields), values)
         return type_
 
-    def case_signature(
+    def case_callee(
         self, case: WrittenCase, expected: types.Type | None, scope: Scope
-    ) -> Signature:
-        declaration, bound = self.case_enum(case, expected, scope)
-        found = next((c for c in declaration.node.cases if c.name == case.name), None)
-        if found is None:
+    ) -> Callee:
+        declaration, seed = self.case_enum(case, expected, scope)
+        type_ = rigid_declared_type(declaration.module, declaration.node)
+        assert isinstance(type_, types.EnumType)
+        cases = dict(self.context.cases(type_))
+        if case.name not in cases:
             message = f"{declaration.name} has no case {case.name}"
             raise TypeCheckError(case.loc, "missing-case", message)
-        declared = tuple(f.declaration for f in found.fields)
+        declared = cases[case.name]
         if fields_differ(case.fields, declared):
-            names = ", ".join(p.name for p in declared) or "none"
+            names = ", ".join(f.name for f in declared) or "none"
             message = f"{case.name} is built from exactly its fields: {names}"
             raise TypeCheckError(case.loc, "field-mismatch", message)
-        return constructor_signature(declaration, declared, case.fields, bound)
+        return constructor_callee(type_, declared, case.fields).seeded(seed)
 
     def case_enum(
         self, case: WrittenCase, expected: types.Type | None, scope: Scope
-    ) -> tuple[types.EnumDecl, Mapping[str, types.Type]]:
-        """The enum a case is of: the one written, or for `.Some` the one its
-        place expects."""
+    ) -> tuple[types.EnumDecl, types.Type | None]:
+        """The enum a case is of, the one written or for `.Some` the one its
+        place expects, and the type its arguments are read off."""
         if case.enum is not None:
-            declaration, bound = self.constructed_declaration(
-                case.enum, expected, scope
-            )
+            declaration, seed = self.constructed_declaration(case.enum, expected, scope)
             if not isinstance(declaration, types.EnumDecl):
                 named = head_name(case.enum) or "this"
                 message = f"{named} is not an enum"
                 raise TypeCheckError(case.loc, "not-an-enum", message)
-            return declaration, bound
+            return declaration, seed
         if not isinstance(expected, types.EnumType):
             message = (
                 f"nothing here says which enum .{case.name} is a case of;"
                 " write it, as in Option.Some"
             )
             raise TypeCheckError(case.loc, "missing-annotation", message)
-        formals = (f.name for f in expected.declaration.node.formals)
-        return expected.declaration, dict(zip(formals, expected.arguments, strict=True))
+        return expected.declaration, expected
 
     def visit_case_expr(
-        self, case: WrittenCase, signature: Signature, values: tuple[types.Type, ...]
+        self, case: WrittenCase, callee: Callee, values: tuple[types.Type, ...]
     ) -> Parts:
         """The enum built, and the fields of the case in the order written."""
-        type_ = signature.result_type(case.loc)
+        type_ = callee.result_type(case.loc)
         assert isinstance(type_, types.EnumType)
         self.context.require_type_bounds(type_, case.loc)
-        signature.expect_argument_types(tuple(f.value for f in case.fields), values)
+        callee.expect_argument_types(tuple(f.value for f in case.fields), values)
         cases = self.context.cases(type_)
         tag = next(i for i, (name, _) in enumerate(cases) if name == case.name)
         fields = cases[tag][1]
@@ -393,19 +393,17 @@ class Typer:
 
     def constructed_declaration(
         self, written: ast.Expr, expected: types.Type | None, scope: Scope
-    ) -> tuple[types.StructDecl | types.EnumDecl | None, Mapping[str, types.Type]]:
-        """The struct or enum a construction names, and its type arguments
-        where they are written or expected. A type parameter says nothing."""
+    ) -> tuple[types.StructDecl | types.EnumDecl | None, types.Type | None]:
+        """The struct or enum a construction names, and the type its
+        arguments are read off: the one written, or the one expected for a
+        generic struct or enum named alone."""
         found = scope.get(written.name) if isinstance(written, ast.NameExpr) else None
-        type_ = None if found is None else named_without_arguments(found, expected)
-        if type_ is None:
-            type_ = self.context.resolve_bounded_type(written, scope)
-        if isinstance(type_, types.StructDecl | types.EnumDecl):
-            return type_, {}
+        if isinstance(found, types.StructDecl | types.EnumDecl) and found.node.formals:
+            return found, expected
+        type_ = self.context.resolve_bounded_type(written, scope)
         if not isinstance(type_, types.StructType | types.EnumType):
-            return None, {}
-        formals = (f.name for f in type_.declaration.node.formals)
-        return type_.declaration, dict(zip(formals, type_.arguments, strict=True))
+            return None, None
+        return type_.declaration, type_
 
     def visit_dot_expr(
         self, node: ast.DotExpr, receiver: types.Type
@@ -585,44 +583,25 @@ class Typer:
             expect_type(parameter, found, node.loc)
         return method.result
 
-    def method_signature(
-        self,
-        method: Method,
-        node: MethodCall,
-        expected: types.Type | None,
-        scope: Scope,
-    ) -> Signature:
+    def method_callee(
+        self, method: Method, node: MethodCall, expected: types.Type | None
+    ) -> Callee:
         """A method as its caller sees it: a trait's declaration when it has
-        one, in the caller's own types."""
-        view = method.caller_declaration
+        one, where `Self` is the receiver, or else its own, where its impl's
+        type parameters are what the receiver matched."""
+        trait, view = method.trait, method.caller_declaration
         if len(node.arguments) != len(view.params):
             wanted = f"{node.method} expects {len(view.params)} arguments"
             message = f"{wanted}, got {len(node.arguments)}"
             raise TypeCheckError(node.loc, "argument-count", message)
-        written = {
-            **method.declaring_module.visible,
-            **dict(method.bindings),
-            "Self": method.receiver,
-        }
-        formals = tuple(f.name for f in view.formals)
-        parameters = tuple(p.type for p in view.params)
-        bound = self.known_type_arguments(method, node, expected, scope)
-        return Signature(formals, written, parameters, view.return_type, bound)
-
-    def known_type_arguments(
-        self,
-        method: Method,
-        node: MethodCall,
-        expected: types.Type | None,
-        scope: Scope,
-    ) -> Mapping[str, types.Type]:
-        """A call's type arguments before its arguments are seen: what the
-        expected type says of the result."""
-        view = method.caller_declaration
-        if not view.formals or view.return_type is None or expected is None:
-            return {}
-        formals = frozenset(f.name for f in view.formals)
-        return bind_type_parameters(view.return_type, expected, formals, {})
+        scope = signature_scope(trait or method.home, view)
+        known = dict(method.bindings) if trait is None else {"Self": method.receiver}
+        return Callee(
+            tuple(f.name for f in view.formals),
+            tuple(resolve_type(p.type, scope) for p in view.params),
+            resolve_result_type(view, scope),
+            known,
+        ).seeded(expected)
 
     def require_method_bounds(
         self, method: Method, type_arguments: tuple[types.Type, ...], loc: Loc
@@ -634,13 +613,13 @@ class Typer:
         self,
         node: MethodCall,
         method: Method,
-        signature: Signature,
+        callee: Callee,
         arguments: tuple[types.Type, ...],
     ) -> Call:
-        type_arguments = signature.type_arguments(node.loc)
+        type_arguments = callee.type_arguments(node.loc)
         self.require_method_bounds(method, type_arguments, node.loc)
-        signature.expect_argument_types(node.arguments, arguments)
-        return Call(method, type_arguments, signature.result_type(node.loc))
+        callee.expect_argument_types(node.arguments, arguments)
+        return Call(method, type_arguments, callee.result_type(node.loc))
 
     #
     # Patterns
@@ -903,68 +882,78 @@ class Parts:
 
 
 @dataclass(frozen=True)
-class Signature:
+class Callee:
     """What the arguments of a call, or the fields of a construction, are
-    held to: the type written for each, and the type arguments known so far.
-    Each argument in turn is given what the ones before it taught, so
-    `Cons { head = x, tail = Nil }` learns `T` from `x` before `Nil` needs it.
+    held to: the type declared for each, at the callee's own type parameters,
+    and what those are known to stand for so far. Each argument in turn is
+    given what the ones before it taught, so `Cons { head = x, tail = Nil }`
+    learns `T` from `x` before `Nil` needs it.
 
-    The types are written where the callee is declared, and `written` is what
-    names mean there. `answer` is what comes back: a written type, none for
-    unit, or the struct or enum being built.
+    `formals` are the type parameters a call infers. Any other parameter the
+    types mention, an impl's or `Self`, is known from the start. A type is
+    put in place of each only once all are known, so a caller's own
+    parameter of the same name is never taken for one of them.
     """
 
     formals: tuple[str, ...]
-    written: Scope
-    parameters: tuple[ast.Expr, ...]
-    answer: ast.Expr | types.StructDecl | types.EnumDecl | None
-    bound: Mapping[str, types.Type]
+    parameters: tuple[types.Type, ...]
+    result: types.Type
+    known: Mapping[str, types.Type]
+
+    def seeded(self, expected: types.Type | None) -> Callee:
+        """What the type the result is expected to have says: nothing, when
+        it is not of the result's shape."""
+        found = (
+            None
+            if expected is None
+            else types.instantiation(self.result, expected, self.known)
+        )
+        return self if found is None else replace(self, known=found)
 
     def expected_argument_type(self, index: int) -> types.Type | None:
         parameter = self.parameters[index]
-        needed = type_names_mentioned(parameter) & frozenset(self.formals)
-        return self.resolve_type(parameter) if needed <= self.bound.keys() else None
+        if types.parameter_names(parameter) <= self.known.keys():
+            return types.instantiate(parameter, self.known)
+        return None
 
-    def with_argument_type(self, index: int, actual: types.Type) -> Signature:
-        formals = frozenset(self.formals)
-        bound = bind_type_parameters(
-            self.parameters[index], actual, formals, self.bound
-        )
-        return replace(self, bound=bound)
+    def with_argument_type(self, index: int, actual: types.Type, loc: Loc) -> Callee:
+        """What an argument's type teaches. One of another shape than its
+        parameter's is no type the parameter could stand for."""
+        parameter = self.parameters[index]
+        known = types.instantiation(parameter, actual, self.known)
+        if known is None:
+            wanted = self.expected_argument_type(index) or parameter
+            raise type_mismatch_error(wanted, actual, loc)
+        return replace(self, known=known)
 
     def type_arguments(self, loc: Loc) -> tuple[types.Type, ...]:
-        missing = tuple(f for f in self.formals if f not in self.bound)
+        missing = tuple(f for f in self.formals if f not in self.known)
         if missing:
             message = f"cannot infer {', '.join(missing)}; write the type arguments"
             raise TypeCheckError(loc, "cannot-infer", message)
-        return tuple(self.bound[f] for f in self.formals)
-
-    def resolve_type(self, node: ast.Expr) -> types.Type:
-        return resolve_type(node, {**self.written, **self.bound})
+        return tuple(self.known[f] for f in self.formals)
 
     def expect_argument_types(
         self, nodes: tuple[ast.Expr, ...], found: tuple[types.Type, ...]
     ) -> None:
         for node, parameter, type_ in zip(nodes, self.parameters, found, strict=True):
-            expect_type(self.resolve_type(parameter), type_, node.loc)
+            expect_type(types.instantiate(parameter, self.known), type_, node.loc)
 
     def result_type(self, loc: Loc) -> types.Type:
-        arguments = self.type_arguments(loc)
-        match self.answer:
-            case types.StructDecl():
-                return types.StructType(self.answer, arguments)
-            case types.EnumDecl():
-                return types.EnumType(self.answer, arguments)
-            case None:
-                return types.UNIT
-            case _:
-                return self.resolve_type(self.answer)
+        self.type_arguments(loc)
+        return types.instantiate(self.result, self.known)
 
 
 def expect_type(expected: types.Type, found: types.Type, loc: Loc) -> None:
     if found != expected:
-        message = f"expected {types.describe(expected)}, found {types.describe(found)}"
-        raise TypeCheckError(loc, "type-mismatch", message)
+        raise type_mismatch_error(expected, found, loc)
+
+
+def type_mismatch_error(
+    expected: types.Type, found: types.Type, loc: Loc
+) -> TypeCheckError:
+    message = f"expected {types.describe(expected)}, found {types.describe(found)}"
+    return TypeCheckError(loc, "type-mismatch", message)
 
 
 def spell_signature(node: ast.Def, scope: Scope) -> str:
@@ -1030,40 +1019,22 @@ def undefined_operator_error(
 
 
 def fields_differ(
-    written: tuple[ast.RecordField, ...], declared: tuple[ast.Param, ...]
+    written: tuple[ast.RecordField, ...], declared: tuple[types.Field, ...]
 ) -> bool:
-    return {f.name for f in written} != {p.name for p in declared}
+    return {f.name for f in written} != {f.name for f in declared}
 
 
-def constructor_signature(
-    declaration: types.StructDecl | types.EnumDecl,
-    declared: tuple[ast.Param, ...],
+def constructor_callee(
+    type_: types.StructType | types.EnumType,
+    declared: tuple[types.Field, ...],
     written: tuple[ast.RecordField, ...],
-    bound: Mapping[str, types.Type],
-) -> Signature:
+) -> Callee:
+    """A struct or a case built from its fields, at the type's parameters."""
     require_unique_names(tuple((f.name, f.loc) for f in written), "field")
-    declared_types = {p.name: p.type for p in declared}
-    formals = tuple(f.name for f in declaration.node.formals)
+    declared_types = {f.name: f.type for f in declared}
+    formals = tuple(f.name for f in type_.declaration.node.formals)
     parameters = tuple(declared_types[f.name] for f in written)
-    return Signature(
-        formals, declaration.module.visible, parameters, declaration, bound
-    )
-
-
-def named_without_arguments(
-    found: types.Type | types.Declaration, expected: types.Type | None
-) -> types.Type | types.StructDecl | types.EnumDecl | None:
-    """A generic struct or enum named without its arguments: the expected
-    type when it is one of it, and else the declaration, whose arguments are
-    read off the fields. None for any other name."""
-    if (
-        not isinstance(found, types.StructDecl | types.EnumDecl)
-        or not found.node.formals
-    ):
-        return None
-    if isinstance(expected, types.StructType | types.EnumType):
-        return expected if expected.declaration is found else found
-    return found
+    return Callee(formals, parameters, type_, {})
 
 
 def head_name(node: ast.Expr) -> str | None:
