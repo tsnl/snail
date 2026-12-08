@@ -309,7 +309,7 @@ class Context:
         """Bind the impl's type parameters to the receiver, or answer None
         where the impl does not apply: a bound the bindings do not satisfy
         makes it so."""
-        formals, bound = impl.node.formals, bind_parameters(impl.head, receiver, {})
+        formals, bound = impl.node.formals, types.instantiation(impl.head, receiver, {})
         if any(f.name not in bound for f in formals):
             return None
         if types.instantiate(impl.head, bound) != receiver:
@@ -1256,7 +1256,7 @@ def supertraits(trait: types.TraitDecl) -> tuple[types.TraitDecl, ...]:
 def resolve_type(node: ast.Expr, scope: Scope) -> types.Type:
     """The type an expression names. A length is no value's type."""
     type_ = resolve_part(node, scope)
-    if is_length(type_):
+    if types.is_length(type_):
         message = f"{types.describe(type_)} is a number, not a type"
         raise TypeCheckError(node.loc, "not-a-type", message)
     return type_
@@ -1374,18 +1374,12 @@ def resolve_length(node: ast.Expr, scope: Scope) -> types.LengthType | types.Par
     raise TypeCheckError(node.loc, "missing-symbol", message)
 
 
-def is_length(type_: types.Type) -> bool:
-    return isinstance(type_, types.LengthType) or (
-        isinstance(type_, types.ParamType) and type_.const
-    )
-
-
 def require_kinds(
     formals: tuple[ast.Formal, ...], arguments: tuple[types.Type, ...], loc: Loc
 ) -> None:
     """A const parameter takes a length, and a type parameter takes a type."""
     for formal, argument in zip(formals, arguments, strict=True):
-        if (formal.type is not None) != is_length(argument):
+        if (formal.type is not None) != types.is_length(argument):
             wants = "a length" if formal.type is not None else "a type"
             message = f"{formal.name} takes {wants}, not {types.describe(argument)}"
             raise TypeCheckError(loc, "type-mismatch", message)
@@ -1434,24 +1428,6 @@ def bind_type_parameters(
                 formals,
                 bound,
             )
-        case _:
-            return bound
-
-
-def bind_parameters(
-    pattern: types.Type, actual: types.Type, bound: Mapping[str, types.Type]
-) -> Mapping[str, types.Type]:
-    """What each type parameter of a pattern stands for in a type of the
-    pattern's shape: the first place a parameter is met binds it, to a length
-    when it is a const parameter."""
-    match pattern:
-        case types.ParamType(name=name) if name not in bound and (
-            pattern.const == is_length(actual)
-        ):
-            return {**bound, name: actual}
-        case _ if type(pattern) is type(actual):
-            pairs = zip(types.parts(pattern), types.parts(actual), strict=False)
-            return reduce(lambda acc, pair: bind_parameters(*pair, acc), pairs, bound)
         case _:
             return bound
 

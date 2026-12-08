@@ -9,7 +9,7 @@ declarations compare by identity, so types are nominal.
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from functools import partial
+from functools import partial, reduce
 
 from . import ast, vocab
 
@@ -44,7 +44,9 @@ __all__ = [
     "Type",
     "describe",
     "instantiate",
+    "instantiation",
     "is_closed",
+    "is_length",
     "parts",
     "record_type",
 ]
@@ -91,6 +93,12 @@ def describe(type_: Type, qualified: bool = False) -> str:
 def is_closed(type_: Type) -> bool:
     """Whether a type mentions no type parameter."""
     return not isinstance(type_, ParamType) and all(map(is_closed, parts(type_)))
+
+
+def is_length(type_: Type) -> bool:
+    return isinstance(type_, LengthType) or (
+        isinstance(type_, ParamType) and type_.const
+    )
 
 
 def record_type(fields: Iterable[Field]) -> RecordType:
@@ -143,6 +151,24 @@ def instantiate(type_: Type, arguments: Mapping[str, Type]) -> Type:
             return FnType(tuple(map(change, params)), change(result))
         case PrimitiveType() | LengthType():
             return type_
+
+
+def instantiation(
+    pattern: Type, actual: Type, bound: Mapping[str, Type]
+) -> Mapping[str, Type]:
+    """What each type parameter of a pattern stands for in a type of the
+    pattern's shape, for `instantiate` to put in its place: the first place
+    a parameter is met binds it, to a length when it is a const parameter."""
+    match pattern:
+        case ParamType(name=name) if name not in bound and (
+            pattern.const == is_length(actual)
+        ):
+            return {**bound, name: actual}
+        case _ if type(pattern) is type(actual):
+            pairs = zip(parts(pattern), parts(actual), strict=False)
+            return reduce(lambda acc, pair: instantiation(*pair, acc), pairs, bound)
+        case _:
+            return bound
 
 
 type Type = (
