@@ -1287,9 +1287,10 @@ class Reusable:
 
 @dataclass
 class Slots:
-    """The stack memory one call keeps: its memory parameters first, where the
-    caller put them, then a slot for each memory value its body makes. A slot
-    is never reused, so an address in the frame stays good for the call."""
+    """The stack memory one call keeps: room for each memory parameter, which
+    only a tail call moves there, then a slot for each memory value its body
+    makes, then the place a tail call puts aside what it moves. A slot is
+    never reused, so an address in the frame stays good for the call."""
 
     pointer: lir.Scalar
     size: int = 0
