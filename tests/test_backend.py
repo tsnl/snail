@@ -21,14 +21,15 @@ import fuzz
 from snail import (
     ast,
     dist,
+    feedback,
     hir,
     lir,
     mir,
     vocab,
 )
-from snail.compiler import Compiler, Session, SessionConfig
+from snail.compiler import Config, Stages, build, compile_program
 from snail.excepts import UserError
-from snail.parser import ParseError
+from snail.parser import ParseError, Parser
 
 __all__ = ["BackendTests"]
 
@@ -61,7 +62,7 @@ class BackendTests(unittest.TestCase):
             serve.assert_called_once()
 
     def test_static_calls_and_extern_signatures(self) -> None:
-        session = compile_text(
+        stages = compile_text(
             textwrap.dedent("""\
                 def Print := struct {};
                 impl Print {
@@ -70,8 +71,8 @@ class BackendTests(unittest.TestCase):
                 def main(): unit = Print.print_utf8("hello".utf8());
                 """)
         )
-        _, print_impl = session.parsed[0].definitions
-        (main,) = session.parsed[0].functions
+        _, print_impl = stages.parsed[0].definitions
+        (main,) = stages.parsed[0].functions
         assert isinstance(print_impl, ast.Impl)
         self.assertEqual(print_impl.def_list[0].link_name, "print")
         self.assertIsNone(print_impl.def_list[0].body)
@@ -80,9 +81,7 @@ class BackendTests(unittest.TestCase):
         assert isinstance(call, ast.MethodCallExpr)
         assert isinstance(call.receiver, ast.NameExpr)
         self.assertEqual(call.receiver.name, "Print")
-        extern = next(
-            f for f in session.executable.functions if f.link_name is not None
-        )
+        extern = next(f for f in stages.executable.functions if f.link_name is not None)
         self.assertEqual(extern.name, "main.Print.print_utf8")
         self.assertEqual(extern.result, lir.Empty())
         # A struct holds fields alone, and a trait declares no imports.
@@ -168,7 +167,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
 
     def test_only_reachable_specializations_are_lowered(self) -> None:
-        session = compile_text(
+        stages = compile_text(
             textwrap.dedent("""\
             def main(): i32 = id(1) + id(2);
             def unused(): string = id("never lowered");
@@ -177,12 +176,12 @@ class BackendTests(unittest.TestCase):
             """)
         )
         self.assertEqual(
-            [f.name for f in session.executable.functions],
+            [f.name for f in stages.executable.functions],
             ["main.main", "main.id<i32>"],
         )
-        text = lir.format_lir(session.executable)
+        text = lir.format_lir(stages.executable)
         self.assertIn("(call main.id<i32> 1)", text)
-        self.assertIn('(func $"main.id<i32>"', session.wat)
+        self.assertIn('(func $"main.id<i32>"', stages.wat)
 
     def test_rule_diagnostics(self) -> None:
         cases = (
@@ -535,10 +534,10 @@ class BackendTests(unittest.TestCase):
                 m.sum() * 1000 + count(units.span()) * 100 + payload(Maybe.Some { value = () }) * 10 + i32(none.len())
             };
             """)
-        session = compile_text(program)
-        self.assertEqual(execute(session), "7370")
+        stages = compile_text(program)
+        self.assertEqual(execute(stages), "7370")
         # In a Mixed, `d` sits right after `b`: `a` and `c` take no room.
-        wat = session.wat
+        wat = stages.wat
         total = next(
             f for f in wat.split("(func ") if f.startswith('$"main.Mixed.sum"')
         )
@@ -2275,9 +2274,8 @@ class BackendTests(unittest.TestCase):
         self.assertLess(len(without), len(wat) // 4)
         # The powers are what their module says they are: each power of ten
         # from `2^127` up to `2^128`, rounded up.
-        with tempfile.TemporaryDirectory() as directory:
-            files = {"main.snail": "def main(): unit = ();"}
-            modules = session_in(Path(directory), files).parsed
+        files = "def main(): unit = ();"
+        modules = PARSER.load(feedback.Module(Path("main.snail"), files))
         powers = next(m for m in modules if m.loc.module.path.stem == "powers")
         (table,) = (c.value for c in powers.constants)
         assert isinstance(table, ast.ArrayExpr)
@@ -2794,10 +2792,11 @@ class BackendTests(unittest.TestCase):
         halves: dict[vocab.Arch, str] = {"wasm32": "2 ** 31", "wasm64": "2n ** 63n"}
         for arch, half in halves.items():
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
-                session = session_in(Path(directory), {"main.snail": text}, arch)
+                config = config_in(Path(directory), {"main.snail": text}, arch)
+                stages = compile_program(PARSER, config)
                 host = f"huge() {{ instance.exports.snail_alloc_bytes({half}); }}"
                 with self.assertRaises(subprocess.CalledProcessError) as raised:
-                    execute(session, host)
+                    execute(stages, host)
                 self.assertIn("unreachable", cast(str, raised.exception.stderr))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
@@ -2866,31 +2865,33 @@ class BackendTests(unittest.TestCase):
             ):
                 with self.subTest(path=path.name, arch=arch):
                     output = Path(directory) / arch / path.stem
-                    config = SessionConfig(path, output, arch)
-                    bundle = Session(COMPILER, config).bundle
+                    bundle = build(PARSER, Config(path, output, arch))
                     self.assertEqual(run_bundle(bundle), outputs[path.stem])
 
-    def test_session_writes_each_stage_as_it_is_made(self) -> None:
+    def test_each_stage_is_written_as_it_is_made(self) -> None:
         hello = Path(__file__).parent.parent / "examples" / "hello_world.snail"
         with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "hello_world"
-            config = SessionConfig(hello, Path(directory), "wasm64")
-            session = Session(COMPILER, config)
-            parsed = session.parsed
-            self.assertEqual(
-                output.with_suffix(".ast").read_text(), ast.format_ast(parsed)
-            )
-            self.assertFalse(output.with_suffix(".hir").exists())
-            wat = session.wat
-            self.assertEqual(session.executable.pointer, "i64")
+            output_directory = Path(directory) / "build"
+            config = Config(hello, output_directory, "wasm64")
+            stages = compile_program(PARSER, config)
+            self.assertEqual(stages.executable.pointer, "i64")
             written = {
-                ".hir": hir.format_hir(session.hir),
-                ".mir": mir.format_mir(session.mir),
-                ".lir": lir.format_lir(session.executable),
-                ".wat": wat,
+                ".ast": ast.format_ast(stages.parsed),
+                ".hir": hir.format_hir(stages.hir),
+                ".mir": mir.format_mir(stages.mir),
+                ".lir": lir.format_lir(stages.executable),
+                ".wat": stages.wat,
             }
             for suffix, text in written.items():
-                self.assertEqual(output.with_suffix(suffix).read_text(), text)
+                self.assertEqual(config.output.with_suffix(suffix).read_text(), text)
+            # A program that is not well typed leaves its syntax, and nothing
+            # of the build before it.
+            broken = Path(directory) / "broken.snail"
+            broken.write_text("def main(): unit = 1 + ();")
+            with self.assertRaises(UserError):
+                compile_program(PARSER, Config(broken, output_directory))
+            written_after = [path.name for path in output_directory.iterdir()]
+            self.assertEqual(written_after, ["broken.ast"])
 
     def test_serving_a_page_says_so_on_stderr(self) -> None:
         server = nullcontext(Mock(server_port=8000))
@@ -2922,7 +2923,7 @@ class BackendTests(unittest.TestCase):
         for target in targets:
             with tempfile.TemporaryDirectory() as directory:
                 files = {"main.snail": text}
-                bundle = session_in(Path(directory), files, target=target).bundle
+                bundle = build(PARSER, config_in(Path(directory), files, target=target))
                 command = (NODE, str(bundle.entry))
                 if target == "browser":
                     runtime = bundle.entry.with_name("snail_runtime_browser.mjs")
@@ -2993,14 +2994,14 @@ class BackendTests(unittest.TestCase):
 #
 
 
-def execute(session: Session, host: str = "") -> str:
-    """Run a session's `main` and answer what it answers. `host` is more
+def execute(stages: Stages, host: str = "") -> str:
+    """Run a program's `main` and answer what it answers. `host` is more
     imports, as the methods of a JavaScript object; they may read `instance`."""
     assert WASM_OPT is not None and NODE is not None
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
         wat, binary = path / "input.wat", path / "input.wasm"
-        wat.write_text(session.wat)
+        wat.write_text(stages.wat)
         subprocess.run(
             (WASM_OPT, str(wat), "-o", str(binary), *dist.FEATURES),
             check=True,
@@ -3070,8 +3071,8 @@ def spell_float(value: float, bits: int) -> str:
 def run(text: str, arch: vocab.Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
     with tempfile.TemporaryDirectory() as directory:
-        session = session_in(Path(directory), {"main.snail": text}, arch)
-        return run_bundle(session.bundle)
+        config = config_in(Path(directory), {"main.snail": text}, arch)
+        return run_bundle(build(PARSER, config))
 
 
 def run_bundle(bundle: dist.Bundle) -> str:
@@ -3123,36 +3124,33 @@ def main_program(body: str, declarations: str = "") -> str:
     )
 
 
-def compile_text(text: str) -> Session:
+def compile_text(text: str) -> Stages:
     return compile_files({"main.snail": text})
 
 
-def compile_files(files: Mapping[str, str], path: str = "main.snail") -> Session:
-    """The session of a program, which has made every stage as far as its Wasm
-    text while the directory they are written to was there."""
+def compile_files(files: Mapping[str, str], path: str = "main.snail") -> Stages:
+    """What each stage made of a program, written to a directory that is gone
+    afterwards."""
     with tempfile.TemporaryDirectory() as directory:
-        session = session_in(Path(directory), files, path=path)
-        _ = session.wat
-    return session
+        return compile_program(PARSER, config_in(Path(directory), files, path=path))
 
 
-def session_in(
+def config_in(
     directory: Path,
     files: Mapping[str, str],
     arch: vocab.Arch = "wasm32",
     target: vocab.Target = "nodejs",
     path: str = "main.snail",
-) -> Session:
-    """The session of the program the files make, from the one at `path`. The
-    files are written to the directory, and so is each stage as it is made."""
+) -> Config:
+    """Write the files to the directory, and answer how to build the program
+    they make, from the one at `path`, into its `build` directory."""
     for name, text in files.items():
         (directory / name).parent.mkdir(parents=True, exist_ok=True)
         (directory / name).write_text(textwrap.dedent(text))
-    config = SessionConfig(directory / path, directory / "build", arch, target)
-    return Session(COMPILER, config)
+    return Config(directory / path, directory / "build", arch, target)
 
 
-COMPILER = Compiler()
+PARSER = Parser()
 
 
 if __name__ == "__main__":

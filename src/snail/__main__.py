@@ -1,13 +1,13 @@
-"""The command line: read what is asked, compile it in a session or format
+"""The command line: read what is asked, build or run a program or format
 sources, and exit as that went."""
 
 import argparse
 import sys
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from . import dist, feedback, vocab
-from .compiler import Compiler, Session, SessionConfig, default_output_directory
+from .compiler import Config, build, default_output_directory
 from .excepts import UserError
 from .formatter import format_module
 from .parser import Parser
@@ -21,18 +21,16 @@ __all__ = ["main"]
 
 
 def main() -> None:
-    compiler = Compiler()
+    parser = Parser()
     args = parse_cli_args(sys.argv[1:])
     try:
-        match cast(str, args.command):
+        match cast(Literal["fmt", "build", "run"], args.command):
             case "fmt":
-                format_files(compiler.parser, cast(list[Path], args.paths))
+                format_files(parser, cast(list[Path], args.paths))
             case "build":
-                print(Session(compiler, session_config(args)).bundle.entry)
+                print(build(parser, config_of(args)).entry)
             case "run":
-                raise SystemExit(Session(compiler, session_config(args)).run())
-            case command:
-                raise NotImplementedError(command)
+                raise SystemExit(dist.execute(build(parser, config_of(args))))
     except UserError as error:
         feedback.print(error.message, id=error.id, loc=error.loc)
         raise SystemExit(1) from None
@@ -59,9 +57,9 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     return command_line.parse_args(argv)
 
 
-def session_config(args: argparse.Namespace) -> SessionConfig:
+def config_of(args: argparse.Namespace) -> Config:
     path = cast(Path, args.path)
-    return SessionConfig(
+    return Config(
         path,
         default_output_directory(path),
         cast(vocab.Arch, args.arch),
@@ -84,12 +82,12 @@ def format_files(parser: Parser, paths: list[Path]) -> None:
 def configure_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("path", type=Path, help="Snail source file with a main")
     command.add_argument(
-        "--target", choices=("nodejs", "browser"), default=SessionConfig.target
+        "--target", choices=("nodejs", "browser"), default=Config.target
     )
     command.add_argument(
         "--arch",
         choices=("wasm32", "wasm64"),
-        default=SessionConfig.arch,
+        default=Config.arch,
         help="how wide an address is; usize follows it",
     )
 

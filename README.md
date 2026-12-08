@@ -32,10 +32,10 @@ file's stem and a digest of its path. `build` prints the generated entry
 point. `run` builds and executes NodeJS bundles, or serves browser bundles over
 localhost and opens the browser (Ctrl-C to stop). Targets are `nodejs` (the
 default) and `browser`. `--arch` says how wide an address is: `wasm32` (the
-default) or `wasm64`. Each stage's output is written beside the bundle as the
-stage is made, so a failure leaves those before it: `<stem>.ast` for every
-module of the program, `<stem>.hir`, `<stem>.mir`, `<stem>.lir` and
-`<stem>.wat`.
+default) or `wasm64`. A build empties its output directory, and writes each
+stage's output there as the stage is made, so a failure leaves only those before
+it: `<stem>.ast` for every module of the program, `<stem>.hir`, `<stem>.mir`,
+`<stem>.lir` and `<stem>.wat`.
 
 ## Format
 
@@ -370,9 +370,8 @@ the library's source, and carries only the functions and methods it reaches.
 
 ## Compiler passes
 
-- `__main__.py` reads the command line into a `SessionConfig`. In `compiler.py`, a
-  `Compiler` holds what is slow to set up, such as the parser, and a `Session`
-  takes one program through the passes below.
+- `__main__.py` reads the command line into a `Config`, and `compiler.py` takes
+  the program through the passes below in turn.
 - `parser.py` builds the immutable syntax tree of `ast.py` from Tree-sitter's,
   and reads the modules a program imports: the entry's, the prelude, and every
   module their imports reach.

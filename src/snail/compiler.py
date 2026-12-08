@@ -1,8 +1,8 @@
-"""A compiler, and the sessions it takes programs through, stage by stage, from
-an entry's path to a bundle."""
+"""The compiler's driver: each stage of a program in turn, from its path to a
+bundle, each written as it is made."""
 
-from dataclasses import dataclass, field
-from functools import cached_property
+import shutil
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
@@ -20,13 +20,13 @@ from . import (
     wasm,
 )
 from .parser import Parser
-from .scopes import Context, declare
+from .scopes import declare
 
 __all__ = [
-    "Compiler",
-    "Machine",
-    "Session",
-    "SessionConfig",
+    "Config",
+    "Stages",
+    "build",
+    "compile_program",
     "default_output_directory",
     "pointer_type",
 ]
@@ -38,107 +38,51 @@ __all__ = [
 
 
 @dataclass(frozen=True)
-class Compiler:
-    """What is slow to set up, made once and shared by every session."""
-
-    parser: Parser = field(default_factory=Parser)
-
-
-@dataclass(frozen=True)
-class Session:
-    """A program and how far it has come. Each stage is made from the one
-    before it, once, when something first asks for it."""
-
-    compiler: Compiler
-    config: SessionConfig
-
-    def run(self) -> int:
-        """Run the bundle, and answer the status it exits with."""
-        return dist.execute(self.bundle)
-
-    #
-    # Stages
-    #
-
-    @cached_property
-    def bundle(self) -> dist.Bundle:
-        _ = self.wat
-        return dist.build(self.output, self.config.target)
-
-    @cached_property
-    def wat(self) -> str:
-        wat = wasm.emit(self.executable)
-        self._write(".wat", wat)
-        return wat
-
-    @cached_property
-    def executable(self) -> lir.Executable:
-        executable = lir_lower.lower(self.context, self.mir)
-        self._write(".lir", lir.format_lir(executable))
-        return executable
-
-    @cached_property
-    def mir(self) -> mir.Program:
-        program = mir_lower.lower(self.context, self.hir)
-        self._write(".mir", mir.format_mir(program))
-        return program
-
-    @cached_property
-    def hir(self) -> hir.Program:
-        program = hir_lower.lower(self.context)
-        self._write(".hir", hir.format_hir(program))
-        return program
-
-    @cached_property
-    def context(self) -> Context:
-        return declare(self.parsed, self.machine.pointer)
-
-    @cached_property
-    def parsed(self) -> tuple[ast.Module, ...]:
-        path = self.config.path
-        text = path.read_bytes().decode("utf-8")
-        parsed = self.compiler.parser.load(feedback.Module(path, text))
-        self._write(".ast", ast.format_ast(parsed))
-        return parsed
-
-    @cached_property
-    def machine(self) -> Machine:
-        return Machine.of(self.config)
-
-    #
-    # Output files
-    #
-
-    @property
-    def output(self) -> Path:
-        """The path of the program's files, less the suffix each adds. Each
-        stage is written as it is made, so a failure leaves those before it."""
-        return self.config.output_directory / self.config.path.stem
-
-    def _write(self, suffix: str, text: str) -> None:
-        path = dist.output_file(self.output, suffix)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-
-@dataclass(frozen=True)
-class SessionConfig:
+class Config:
     path: Path
     output_directory: Path
     arch: vocab.Arch = "wasm32"
     target: vocab.Target = "nodejs"
 
+    @property
+    def output(self) -> Path:
+        """The path of the program's files, less the suffix each adds."""
+        return self.output_directory / self.path.stem
+
 
 @dataclass(frozen=True)
-class Machine:
-    """The machine a session compiles for, as the passes need it: worked out
-    once from the config's arch."""
+class Stages:
+    """What each stage made of a program, as far as its Wasm text."""
 
-    pointer: lir.Scalar
+    parsed: tuple[ast.Module, ...]
+    hir: hir.Program
+    mir: mir.Program
+    executable: lir.Executable
+    wat: str
 
-    @staticmethod
-    def of(config: SessionConfig) -> Machine:
-        return Machine(pointer_type(config.arch))
+
+def build(parser: Parser, config: Config) -> dist.Bundle:
+    compile_program(parser, config)
+    return dist.build(config.output, config.target)
+
+
+def compile_program(parser: Parser, config: Config) -> Stages:
+    """Make each stage in turn, and write it to an emptied output directory as
+    it is made, so that a failure leaves only the stages before it."""
+    empty_directory(config.output_directory)
+    text = config.path.read_bytes().decode("utf-8")
+    parsed = parser.load(feedback.Module(config.path, text))
+    write(config.output, ".ast", ast.format_ast(parsed))
+    context = declare(parsed, pointer_type(config.arch))
+    hir_program = hir_lower.lower(context)
+    write(config.output, ".hir", hir.format_hir(hir_program))
+    mir_program = mir_lower.lower(context, hir_program)
+    write(config.output, ".mir", mir.format_mir(mir_program))
+    executable = lir_lower.lower(context, mir_program)
+    write(config.output, ".lir", lir.format_lir(executable))
+    wat = wasm.emit(executable)
+    write(config.output, ".wat", wat)
+    return Stages(parsed, hir_program, mir_program, executable, wat)
 
 
 def default_output_directory(path: Path) -> Path:
@@ -153,3 +97,17 @@ def pointer_type(arch: vocab.Arch) -> lir.Scalar:
             return lir.Scalar("i32")
         case "wasm64":
             return lir.Scalar("i64")
+
+
+#
+# Output files
+#
+
+
+def empty_directory(directory: Path) -> None:
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+
+
+def write(output: Path, suffix: str, text: str) -> None:
+    dist.output_file(output, suffix).write_text(text, encoding="utf-8")
