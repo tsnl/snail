@@ -3,9 +3,9 @@ expression and pattern, and the method every call names. `and` and `or` are
 the `if`s they stand for.
 
 A type parameter stands for nothing here, so one tree serves every type a
-method is called at. What the source leaves to be read off the types stays
-unwritten: a box is read through where a field, an element or a method is
-asked of it.
+method is called at. A box that a field, an element or a method is asked of
+is read through with a `Deref`, as `e.*` is; a pattern meets what a box
+holds, which its type says.
 """
 
 from collections.abc import Iterable, Mapping
@@ -197,7 +197,8 @@ class Box(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class Deref(Expr):
-    """`e.*`: what a box holds."""
+    """What a box holds: `e.*`, or a box a field, an element or a method is
+    asked of."""
 
     operand: Expr
 

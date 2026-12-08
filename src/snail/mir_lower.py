@@ -200,10 +200,9 @@ class Body:
             case hir.Record(values=values) | hir.Case(values=values):
                 return owner.made(owner.built(node, self.exprs(values)))
             case hir.Dot(receiver=receiver):
-                return owner.visit_dot(node, unbox_fully(self.expr(receiver)))
+                return owner.visit_dot(node, self.expr(receiver))
             case hir.Index(receiver=receiver, index=index):
-                indexed = unbox_fully(self.expr(receiver))
-                return owner.visit_index(node, indexed, self.expr(index))
+                return owner.visit_index(node, self.expr(receiver), self.expr(index))
             case hir.Lambda():
                 return self.lambda_expr(node)
             case hir.Call(callee=callee, arguments=arguments):
@@ -387,12 +386,8 @@ class Body:
         return owner.visit_lambda(node, parameters, captured, body)
 
     def method_call(self, node: hir.MethodCall, mark: int) -> Value:
-        """A box is read through until the receiver is what the method is
-        a method of."""
         owner, method = self.owner, node.method
         given = self.exprs(node.arguments)
-        if takes_receiver(method):
-            given = (unbox_to(given[0], method.receiver), *given[1:])
         if isinstance(method, Builtin):
             return owner.visit_builtin_call(node, method, given)
         return owner.visit_method_call(node, method, given, mark)
@@ -1223,12 +1218,6 @@ def has_owner(type_: types.Type) -> bool:
     return not isinstance(type_, types.PrimitiveType) or type_ == types.TEXT
 
 
-def takes_receiver(method: Method | Builtin) -> bool:
-    if isinstance(method, Builtin):
-        return not method.static
-    return method.node.has_self
-
-
 def names_fields(pattern: hir.Pattern) -> TypeIs[hir.FieldsPattern]:
     """Whether a pattern names the fields of a value and nothing deeper."""
     if not isinstance(pattern, hir.FieldsPattern):
@@ -1240,12 +1229,6 @@ def unbox(boxed: Value) -> Value:
     assert isinstance(boxed.type, types.BoxType)
     held = mir.Deref(loc=boxed.expr.loc, type=boxed.type.element, operand=boxed.expr)
     return Value(held, lent=boxed.lent)
-
-
-def unbox_fully(value: Value) -> Value:
-    while isinstance(value.type, types.BoxType):
-        value = unbox(value)
-    return value
 
 
 def unbox_to(value: Value, to: types.Type) -> Value:

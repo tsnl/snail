@@ -638,15 +638,14 @@ class Body:
         if enum is not None:
             case = WrittenCase(node.loc, node.receiver, node.member, ())
             return self.case_expr(case, enum, expected)
-        receiver = self.expr(node.receiver)
-        owner = unboxed(receiver.type)
-        index, type_ = self.typer.visit_dot_expr(node, owner)
+        receiver = read_through_boxes(self.expr(node.receiver))
+        index, type_ = self.typer.visit_dot_expr(node, receiver.type)
         return hir.Dot(loc=node.loc, type=type_, receiver=receiver, index=index)
 
     def index_expr(self, node: ast.IndexExpr) -> hir.Expr:
-        receiver = self.expr(node.receiver)
+        receiver = read_through_boxes(self.expr(node.receiver))
         index = self.expr(node.index, types.USIZE)
-        element = self.typer.visit_index_expr(node, unboxed(receiver.type), index.type)
+        element = self.typer.visit_index_expr(node, receiver.type, index.type)
         return hir.Index(loc=node.loc, type=element, receiver=receiver, index=index)
 
     #
@@ -690,7 +689,7 @@ class Body:
             method=function.name,
             arguments=node.arguments,
         )
-        return self.called(function_method(function), None, call, expected)
+        return self.called(function_method(function), (), call, expected)
 
     def closure_call(self, node: ast.CallExpr) -> hir.Expr:
         callee = self.expr(node.callee)
@@ -735,11 +734,15 @@ class Body:
         node: ast.MethodCallExpr,
         expected: types.Type | None,
     ) -> hir.Expr:
-        """A call of the method found for the owner. A cast's argument is
+        """A call of the method found for the owner, its receiver read
+        through each box the method is not a method of. A cast's argument is
         the type it casts to, which its builtin holds."""
         typer, loc, has_receiver = self.typer, node.loc, receiver is not None
-        given = () if receiver is None else (receiver,)
-        match typer.resolve_callee(owner, found, node, has_receiver):
+        callee = typer.resolve_callee(owner, found, node, has_receiver)
+        given = (
+            () if receiver is None else (read_through_to(receiver, callee.receiver),)
+        )
+        match callee:
             case Cast() as cast:
                 to = typer.cast_to(cast, node, has_receiver, self.scope)
                 return hir.MethodCall(
@@ -755,16 +758,16 @@ class Body:
                     loc=loc, type=result, method=builtin, arguments=given + arguments
                 )
             case method:
-                return self.called(method, receiver, node, expected)
+                return self.called(method, given, node, expected)
 
     def called(
         self,
         method: Method,
-        receiver: hir.Expr | None,
+        given: tuple[hir.Expr, ...],
         node: ast.MethodCallExpr,
         expected: types.Type | None,
     ) -> hir.Expr:
-        typer, given = self.typer, () if receiver is None else (receiver,)
+        typer = self.typer
         callee = typer.method_callee(method, node, expected)
         arguments, callee = self.arguments_in_turn(callee, node.arguments)
         call = typer.visit_method_call(node, method, callee, types_of(arguments))
@@ -826,6 +829,19 @@ def unboxed(type_: types.Type) -> types.Type:
     while isinstance(type_, types.BoxType):
         type_ = type_.element
     return type_
+
+
+def read_through_boxes(value: hir.Expr) -> hir.Expr:
+    """What a value holds, read through each box around it."""
+    return read_through_to(value, unboxed(value.type))
+
+
+def read_through_to(value: hir.Expr, to: types.Type) -> hir.Expr:
+    """A value read through each box around it until it is of a type."""
+    while value.type != to:
+        assert isinstance(value.type, types.BoxType)
+        value = hir.Deref(loc=value.loc, type=value.type.element, operand=value)
+    return value
 
 
 def types_of(values: tuple[hir.Expr, ...]) -> tuple[types.Type, ...]:
