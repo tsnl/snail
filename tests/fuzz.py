@@ -17,7 +17,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
-__all__ = ["cases", "program"]
+__all__ = ["program"]
 
 
 #

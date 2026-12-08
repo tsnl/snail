@@ -30,7 +30,7 @@ from snail.compiler import Arch, Config, Stages, build, compile_program
 from snail.feedback import UserError
 from snail.parser import Parser
 
-__all__ = ["BackendTests"]
+__all__ = ["HAS_TOOLS", "BackendTests", "main_program", "run"]
 
 
 WASM_OPT = shutil.which("wasm-opt")
