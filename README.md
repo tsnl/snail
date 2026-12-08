@@ -142,11 +142,10 @@ fields (`{ x, y = 0 }`), and a bare name binds. Arms are separated by `,`:
 
 ```snail
 for[S: Shape]
-def total(shapes: List(S), sum: i32): i32 =
-    match (shapes) {
-        List.Nil => sum,
-        List.Cons { head, tail } => total(tail.*, sum + head.area()),
-    };
+def total(shapes: List(S), sum: i32): i32 = match (shapes) {
+    List.Nil => sum,
+    List.Cons { head, tail } => total(tail.*, sum + head.area()),
+};
 ```
 
 A field a pattern does not name is not tested, so `List.Cons` alone matches any
