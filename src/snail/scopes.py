@@ -420,7 +420,6 @@ class Context:
         loc: Loc,
         module: types.Module,
     ) -> None:
-        require_kinds(formals, arguments, loc)
         for formal, argument in zip(formals, arguments, strict=True):
             for node in formal.bounds:
                 trait = trait_named(node, module.visible)
