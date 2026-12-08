@@ -608,33 +608,33 @@ class Program:
         return lir.Builtin(template, (ir,), now)
 
     def constant_value(self, declared: types.ConstDecl) -> Typed:
-        """A const's value: a number is the number, and a value in memory is
-        the address of its bytes in the module's data, put there once."""
+        """A const's value, a literal of a Pod type: a number is the number,
+        and a value in memory is the address of its bytes in the module's
+        data, put there once."""
         if declared not in self.constants:
-            self.constants[declared] = self.evaluate_constant(declared)
+            value = self.elaborated.constants[declared.node]
+            self.constants[declared] = Typed(self.constant_in_place(value), value.type)
         return self.constants[declared]
 
-    def evaluate_constant(self, declared: types.ConstDecl) -> Typed:
-        """A const's value is a literal of a Pod type: its bytes and nothing
-        else."""
-        value = self.elaborated.constants[declared.node]
-        name = f"const {declared.module.name}.{declared.name}"
-        lowerer = Lowerer(self, name, Slots(self.pointer), {})
-        number = Body(lowerer, {}).expr(value).ir
-        return self.constant_in_place(value, value.type, number)
-
-    def constant_in_place(
-        self, value: mir.Expr, type_: types.Type, number: lir.Expr
-    ) -> Typed:
-        """A number is the number, and a value in memory is the address of
-        its bytes in the module's data."""
+    def constant_in_place(self, value: mir.Expr) -> lir.Expr:
+        type_ = value.type
         if self.context.is_zero_size(type_):
-            return Typed(lir.Nothing(), type_)
-        if self.scalar_type(type_) is not None:
-            return Typed(number, type_)
-        align = self.context.layout(type_).align
-        address = self.static_data(self.literal_bytes(value, type_), align)
-        return Typed(lir.Const(self.pointer, address), type_)
+            return lir.Nothing()
+        if self.in_memory(type_):
+            align = self.context.layout(type_).align
+            return lir.Const(
+                self.pointer, self.static_data(self.literal_bytes(value, type_), align)
+            )
+        match value:
+            case mir.Literal(value=int() | float() as number):
+                return self.number_literal(number, type_)
+            case _:
+                raise AssertionError(f"not a literal of {types.describe(type_)}")
+
+    def number_literal(self, value: int | float, type_: types.Type) -> lir.Const:
+        assert isinstance(type_, types.PrimitiveType)
+        valtype = builtins.valtype(type_.name, self.pointer.valtype)
+        return lir.Const(lir.Scalar(valtype), value)
 
     def literal_bytes(self, node: mir.Expr, type_: types.Type) -> bytes:
         """The bytes of a literal of a Pod type. No byte of a Pod value is
@@ -1516,9 +1516,7 @@ class Lowerer:
             case str():
                 return Typed(program.text_literal(value.encode("utf-8")), type_)
             case _:
-                assert isinstance(type_, types.PrimitiveType)
-                valtype = builtins.valtype(type_.name, program.pointer.valtype)
-                return Typed(lir.Const(lir.Scalar(valtype), value), type_)
+                return Typed(program.number_literal(value, type_), type_)
 
     def visit_const_parameter(self, length: types.Type) -> Typed:
         assert isinstance(length, types.LengthType)
