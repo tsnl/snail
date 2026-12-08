@@ -12,6 +12,7 @@ import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import reduce
+from typing import Literal
 
 from . import builtins, lir, mir, types
 from .excepts import TypeCheckError
@@ -186,17 +187,13 @@ class Program:
         slots.parameters = slots.size
         return tuple(taken), tuple(values)
 
-    def release_owned(self, owned: Typed) -> lir.Expr:
-        """Let go of a value where its owner has it: a box in a local, or a
-        memory value at its address."""
-        type_ = owned.type
-        if not self.context.holds_block(type_):
-            return lir.Nothing()
-        box = self.pointer_box(type_)
-        if box is not None:
-            release = self.release_box_function(box.element)
-            return lir.Call(release, (owned.ir,), lir.Empty())
-        return self.release_at(type_, owned.ir)
+    def keep(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
+        """Count one more owner of each block a value holds."""
+        return self.each_block("keep", type_, value)
+
+    def drop(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
+        """Let go of each block a value holds."""
+        return self.each_block("drop", type_, value)
 
     def free_kept_block(self, kept: Reusable) -> lir.Expr:
         """Free a block kept for reuse that no box takes. Its local holds
@@ -228,7 +225,7 @@ class Program:
         )
         where = self.arithmetic("add", first, past)
         replaced = (
-            self.release_at(element, where),
+            self.drop(element, self.load_value(element, where)),
             self.store_value(element, where, 0, new),
         )
         outside = self.compare("ge_u", at, self.read_word(held, 2))
@@ -283,72 +280,52 @@ class Program:
         )
         kept: lir.Expr = lir.Nothing()
         if self.context.holds_block(element):
-            each = self.retain_or_release_each_function("retain", element)
+            each = self.each_function("keep", element)
             kept = lir.Call(each, (elements, count), lir.Empty())
         left = lir.Call(self.release_array_function(element), (box,), lir.Empty())
         effects = (*self.new_boxed_array(fresh, count), copied, kept, left)
         made = self.allocate_boxed_array(element, count)
         return lir.Let(fresh.name, made, effects_then_value(effects, fresh))
 
-    def retain_value(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
-        if self.pointer_box(type_) is not None:
-            return lir.Call("@retain", (value,), lir.Empty())
-        return self.retain_at(type_, value)
+    def each_block(self, verb: Verb, type_: types.Type, value: lir.Expr) -> lir.Expr:
+        """Keep or drop each block a value holds: a block it holds alone at
+        once, and the blocks inside a struct, a record, an enum or an array
+        by a function generated for its type."""
+        if not self.context.holds_block(type_):
+            return lir.Nothing()
+        sole = self.sole_block(type_, value)
+        if sole is None:
+            walk = self.blocks_function(verb, type_)
+            return lir.Call(walk, (value,), lir.Empty())
+        release, block = sole
+        return lir.Call("@retain" if verb == "keep" else release, (block,), lir.Empty())
 
     def sole_block(
-        self, type_: types.Type, address: lir.Expr
+        self, type_: types.Type, value: lir.Expr
     ) -> tuple[str, lir.Expr] | None:
-        """For a value that is one block's owner (a box, a span, a text, a
-        closure): the function that releases the block, and the block as read
-        from the value at an address."""
+        """For a value that holds one block alone (a box, a span, a text, a
+        closure): the function that releases the block, and the block."""
         box = self.pointer_box(type_)
         if box is not None:
-            return self.release_box_function(box.element), self.read_word(address, 0)
+            return self.release_box_function(box.element), value
         match type_:
             case types.SpanType(element=element):
-                return self.release_array_function(element), self.read_word(address, 0)
+                return self.release_array_function(element), self.read_word(value, 0)
             case types.PrimitiveType(name="Text"):
-                return self.release_array_function(types.UINT8), self.read_word(
-                    address, 0
-                )
+                release = self.release_array_function(types.UINT8)
+                return release, self.read_word(value, 0)
             case types.FnType():
-                return RELEASE_ENV, self.read_word(address, 1)
+                return RELEASE_ENV, self.read_word(value, 1)
             case _:
                 return None
 
-    def retain_at(self, type_: types.Type, address: lir.Expr) -> lir.Expr:
-        if not self.context.holds_block(type_):
-            return lir.Nothing()
-        found = self.sole_block(type_, address)
-        if found is not None:
-            return lir.Call("@retain", (found[1],), lir.Empty())
-        return lir.Call(
-            self.retain_or_release_function("retain", type_),
-            (address,),
-            lir.Empty(),
-        )
-
-    def release_at(self, type_: types.Type, address: lir.Expr) -> lir.Expr:
-        if not self.context.holds_block(type_):
-            return lir.Nothing()
-        found = self.sole_block(type_, address)
-        if found is not None:
-            return lir.Call(found[0], (found[1],), lir.Empty())
-        return lir.Call(
-            self.retain_or_release_function("drop", type_),
-            (address,),
-            lir.Empty(),
-        )
-
-    def retain_or_release_function(self, kind: str, type_: types.Type) -> str:
-        """The function that retains or releases every block inside a struct,
-        a record, an enum or an array at an address. The last release is a
-        tail call, so a chain unwinds in constant stack."""
-        name = f"@{kind} {types.describe(type_, qualified=True)}"
+    def blocks_function(self, verb: Verb, type_: types.Type) -> str:
+        """The function that keeps or drops every block inside a struct, a
+        record, an enum or an array at an address. The last is a tail call,
+        so a chain unwinds in constant stack."""
+        name = f"@{verb} {types.describe(type_, qualified=True)}"
         at = lir.Local("at", self.pointer)
-        return self.define_once(
-            name, (at,), lambda: self.retain_or_release_body(kind, type_, at)
-        )
+        return self.define_once(name, (at,), lambda: self.blocks_body(verb, type_, at))
 
     def define_once(
         self, name: str, taken: tuple[lir.Local, ...], body: Callable[[], lir.Expr]
@@ -361,53 +338,68 @@ class Program:
             self.functions[name] = lir.Function(name, taken, lir.Empty(), body())
         return name
 
-    def retain_or_release_body(
-        self, kind: str, type_: types.Type, at: lir.Local
-    ) -> lir.Expr:
+    def blocks_body(self, verb: Verb, type_: types.Type, at: lir.Local) -> lir.Expr:
         match type_:
             case types.ArrayType(element=element):
-                each = self.retain_or_release_each_function(kind, element)
+                each = self.each_function(verb, element)
                 count = lir.Const(self.pointer, type_.count)
                 return lir.Call(each, (at, count), lir.Empty())
             case types.EnumType():
-                return self.retain_or_release_cases(kind, type_, at)
+                return self.by_tag(
+                    type_,
+                    at,
+                    lambda parts: self.each_part(verb, at, parts),
+                    lir.Nothing(),
+                )
             case _:
-                fields = self.context.fields(type_)
-                return self.retain_or_release_fields(kind, fields, at, 0)
+                fields = tuple(f.type for f in self.context.fields(type_))
+                return self.each_part(verb, at, self.parts_holding_blocks(fields, 0))
 
-    def retain_or_release_cases(
-        self, kind: str, type_: types.EnumType, at: lir.Local
-    ) -> lir.Expr:
-        """An enum's blocks are found by its tag."""
-        payload = self.context.payload_offset(type_)
-        body: lir.Expr = lir.Nothing()
-        for tag, (_, fields) in reversed(tuple(enumerate(self.context.cases(type_)))):
-            if any(self.context.holds_block(f.type) for f in fields):
-                inside = self.retain_or_release_fields(kind, fields, at, payload)
-                body = lir.If(tag_equals(at, tag), inside, body)
-        return body
-
-    def retain_or_release_fields(
-        self, kind: str, fields: tuple[types.Field, ...], at: lir.Local, start: int
-    ) -> lir.Expr:
-        act = self.retain_at if kind == "retain" else self.release_at
-        offsets, _ = self.context.layout_in_sequence(tuple(f.type for f in fields))
+    def each_part(self, verb: Verb, at: lir.Expr, parts: Parts) -> lir.Expr:
         return effects_in_turn(
             tuple(
-                act(f.type, self.offset_address(at, start + offset))
-                for f, offset in zip(fields, offsets, strict=True)
-                if self.context.holds_block(f.type)
+                self.each_block(verb, type_, self.load_value(type_, at, offset))
+                for type_, offset in parts
             )
         )
 
-    def retain_or_release_each_function(self, kind: str, element: types.Type) -> str:
-        """The function that retains or releases the blocks of `count` values
-        in a row, starting at an address: a loop, written as a tail call."""
-        name = f"@{kind} each {types.describe(element, qualified=True)}"
+    def parts_holding_blocks(
+        self, sequence: tuple[types.Type, ...], start: int
+    ) -> Parts:
+        """Which of some values stored one after another from `start` hold
+        blocks, and where each is."""
+        offsets, _ = self.context.layout_in_sequence(sequence)
+        return tuple(
+            (type_, start + offset)
+            for type_, offset in zip(sequence, offsets, strict=True)
+            if self.context.holds_block(type_)
+        )
+
+    def by_tag(
+        self,
+        enum: types.EnumType,
+        at: lir.Expr,
+        per_case: Callable[[Parts], lir.Expr],
+        otherwise: lir.Expr,
+    ) -> lir.Expr:
+        """Test an enum's tag for each case whose fields hold blocks, and do
+        what `per_case` makes of those fields there, and `otherwise` for the
+        rest."""
+        payload = self.context.payload_offset(enum)
+        body = otherwise
+        for tag, (_, fields) in reversed(tuple(enumerate(self.context.cases(enum)))):
+            parts = self.parts_holding_blocks(tuple(f.type for f in fields), payload)
+            if parts:
+                body = lir.If(tag_equals(at, tag), per_case(parts), body)
+        return body
+
+    def each_function(self, verb: Verb, element: types.Type) -> str:
+        """The function that keeps or drops the blocks of `count` values in
+        a row, starting at an address: a loop, written as a tail call."""
+        name = f"@{verb} each {types.describe(element, qualified=True)}"
         at, count = lir.Local("at", self.pointer), lir.Local("count", self.pointer)
 
         def body() -> lir.Expr:
-            act = self.retain_at if kind == "retain" else self.release_at
             stride = self.context.layout(element).stride
             rest = (
                 self.arithmetic("add", at, stride),
@@ -415,13 +407,14 @@ class Program:
             )
             again = lir.Call(name, rest, lir.Empty())
             done = self.compare("eq", count, 0)
-            return lir.If(done, lir.Nothing(), lir.Seq(act(element, at), again))
+            each = self.each_block(verb, element, self.load_value(element, at))
+            return lir.If(done, lir.Nothing(), lir.Seq(each, again))
 
         return self.define_once(name, (at, count), body)
 
     def release_box_function(self, element: types.Type) -> str:
         """The function that gives up one owner of a box of a type. When none
-        is left it releases what the box held and frees the box."""
+        is left it drops what the box held and frees the box."""
         if isinstance(element, types.ArrayType):
             return self.release_array_function(element.element)
         name = f"@release &{types.describe(element, qualified=True)}"
@@ -442,51 +435,45 @@ class Program:
         at: lir.Expr,
         freed: lir.Expr,
     ) -> lir.Expr:
-        """Release what a value at an address holds, then free the block it
-        is in. Nothing is read out of a freed block, and the last release
-        is still the last thing done, so that a long chain is let go of in
+        """Drop what a value at an address holds, then free the block it is
+        in. Nothing is read out of a freed block, and the last release is
+        still the last thing done, so that a long chain is let go of in
         constant stack: the last block the value holds is read out first,
         the block is freed, and that one is released after."""
         if not self.context.holds_block(type_):
             return freed
-        found = self.sole_block(type_, at)
-        if found is not None:
+        sole = self.sole_block(type_, self.load_value(type_, at))
+        if sole is not None:
+            release, block = sole
             last = lir.Local("last", self.pointer)
-            released = lir.Call(found[0], (last,), lir.Empty())
-            return lir.Let(last.name, found[1], lir.Seq(freed, released))
+            released = lir.Call(release, (last,), lir.Empty())
+            return lir.Let(last.name, block, lir.Seq(freed, released))
         match type_:
             case types.EnumType():
-                return self.cases_released_then(type_, at, freed)
+                return self.by_tag(
+                    type_,
+                    at,
+                    lambda parts: self.parts_released_then(at, parts, freed),
+                    freed,
+                )
             case types.StructType() | types.RecordType():
-                fields = self.context.fields(type_)
-                return self.fields_released_then(fields, at, 0, freed)
+                fields = tuple(f.type for f in self.context.fields(type_))
+                parts = self.parts_holding_blocks(fields, 0)
+                return self.parts_released_then(at, parts, freed)
             case _:
-                return lir.Seq(self.release_at(type_, at), freed)
+                return lir.Seq(self.drop(type_, at), freed)
 
-    def cases_released_then(
-        self, type_: types.EnumType, at: lir.Expr, freed: lir.Expr
+    def parts_released_then(
+        self, at: lir.Expr, parts: Parts, freed: lir.Expr
     ) -> lir.Expr:
-        payload = self.context.payload_offset(type_)
-        body = freed
-        for tag, (_, fields) in reversed(tuple(enumerate(self.context.cases(type_)))):
-            if any(self.context.holds_block(f.type) for f in fields):
-                inside = self.fields_released_then(fields, at, payload, freed)
-                body = lir.If(tag_equals(at, tag), inside, body)
-        return body
-
-    def fields_released_then(
-        self, fields: tuple[types.Field, ...], at: lir.Expr, start: int, freed: lir.Expr
-    ) -> lir.Expr:
-        offsets, _ = self.context.layout_in_sequence(tuple(f.type for f in fields))
-        held = tuple(
-            (f.type, self.offset_address(at, start + offset))
-            for f, offset in zip(fields, offsets, strict=True)
-            if self.context.holds_block(f.type)
-        )
-        if not held:
+        """Drop each part of a value at an address, then free the block it
+        is in, as `released_then` does with the last part."""
+        if not parts:
             return freed
-        earlier = tuple(self.release_at(type_, where) for type_, where in held[:-1])
-        return effects_in_turn((*earlier, self.released_then(*held[-1], freed)))
+        *earlier, (last, offset) = parts
+        dropped = tuple(self.drop(t, self.load_value(t, at, o)) for t, o in earlier)
+        released = self.released_then(last, self.offset_address(at, offset), freed)
+        return effects_in_turn((*dropped, released))
 
     def if_last_owner(self, box: lir.Local, effects: tuple[lir.Expr, ...]) -> lir.Expr:
         last = lir.Call("@last", (box,), I32)
@@ -504,7 +491,7 @@ class Program:
             freed = lir.Call("@free", (box, size), lir.Empty())
             if not self.context.holds_block(element):
                 return self.if_last_owner(box, (freed,))
-            each = self.retain_or_release_each_function("drop", element)
+            each = self.each_function("drop", element)
             elements = self.offset_address(box, self.boxed_array_header(element))
             held = lir.Call(each, (elements, length), lir.Empty())
             return self.if_last_owner(box, (held, freed))
@@ -792,7 +779,7 @@ class Program:
             slots.take(self.context.layout(result)) if self.in_memory(result) else None
         )
         called = lir.Call(name, (), self.pointer, into)
-        return lir.Seq(self.release_owned(Typed(called, result)), lir.Nothing())
+        return lir.Seq(self.drop(result, called), lir.Nothing())
 
     def in_memory(self, type_: types.Type) -> bool:
         return not self.context.is_zero_size(type_) and self.scalar_type(type_) is None
@@ -858,7 +845,7 @@ class Program:
         copied = lir.Copy(elements, array, self.context.size(type_))
         if not self.context.holds_block(type_.element):
             return (copied,)
-        each = self.retain_or_release_each_function("retain", type_.element)
+        each = self.each_function("keep", type_.element)
         count = lir.Const(self.pointer, type_.count)
         return copied, lir.Call(each, (elements, count), lir.Empty())
 
@@ -1581,7 +1568,7 @@ class Lowerer:
         return Typed(lir.Let(name, value.ir, local), value.type)
 
     def visit_drop(self, owned: Typed) -> Typed:
-        return Typed(self.program.release_owned(owned), types.UNIT)
+        return Typed(self.program.drop(owned.type, owned.ir), types.UNIT)
 
     def visit_dup(self, value: Typed, named: bool) -> Typed:
         """A value with one more owner, which reads it where it is. A name's
@@ -1600,7 +1587,7 @@ class Lowerer:
         if not self.context.holds_block(value.type):
             return value
         held = self.slots.local(self.program.ir_type(value.type))
-        kept = self.program.retain_value(value.type, held)
+        kept = self.program.keep(value.type, held)
         return Typed(lir.Let(held.name, value.ir, lir.Seq(kept, held)), value.type)
 
     def counted_in_slot(self, value: Typed) -> tuple[lir.Expr, lir.Frame]:
@@ -1609,7 +1596,7 @@ class Lowerer:
         layout = self.context.layout(value.type)
         slot = self.slots.take(layout)
         copied = lir.Copy(slot, value.ir, layout.size)
-        return lir.Seq(copied, self.program.retain_at(value.type, slot)), slot
+        return lir.Seq(copied, self.program.keep(value.type, slot)), slot
 
     def take_apart(
         self, subject: Typed, tag: int | None, names: tuple[str | None, ...]
@@ -1627,7 +1614,7 @@ class Lowerer:
             for name, f in named
             if name is not None
         )
-        untaken = self.release_each(tuple(f for name, f in named if name is None))
+        untaken = self.drop_each(tuple(f for name, f in named if name is None))
         if unique is None:
             return Apart(binds, untaken)
         return self.box_taken_apart(subject, unique, binds, untaken)
@@ -1679,16 +1666,16 @@ class Lowerer:
             copied = lir.Copy(slot, value.ir, layout.size)
             if unique is None:
                 return lir.Seq(copied, slot)
-            kept = lir.If(unique, lir.Nothing(), program.retain_value(value.type, slot))
+            kept = lir.If(unique, lir.Nothing(), program.keep(value.type, slot))
             return effects_then_value((copied, kept), slot)
         if unique is None:
             return value.ir
         held = self.slots.local(program.ir_type(value.type))
-        kept = lir.If(unique, lir.Nothing(), program.retain_value(value.type, held))
+        kept = lir.If(unique, lir.Nothing(), program.keep(value.type, held))
         return lir.Let(held.name, value.ir, lir.Seq(kept, held))
 
-    def release_each(self, owned: tuple[Typed, ...]) -> tuple[lir.Expr, ...]:
-        made = (self.program.release_owned(o) for o in owned)
+    def drop_each(self, owned: tuple[Typed, ...]) -> tuple[lir.Expr, ...]:
+        made = (self.program.drop(o.type, o.ir) for o in owned)
         return tuple(r for r in made if not isinstance(r, lir.Nothing))
 
     #
@@ -1992,8 +1979,13 @@ class Lowerer:
         offsets, layout = self.context.layout_in_sequence(
             tuple(c.type for c in captures)
         )
-        header = 2 * self.program.word
+        header = self.environment_header
         return tuple(header + offset for offset in offsets), header + layout.size
+
+    @property
+    def environment_header(self) -> int:
+        """An environment starts with a count, then a word for its glue."""
+        return 2 * self.program.word
 
     def visit_lambda_expr(
         self,
@@ -2069,16 +2061,11 @@ class Lowerer:
         program = self.program
         name = closure.name + ".env"
         env = lir.Local(ENV, program.pointer)
-        offsets, size = self.environment_layout(captures)
+        _, size = self.environment_layout(captures)
         freed = lir.Call("@free", (env, lir.Const(program.pointer, size)), lir.Empty())
-        held = tuple(
-            (c.type, program.offset_address(env, offset))
-            for c, offset in zip(captures, offsets, strict=True)
-            if self.context.holds_block(c.type)
-        )
-        earlier = tuple(program.release_at(type_, at) for type_, at in held[:-1])
-        last = program.released_then(*held[-1], freed) if held else freed
-        body = effects_in_turn((*earlier, last))
+        held = tuple(c.type for c in captures)
+        parts = program.parts_holding_blocks(held, self.environment_header)
+        body = program.parts_released_then(env, parts, freed)
         program.functions[name] = lir.Function(name, (env,), lir.Empty(), body)
         return name
 
@@ -2154,7 +2141,7 @@ class Lowerer:
         places = tuple(self.slots.local(ir_type(a.type)) for a in arguments)
         held = tuple(Typed(p, a.type) for p, a in zip(places, arguments, strict=True))
         owned = tuple(h for h, to in zip(held, lent, strict=True) if not to)
-        releases = self.release_each(owned)
+        releases = self.drop_each(owned)
         if not releases:
             return self.call_function(name, True, arguments, result)
         answer = self.slots.local(ir_type(result))
@@ -2269,6 +2256,13 @@ def effects_in_turn(effects: tuple[lir.Expr, ...]) -> lir.Expr:
 def effects_then_value(effects: tuple[lir.Expr, ...], value: lir.Expr) -> lir.Expr:
     return reduce(lambda acc, e: lir.Seq(e, acc), reversed(effects), value)
 
+
+# Whether a walk of the blocks a value holds counts one more owner of each,
+# or lets go of each.
+type Verb = Literal["keep", "drop"]
+
+# The parts of a value that hold blocks: the type of each, and its offset.
+type Parts = tuple[tuple[types.Type, int], ...]
 
 SPECIALIZATION_LIMIT = 512
 
