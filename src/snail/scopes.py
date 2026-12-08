@@ -476,10 +476,10 @@ class Context:
             case types.PrimitiveType(name="string") | types.SpanType():
                 # The boxed array, an offset into it, and a count.
                 return Layout(3 * word, word)
-            case types.PrimitiveType(name="usize") | types.BoxType():
+            case types.BoxType():
                 return Layout(word, word)
             case types.PrimitiveType(name=primitive):
-                bytes_ = builtins.BITS[primitive] // 8
+                bytes_ = builtins.bits(primitive, self.pointer.valtype) // 8
                 return Layout(bytes_, max(bytes_, 1))
             case types.ArrayType(element=element):
                 inner = self.layout(element)

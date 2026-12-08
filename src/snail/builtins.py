@@ -27,6 +27,7 @@ __all__ = [
     "INTEGERS",
     "SIGNED",
     "binary",
+    "bits",
     "conversion",
     "float32_fits",
     "literal_fits",
@@ -43,7 +44,7 @@ __all__ = [
 
 
 # How many bits a value takes in memory. A narrow integer and a bool take
-# fewer than the Wasm i32 that holds them in a local; usize takes a pointer's.
+# fewer than the Wasm i32 that holds them in a local.
 BITS: Mapping[vocab.PrimitiveType, Literal[0, 8, 16, 32, 64]] = {
     "unit": 0,
     "i8": 8,
@@ -61,6 +62,11 @@ BITS: Mapping[vocab.PrimitiveType, Literal[0, 8, 16, 32, 64]] = {
 
 # A string wraps a span of its UTF-8 bytes, and is represented as one.
 BYTES = types.SpanType(types.UINT8)
+
+
+def bits(name: vocab.PrimitiveType, pointer: lir.ValType) -> int:
+    """How many bits a value takes in memory; a usize takes a pointer's."""
+    return 8 * lir.word_size(pointer) if name == "usize" else BITS[name]
 
 
 def valtype(name: vocab.PrimitiveType, pointer: lir.ValType) -> lir.ValType:
@@ -281,10 +287,10 @@ WIDTHS: Mapping[vocab.PrimitiveType, int] = {
 
 def limits(name: vocab.PrimitiveType, pointer: lir.ValType) -> tuple[int, int]:
     """The least and greatest values of an integer type."""
-    bits = WIDTHS.get(name, 64 if valtype(name, pointer) == "i64" else 32)
+    width = bits(name, pointer)
     if name in UNSIGNED:
-        return 0, (1 << bits) - 1
-    return -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+        return 0, (1 << width) - 1
+    return -(1 << (width - 1)), (1 << (width - 1)) - 1
 
 
 def literal_fits(value: int, name: vocab.PrimitiveType, pointer: lir.ValType) -> bool:
