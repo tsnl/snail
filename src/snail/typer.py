@@ -74,7 +74,7 @@ class Typer:
     ) -> types.PrimitiveType:
         if isinstance(value, float):
             type_ = types.FLOAT32 if expected == types.FLOAT32 else types.FLOAT64
-            fits = builtins.float_fits(value, type_.name)
+            fits = type_ != types.FLOAT32 or builtins.float32_fits(value)
         else:
             type_ = integer_type(expected)
             fits = builtins.literal_fits(value, type_.name, self.valtype)

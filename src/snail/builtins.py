@@ -14,7 +14,6 @@ width.
 An instruction is a template of folded WAT, with `{0}` and `{1}` for operands.
 """
 
-import math
 import struct
 from collections.abc import Mapping
 from typing import Literal
@@ -29,7 +28,7 @@ __all__ = [
     "SIGNED",
     "binary",
     "conversion",
-    "float_fits",
+    "float32_fits",
     "literal_fits",
     "overflow",
     "reinterpret",
@@ -294,10 +293,8 @@ def literal_fits(value: int, name: vocab.PrimitiveType, pointer: lir.ValType) ->
     return low <= value <= high
 
 
-def float_fits(value: float, name: vocab.PrimitiveType) -> bool:
-    """Whether a float literal is finite once rounded to the type."""
-    if name == "f64":
-        return math.isfinite(value)
+def float32_fits(value: float) -> bool:
+    """Whether a float literal is finite once rounded to an f32."""
     try:
         struct.pack("f", value)
     except OverflowError:

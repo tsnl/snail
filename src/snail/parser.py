@@ -2,6 +2,7 @@
 program imports."""
 
 import bisect
+import math
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -398,9 +399,8 @@ class Builder:
             case "int_expr":
                 return ast.IntExpr(loc=loc, value=int(self.field_text(node, "value")))
             case "float_expr":
-                return ast.FloatExpr(
-                    loc=loc, value=float(self.field_text(node, "value"))
-                )
+                value = self.float_literal(self.required(node, "value"))
+                return ast.FloatExpr(loc=loc, value=value)
             case "string_expr":
                 return ast.StringExpr(
                     loc=loc, value=self.string(self.field_text(node, "value"), loc)
@@ -705,7 +705,7 @@ class Builder:
             case "int_literal":
                 return ast.IntExpr(loc=loc, value=sign * int(text))
             case "float_literal":
-                return ast.FloatExpr(loc=loc, value=sign * float(text))
+                return ast.FloatExpr(loc=loc, value=sign * self.float_literal(value))
             case "string_literal":
                 return ast.StringExpr(loc=loc, value=self.string(text, loc))
             case _:
@@ -729,6 +729,14 @@ class Builder:
         elif escape in vocab.STRING_ESCAPES:
             return vocab.STRING_ESCAPES[escape]
         raise UserError(loc, "invalid-escape", f"invalid string escape \\{escape}")
+
+    def float_literal(self, node: tree_sitter.Node) -> float:
+        """A float literal's value: no type holds one too large to be finite."""
+        value = float(self.text(node))
+        if not math.isfinite(value):
+            message = "this literal is too large for any float type"
+            raise UserError(self.loc(node), "literal-out-of-range", message)
+        return value
 
     def format(self, text: str, loc: feedback.Loc) -> tuple[str, ...]:
         """The text around a format's holes: `{}` is a hole, and `{{` and `}}`
