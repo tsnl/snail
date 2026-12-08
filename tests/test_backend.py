@@ -1204,6 +1204,9 @@ class BackendTests(unittest.TestCase):
                 def first(a: Pt, b: string): usize = C.second(b, a);
                 def second(b: string, a: Pt): usize = b.utf8().len() + usize(a.x);
                 def later(f: Fn(Pt, Pt) -> i32, a: Pt, b: Pt): i32 = f(b, a);
+                def hello(n: i32): usize = C.second("hello", Pt { x = n, y = 0 });
+                def greet(n: i32): usize = C.size("hi");
+                def size(text: string): usize = text.utf8().len();
             }
             """)
         setup = "let p = Pt { x = 1, y = 2 };\nlet q = Pt { x = 3, y = 4 };\n"
@@ -1224,6 +1227,8 @@ class BackendTests(unittest.TestCase):
             'C.first(p, fmt("{}", 12345))': "6",
             "C.later(|a, b| a.x * 10 + b.x, p, q)": "31",
             "p.x + q.y": "5",
+            "C.hello(4)": "9",
+            "C.greet(4)": "2",
         }
         steps = setup + "".join(f"show({case});\n" for case in cases)
         body = "{\n" + textwrap.indent(steps, "    ") + "}"
@@ -1246,6 +1251,10 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("memory.copy", code("loop"))
         self.assertIn("return_call", code("loop"))
         self.assertIn("memory.copy", code("swap"))
+        # A function with no frame passes what it is given, which is in
+        # the module's data or in an older frame, as it is.
+        self.assertNotIn("memory.copy", code("greet"))
+        self.assertIn("memory.copy", code("hello"))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_spans_are_made(self) -> None:

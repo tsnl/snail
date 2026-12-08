@@ -103,8 +103,8 @@ class Function:
     """A function with a body, or an import when it has a link name instead.
 
     An exported function is visible to the host under its export name. `frame`
-    is how many bytes of stack a call keeps: its memory parameters, which the
-    caller put there, then its own slots.
+    is how many bytes of stack a call keeps: room for its memory parameters,
+    which only a tail call to it moves there, then its own slots.
     """
 
     name: str
@@ -220,8 +220,8 @@ class Call:
 
     With `into`, the function writes a memory result at that address, which it
     takes as its last argument, and the call's value is that address. `homes`
-    says which arguments are the addresses of memory values, which a tail call
-    has to move out of the frame it gives up.
+    says which arguments are the addresses of memory values, for lowering to
+    move those a tail call would pass out of the frame it gives up.
     """
 
     function: str
@@ -247,10 +247,10 @@ class Home:
     """A memory argument of a call: which argument is its address, and the
     room the callee's frame keeps for a value of its size, at an offset from
     the frame's start. A call passes the address of the value where it is. A
-    tail call cannot, for a value in the frame it gives up: it moves the value
-    into the room and passes that. `kept` says the argument is this function's
-    own parameter for the same room: it is in an older frame, or in that very
-    room, so it stays."""
+    tail call cannot, for a value in the frame it gives up: the value is moved
+    into the room, whose address is passed. `kept` says the argument is the
+    caller's own parameter for the same room: it is in an older frame, or in
+    that very room, so it stays."""
 
     argument: int
     offset: int

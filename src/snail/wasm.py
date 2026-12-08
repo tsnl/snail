@@ -5,9 +5,10 @@ are settled here because they are properties of where an expression sits or of
 the executable as a whole:
 
 - A call in tail position becomes `return_call`, so recursion runs in constant
-  stack. Recursion is the language's only loop, which makes this required. A
-  tail call first gives up its frame: it moves the memory arguments it put in
-  the next frame down over its own, and resets the stack pointer.
+  stack. Recursion is the language's only loop, which makes this required. In
+  a function with a frame, it first gives the frame up, resetting the stack
+  pointer; lowering has already worked out what it passes, where that outlives
+  the frame.
 - A `let` or sequence in operand position is wrapped in a block; in a body or a
   branch, its instructions run in line.
 - A `let` gets a Wasm local of its own. A Wasm local belongs to its whole
@@ -20,7 +21,7 @@ the executable as a whole:
 
 import dataclasses
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import cast
 
 from . import lir
@@ -226,32 +227,14 @@ def emit_import(function: lir.Function) -> str:
     )
 
 
-@dataclass
+@dataclass(frozen=True)
 class Context:
     """What an expression's place in its function decides: the pointer type,
-    where the stack ends, the function's frame, and the locals that printing
-    it has needed so far."""
+    where the stack ends, and the function's frame."""
 
     pointer: lir.ValType
     limit: int
     frame: int
-    temporaries: list[tuple[str, lir.Type]] = field(
-        default_factory=lambda: list[tuple[str, lir.Type]]()
-    )
-
-    def temporary(self, type_: lir.Type) -> str:
-        name = f"@tail.{len(self.temporaries)}"
-        self.temporaries.append((name, type_))
-        return name
-
-    def base(self) -> str:
-        return f"(local.get {BASE})" if self.frame else f"(global.get {SP})"
-
-    def top(self) -> str:
-        if not self.frame:
-            return f"(global.get {SP})"
-        p = self.pointer
-        return f"({p}.add (local.get {BASE}) ({p}.const {self.frame}))"
 
 
 def emit_function(function: lir.Function, memory: Memory) -> str:
@@ -263,7 +246,6 @@ def emit_function(function: lir.Function, memory: Memory) -> str:
         body = (*enter_frame(context), *body, *leave_frame(function.result))
     locals_ = {
         **{n: t for n, t in bound_locals(scoped) if not isinstance(t, lir.Empty)},
-        **dict(context.temporaries),
         **frame_locals(function, memory.pointer),
     }
     spelled = "".join(
@@ -379,80 +361,24 @@ def instructions_for(expr: lir.Expr, tail: bool, context: Context) -> tuple[str,
             # The callee writes its result at `into`, which is the call's value.
             made = call_instruction(expr, "call", (*expr.arguments, into), context)
             return (made, *instructions_for(into, False, context))
-        case lir.Call() | lir.CallIndirect() if tail and (context.frame or expr.homes):
-            return tail_call(expr, context)
+        case lir.Call() | lir.CallIndirect() if tail and context.frame:
+            return framed_tail_call(expr, context)
         case _:
             return (one_instruction(expr, tail, context),)
 
 
-def tail_call(expr: lir.Call | lir.CallIndirect, context: Context) -> tuple[str, ...]:
-    """Give up the frame, then `return_call`.
-
-    Arguments are computed first, while the frame they may read is whole. A
-    memory argument is the address of a value that may be in this frame, so
-    each is copied past the frame, and from there down into the room the
-    callee's frame keeps for it, whose address is passed instead. An argument
-    that is this function's own parameter for the same room stays where it is.
-    """
-    before, held = held_operands(expr, context)
-    passed = held[:-1] if isinstance(expr, lir.CallIndirect) else held
-    moves, spelled = moved_to_homes(expr, passed, context)
-    leave = (f"(global.set {SP} (local.get {BASE}))",) if context.frame else ()
-    if isinstance(expr, lir.CallIndirect):
-        expr = replace(expr, index=held[-1])
-    made = call_instruction(expr, "return_call", passed, context, spelled)
-    return (*before, *moves, *leave, made)
-
-
-def held_operands(
+def framed_tail_call(
     expr: lir.Call | lir.CallIndirect, context: Context
-) -> tuple[tuple[str, ...], tuple[lir.Expr, ...]]:
-    """A call's arguments, and the index of one through the table, each
-    computed into a local unless nothing could change it: what computes them,
-    and what then reads them. One of size zero is only computed."""
+) -> tuple[str, ...]:
+    """Give the frame up, then call. Lowering has worked out every operand
+    before, so none reads the frame or calls what would take its place."""
     index = (expr.index,) if isinstance(expr, lir.CallIndirect) else ()
-    before: list[str] = []
-    held: list[lir.Expr] = []
-    for argument in (*expr.arguments, *index):
-        if isinstance(argument.type, lir.Empty):
-            before.extend(run_for_effects(argument, context))
-        elif isinstance(argument, lir.Local | lir.Const):
-            held.append(argument)
-        else:
-            name = context.temporary(argument.type)
-            before.append(
-                f"(local.set {identifier(name)} {operand(argument, context)})"
-            )
-            held.append(lir.Local(name, argument.type))
-    return tuple(before), tuple(held)
-
-
-def moved_to_homes(
-    expr: lir.Call | lir.CallIndirect, passed: tuple[lir.Expr, ...], context: Context
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Move each memory argument to its home in the callee's frame: the
-    copies, and the arguments as they are then passed. Every one is copied
-    out past the frame before any is copied down, so none is overwritten
-    before it is read."""
-    p = context.pointer
-    spelled = tuple(operand(a, context) for a in passed)
-    stored = [i for i, a in enumerate(expr.arguments) if not is_empty(a)]
-    moving = tuple((stored.index(h.argument), h) for h in expr.homes if not h.kept)
-    aside = {at: address_plus(context.top(), home.offset, p) for at, home in moving}
-    rooms = {at: address_plus(context.base(), home.offset, p) for at, home in moving}
-    out = tuple(
-        f"(memory.copy {aside[at]} {spelled[at]} ({p}.const {home.size}))"
-        for at, home in moving
+    assert all(
+        isinstance(o, lir.Local | lir.Const | lir.Frame | lir.Nothing)
+        for o in (*expr.arguments, *index)
     )
-    down = tuple(
-        f"(memory.copy {rooms[at]} {aside[at]} ({p}.const {home.size}))"
-        for at, home in moving
-    )
-    return (*out, *down), tuple(rooms.get(i, s) for i, s in enumerate(spelled))
-
-
-def is_empty(expr: lir.Expr) -> bool:
-    return isinstance(expr.type, lir.Empty)
+    leave = f"(global.set {SP} (local.get {BASE}))"
+    return leave, one_instruction(expr, True, context)
 
 
 def call_instruction(
@@ -460,11 +386,9 @@ def call_instruction(
     how: str,
     arguments: tuple[lir.Expr, ...],
     context: Context,
-    given: tuple[str, ...] | None = None,
 ) -> str:
-    """A call instruction; a call through the table spells its type in line.
-    `given` are the arguments already spelled, when the caller changed some."""
-    spelled = operands(arguments, context) if given is None else " ".join(given)
+    """A call instruction; a call through the table spells its type in line."""
+    spelled = operands(arguments, context)
     if isinstance(expr, lir.Call):
         return f"({how} {identifier(expr.function)} {spelled})"
     taken = " ".join(

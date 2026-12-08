@@ -86,8 +86,9 @@ upward from the end of the module's data. The global `@sp` is its top. The
 stack is 1 MiB, and a call that would pass its end traps.
 
 A function's frame starts with room for each of its memory parameters, then
-one slot for each memory value its body makes. On entry `base = sp` and
-`sp = base + size`; on return `sp = base`. Slots are not reused within a call,
+one slot for each memory value its body makes, then the place its tail calls
+put aside what they move. On entry `base = sp` and `sp = base + size`; on
+return `sp = base`. Slots are not reused within a call,
 and nothing is mutated, so an address into the frame stays good for the call:
 a `let` of a memory value binds a local to its address and copies nothing.
 
@@ -103,11 +104,13 @@ a `let` of a memory value binds a local to its address and copies nothing.
 - A function whose result is a memory value ends by copying it to `out`. A call
   in tail position is handed the function's own `out` instead.
 - A tail call gives up the caller's frame, so a memory argument in that frame
-  would not outlive it. Each is copied out past the frame and then down into
-  the room the callee's frame keeps for it, whose address is passed instead.
-  An argument that is the caller's own parameter for the same room stays where
-  it is: a loop hands its parameters on without copying them. Recursion stays
-  in constant stack, on both stacks.
+  would not outlive it. Each is copied aside, past the frame's own slots, and
+  then down into the room the callee's frame keeps for it, whose address is
+  passed instead; every operand is worked out before, and the stack pointer
+  is reset just before the call. An argument that is the caller's own
+  parameter for the same room stays where it is: a loop hands its parameters
+  on without copying them. A function with no frame passes what it has as it
+  is. Recursion stays in constant stack, on both stacks.
 - A function that makes no memory value and takes none has no frame.
 - An `extern def` is called the same way, and only borrows what it is passed.
 

@@ -137,8 +137,7 @@ class Program:
         )
         result = types.instantiate(function.result, arguments)
         slots = Slots(self.pointer)
-        extern = function.body is None
-        given, values = self.function_parameters(parameters, slots, extern)
+        given, values = self.function_parameters(parameters, slots)
         taken, returned = self.with_result_parameter(given, result)
         if into:
             taken, returned = (*taken, lir.Local(INTO, self.pointer)), lir.Empty()
@@ -159,10 +158,7 @@ class Program:
         return taken, self.ir_type(result)
 
     def function_parameters(
-        self,
-        parameters: tuple[tuple[str, types.Type], ...],
-        slots: Slots,
-        extern: bool,
+        self, parameters: tuple[tuple[str, types.Type], ...], slots: Slots
     ) -> tuple[tuple[lir.Local, ...], tuple[tuple[str, Typed], ...]]:
         """A function's Wasm parameters, and what each parameter's name reads.
 
@@ -173,19 +169,26 @@ class Program:
         """
         taken: list[lir.Local] = []
         values: list[tuple[str, Typed]] = []
-        for name, type_ in parameters:
-            scalar = self.scalar_type(type_)
-            if self.context.is_zero_size(type_):
-                value: lir.Expr = lir.Local(name, lir.Empty())
-            else:
-                value = lir.Local(name, scalar or self.pointer)
-                taken.append(value)
-                if scalar is None and not extern:
-                    room = slots.take(self.context.layout(type_))
-                    slots.given[name] = (room.offset, type_)
-            values.append((name, Typed(value, type_)))
-        slots.parameters = slots.size
+        rooms = self.parameter_rooms(tuple(t for _, t in parameters), slots)
+        for (name, type_), room in zip(parameters, rooms, strict=True):
+            local = lir.Local(name, self.ir_type(type_))
+            if not isinstance(local.type, lir.Empty):
+                taken.append(local)
+            if room is not None:
+                slots.given[name] = (room.offset, type_)
+            values.append((name, Typed(local, type_)))
         return tuple(taken), tuple(values)
+
+    def parameter_rooms(
+        self, parameters: tuple[types.Type, ...], slots: Slots
+    ) -> tuple[lir.Frame | None, ...]:
+        """Take the room a frame keeps for each memory parameter of a
+        function, in order: the callee's frame takes it, and the caller works
+        out where a tail call moves its arguments the same way."""
+        return tuple(
+            slots.take(self.context.layout(t)) if self.in_memory(t) else None
+            for t in parameters
+        )
 
     def keep(self, type_: types.Type, value: lir.Expr) -> lir.Expr:
         """Count one more owner of each block a value holds."""
@@ -995,7 +998,8 @@ class FunctionEnd:
     A memory result is copied to where the caller asked. A call in tail
     position is handed this function's `out`, so it stays a tail call. A
     closure's code releases its environment last, or before such a call,
-    whose arguments are computed first.
+    whose arguments are computed first. A tail call gives up the frame, so
+    what it passes is worked out before it, out of the frame's reach.
     """
 
     program: Program
@@ -1097,30 +1101,62 @@ class FunctionEnd:
         return lir.Let(answer.name, value, effects_then_value(cleanup, answer))
 
     def tail_call(self, call: lir.Call | lir.CallIndirect) -> lir.Expr:
+        """The last call. In a function with a frame or a cleanup, its
+        operands are bound first, then the cleanup runs, then each memory
+        argument that would not outlive the frame is moved into its room."""
         program, cleanup = self.program, tuple(self.slots.cleanup)
         if program.in_memory(self.result):
             arguments = (*call.arguments, lir.Local(OUT, program.pointer))
             call = replace(call, arguments=arguments, type=lir.Empty(), into=None)
-        if not cleanup:
+        framed = self.slots.size > 0
+        if not cleanup and not framed:
             return call
         bound: list[tuple[lir.Local, lir.Expr]] = []
         arguments = tuple(self.bound_first(a, bound) for a in call.arguments)
         if isinstance(call, lir.CallIndirect):
             call = replace(call, index=self.bound_first(call.index, bound))
-        made = effects_then_value(cleanup, replace(call, arguments=arguments))
+        homes = call.homes if framed else ()
+        moves, passed = self.moved_to_rooms(homes, arguments)
+        made = effects_then_value((*cleanup, *moves), replace(call, arguments=passed))
         return let_each(tuple(bound), made)
 
     def bound_first(
         self, value: lir.Expr, bound: list[tuple[lir.Local, lir.Expr]]
     ) -> lir.Expr:
-        """An operand of a call that the cleanup comes before: a local it is
-        bound to, in `bound`, unless nothing could change it."""
-        fixed = isinstance(value, lir.Local | lir.Const)
-        if fixed or isinstance(value.type, lir.Empty):
+        """An operand of a tail call, worked out before anything else is
+        done: a local it is bound to, in `bound`, unless nothing could
+        change it."""
+        if isinstance(value, lir.Local | lir.Const | lir.Frame | lir.Nothing):
             return value
         local = self.slots.local(value.type)
         bound.append((local, value))
         return local
+
+    def moved_to_rooms(
+        self, homes: tuple[lir.Home, ...], arguments: tuple[lir.Expr, ...]
+    ) -> tuple[tuple[lir.Expr, ...], tuple[lir.Expr, ...]]:
+        """Move each memory argument of a tail call into the room the
+        callee's frame keeps for it, unless it is already there: the copies,
+        and the arguments as they are then passed.
+
+        Each is first copied aside, past the frame's own slots, and then down
+        into its room, the lowest first. The asides are as far apart as the
+        rooms, so none is overwritten before it is read."""
+        moving = tuple(h for h in homes if not h.kept)
+        if not moving:
+            return (), arguments
+        pointer = self.program.pointer
+        start = self.slots.aside(max(h.offset + h.size for h in moving))
+        rooms = {h.argument: lir.Frame(h.offset, pointer) for h in moving}
+        aside = {h.argument: lir.Frame(start + h.offset, pointer) for h in moving}
+        out = tuple(
+            lir.Copy(aside[h.argument], arguments[h.argument], h.size) for h in moving
+        )
+        down = tuple(
+            lir.Copy(rooms[h.argument], aside[h.argument], h.size) for h in moving
+        )
+        passed = tuple(rooms.get(i, a) for i, a in enumerate(arguments))
+        return (*out, *down), passed
 
 
 @dataclass(frozen=True)
@@ -1240,8 +1276,6 @@ class Slots:
 
     pointer: lir.Scalar
     size: int = 0
-    # Where the memory parameters end and the call's own slots start.
-    parameters: int = 0
     # What the call releases when it ends: a closure's code, its environment.
     cleanup: list[lir.Expr] = field(default_factory=lambda: list[lir.Expr]())
     made: int = 0
@@ -1250,11 +1284,22 @@ class Slots:
     given: dict[str, tuple[int, types.Type]] = field(
         default_factory=lambda: dict[str, tuple[int, types.Type]]()
     )
+    # Where a tail call puts aside what it moves, once one does.
+    set_aside: int | None = None
 
     def take(self, layout: Layout) -> lir.Frame:
         offset = round_up(self.size, layout.align)
         self.size = offset + layout.size
         return lir.Frame(offset, self.pointer)
+
+    def aside(self, size: int) -> int:
+        """Where a tail call puts aside `size` bytes it moves: past every
+        slot of the body, at an offset every alignment divides. Each tail
+        call of the function puts them in the same place, since one runs."""
+        if self.set_aside is None:
+            self.set_aside = round_up(self.size, FRAME_ALIGN)
+        self.size = max(self.size, self.set_aside + size)
+        return self.set_aside
 
     def local(self, type_: lir.Type) -> lir.Local:
         """A local of the lowering's own, which no name of the body is."""
@@ -1957,7 +2002,7 @@ class Lowerer:
         program = self.program
         name = f"{self.function}.closure@{binding_site('', node.loc)[1:]}"
         slots = Slots(program.pointer)
-        taken, given = program.function_parameters(parameters, slots, False)
+        taken, given = program.function_parameters(parameters, slots)
         inside = self.captures_in_code(captures)
         return Closure(name, Lowerer(program, name, slots, dict(given), inside), taken)
 
@@ -2182,16 +2227,19 @@ class Lowerer:
     ) -> tuple[lir.Home, ...]:
         """Where each memory argument sits in the callee's frame, which is
         where a tail call moves it."""
-        homes: list[lir.Home] = []
-        room = 0
-        for index, argument in enumerate(arguments):
-            if self.program.in_memory(argument.type):
-                layout = self.context.layout(argument.type)
-                offset = round_up(room, layout.align)
-                room = offset + layout.size
-                kept = self.is_own_parameter_in_place(argument, offset)
-                homes.append(lir.Home(index + after_env, offset, layout.size, kept))
-        return tuple(homes)
+        program = self.program
+        given = tuple(a.type for a in arguments)
+        rooms = program.parameter_rooms(given, Slots(program.pointer))
+        return tuple(
+            lir.Home(
+                index + after_env,
+                room.offset,
+                self.context.size(argument.type),
+                self.is_own_parameter_in_place(argument, room.offset),
+            )
+            for index, (argument, room) in enumerate(zip(arguments, rooms, strict=True))
+            if room is not None
+        )
 
     def is_own_parameter_in_place(self, argument: Typed, offset: int) -> bool:
         """Whether an argument is one of this function's own memory
