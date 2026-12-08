@@ -11,9 +11,9 @@ let
   lavapipe = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
 in
 # What `make` and the tests run: uv with Python for the compiler, tree-sitter
-# to generate the parser, toml-cli and moreutils' sponge to pin it in the Zed
-# extension, Binaryen to assemble and optimize the Wasm, and Node to run it. CI
-# enters this same shell.
+# to generate the parser, Binaryen to assemble and optimize the Wasm, and Node
+# to run it. toml-cli and moreutils' sponge are for `editors/zed/pin-grammar`.
+# CI enters this same shell.
 pkgs.mkShell (
   {
     packages =

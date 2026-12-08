@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := default
 
-.PHONY: default sync tree-sitter-snail check format wheel zed-grammar-rev
+.PHONY: default sync tree-sitter-snail check format wheel
 
 default: sync check
 
@@ -32,11 +32,3 @@ check: sync
 
 format:
 	uv run --locked ruff format .
-
-# Zed
-#
-
-# On a failed git, stop before sponge writes toml's empty output over the file.
-zed-grammar-rev:
-	rev=$$(git log -1 --format=%H origin/main -- tree-sitter-snail/src) && \
-		toml set editors/zed/extension.toml grammars.snail.rev "$$rev" | sponge editors/zed/extension.toml
