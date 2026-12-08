@@ -60,9 +60,10 @@ definition, member, import group, field, case, arm or line of a block right
 below it, or the module when it opens the file and a blank line follows it. A
 comment anywhere else, a trailing one too, moves up above the innermost of
 those lines that holds its own line, or the next line with code when it has
-its lines to itself. So a comment above an `else` goes above the line its `if`
-starts, and one below a def's `=` goes above the def. A comment that opens a
-branch's block stays with the branch.
+its lines to itself; with no line of code after it, it is the module's, and
+goes at the top of the file. So a comment above an `else` goes above the line
+its `if` starts, and one below a def's `=` goes above the def. A comment that
+opens a branch's block stays with the branch.
 
 ## The language
 
