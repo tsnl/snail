@@ -1634,7 +1634,7 @@ class Lowerer:
         use of them. Anything else is read out of something that may be freed
         first, so a memory value is copied into a slot. So is a span: `set`
         rewrites the span its owner holds, which no other owner may share."""
-        shared = named and not is_span(value.type)
+        shared = named and not isinstance(value.type, types.SpanType)
         if not self.program.in_memory(value.type) or shared:
             return self.counted(value)
         copied, slot = self.counted_in_slot(value)
@@ -2281,10 +2281,6 @@ def is_trivial_store(store: lir.Expr) -> bool:
     if not isinstance(store, lir.Store):
         return False
     return isinstance(store.value, lir.Local | lir.Const)
-
-
-def is_span(type_: types.Type) -> bool:
-    return isinstance(type_, types.SpanType)
 
 
 def let_each(held: tuple[tuple[lir.Local, lir.Expr], ...], body: lir.Expr) -> lir.Expr:
