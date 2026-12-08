@@ -382,6 +382,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             (points.module, names(points.names)), ("geo.points", ["Point"])
         )
+        self.assertEqual(
+            parse_text("import { geo .\n# where\npoints { P } }").imports[0].module,
+            "geo.points",
+        )
         self.assert_parse_error(
             "invalid-syntax",
             "def tau = 6.28;",

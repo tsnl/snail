@@ -355,7 +355,9 @@ class Builder:
         module = self.required(group, "module")
         built = ast.Import(
             loc=self.loc(group),
-            module=self.text(module),
+            module=".".join(
+                self.text(n) for n in module.named_children if not n.is_extra
+            ),
             names=self.located_names(group),
             trailing_comma=written(group, "trailing_comma"),
         )
