@@ -48,8 +48,8 @@ A value is one of three kinds:
 
 | Kind | Types | In Wasm |
 | --- | --- | --- |
-| Scalar | integers, floats, `bool`, `&T` | one value: `i32`, `i64`, `f32` or `f64` |
-| Memory | structs, records, enums, `Arr(T, n)`, `Span(T)`, `string`, closures | an address; the bytes are in memory |
+| Scalar | integers, floats, `bool`, `&T`, and an enum of two cases, one empty and one holding a box alone | one value: `i32`, `i64`, `f32` or `f64` |
+| Memory | structs, records, other enums, `Arr(T, n)`, `Span(T)`, `string`, closures | an address; the bytes are in memory |
 | Empty | `unit` and other types of size zero | nothing |
 
 Layout follows C: fields in declaration order (records by name), each aligned
@@ -59,7 +59,9 @@ to its own alignment, the whole padded to the largest. Sizes on `wasm32`, with
 - `&T`: 4 (8). A span `Span(T)` and `string`: the boxed array, an offset into
   it and a count: 12 (24).
 - A closure: the table index of its code, then its environment: 8 (16).
-- An enum: a 4-byte tag, then a payload as large as its largest case.
+- An enum: a 4-byte tag, then a payload as large as its largest case, except
+  an enum of two cases, one with nothing and one with a box alone, which is
+  that box's address, or 0 for the empty case, as Rust's `Option<Box<T>>` is.
 - `Arr(T, n)`: `n` elements, each padded to the element's alignment.
 
 The heap holds three kinds of block. Each starts with a count of its owners; a
