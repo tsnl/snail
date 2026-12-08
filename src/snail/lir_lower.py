@@ -302,8 +302,12 @@ class Program:
         box = lir.Local(site + ".box", self.pointer)
         bytes_ = lir.Const(self.pointer, self.box_bytes(type_))
         made = lir.Call("@alloc", (bytes_,), self.pointer)
-        elements = self.offset_address(box, self.box_header_bytes(type_))
-        fill = self.copy_into_box(array, type_, elements) if size else (array,)
+        elements, count = self.array_elements(box), lir.Const(self.pointer, type_.count)
+        fill = (
+            self.copy_into_box(type_.element, array, elements, size, count)
+            if size
+            else (array,)
+        )
         writes, slot = self.new_span(slots, box, 0, type_.count)
         counts = self.new_boxed_array(box, type_.count)
         return lir.Let(
@@ -312,17 +316,18 @@ class Program:
 
     def copy_into_box(
         self,
-        array: lir.Expr,
-        type_: types.ArrayType,
+        element: types.Type,
+        source: lir.Expr,
         elements: lir.Expr,
+        size: int | lir.Expr,
+        count: lir.Expr,
     ) -> tuple[lir.Expr, ...]:
-        """An array's bytes into a box, which then owns one more of each
-        block they hold."""
-        copied = lir.Copy(elements, array, self.context.layout(type_).size)
-        if not self.context.holds_block(type_.element):
+        """A run of `count` elements, `size` bytes, copied into a box, which
+        then owns one more of each block they hold."""
+        copied = lir.Copy(elements, source, size)
+        if not self.context.holds_block(element):
             return (copied,)
-        each = self.each_function("keep", type_.element)
-        count = lir.Const(self.pointer, type_.count)
+        each = self.each_function("keep", element)
         return copied, lir.Call(each, (elements, count), lir.Empty())
 
     def span_of_boxed_array(
@@ -484,13 +489,13 @@ class Program:
         stride = self.context.layout(element).stride
         source = self.array_element(box, offset, stride)
         elements = self.array_elements(fresh)
-        copied = lir.Copy(elements, source, self.arithmetic("mul", count, stride))
-        kept: lir.Expr = lir.Nothing()
-        if self.context.holds_block(element):
-            each = self.each_function("keep", element)
-            kept = lir.Call(each, (elements, count), lir.Empty())
+        size = self.arithmetic("mul", count, stride)
         left = lir.Call(self.release_array_function(element), (box,), lir.Empty())
-        effects = (*self.new_boxed_array(fresh, count), copied, kept, left)
+        effects = (
+            *self.new_boxed_array(fresh, count),
+            *self.copy_into_box(element, source, elements, size, count),
+            left,
+        )
         made = self.allocate_boxed_array(element, count)
         return lir.Let(fresh.name, made, effects_then_value(effects, fresh))
 
