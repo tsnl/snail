@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import cast
 
-from . import types, vocab
+from . import ast, types, vocab
 from .scopes import Builtin, Method
 from .tree import Node, format_tree
 
@@ -63,12 +63,12 @@ def format_hir(program: Program) -> str:
 
 
 def format_trees(
-    constants: Mapping[types.ConstDecl, Node], functions: Iterable[Node]
+    constants: Mapping[ast.Constant, Node], functions: Iterable[Node]
 ) -> str:
     """Each const's value, then each function, as the trees they are."""
     lines: list[str] = []
     for declared, value in constants.items():
-        lines.append(f"const {spell(declared)}")
+        lines.append(f"const {declared.name} {declared.loc!r}")
         format_tree(value, 1, lines, spell)
     for function in functions:
         format_tree(function, 0, lines, spell)
@@ -94,10 +94,11 @@ def spell(value: object) -> str:
 
 @dataclass(frozen=True)
 class Program:
-    """Every method, by the identity of its definition, and every const's value."""
+    """Every method by its definition, and every const's value by its
+    declaration."""
 
-    functions: Mapping[int, Function]
-    constants: Mapping[types.ConstDecl, Expr]
+    functions: Mapping[ast.Def, Function]
+    constants: Mapping[ast.Constant, Expr]
 
 
 @dataclass(frozen=True, kw_only=True)

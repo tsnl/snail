@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial, reduce
 from typing import TypeIs, cast
 
-from . import hir, mir, types
+from . import ast, hir, mir, types
 from .scopes import Builtin, Context, Method
 
 __all__ = ["lower"]
@@ -42,8 +42,8 @@ def lower(context: Context, typed: hir.Program) -> mir.Program:
 #
 
 
-# A method's definition, by its identity, and which arguments it is lent.
-type Variant = tuple[int, tuple[bool, ...]]
+# A method's definition, and which arguments it is lent.
+type Variant = tuple[ast.Def, tuple[bool, ...]]
 
 
 @dataclass
@@ -62,7 +62,7 @@ class Program:
         """Ask for a method as a call passes it its arguments: for each
         definition it may turn out to be, when a bound promised it."""
         definitions = self.context.implementations(method)
-        self.pending.extend((id(node), lent) for node in definitions)
+        self.pending.extend((node, lent) for node in definitions)
 
     def lower_requested(self) -> None:
         while self.pending:
@@ -70,7 +70,9 @@ class Program:
             if variant not in self.functions:
                 self.functions[variant] = self.lower_function(*variant)
 
-    def lower_function(self, definition: int, lent: tuple[bool, ...]) -> mir.Function:
+    def lower_function(
+        self, definition: ast.Def, lent: tuple[bool, ...]
+    ) -> mir.Function:
         typed = self.typed.functions[definition]
         parameters = tuple(
             mir.Parameter(loc=p.loc, name=p.name, type=p.type) for p in typed.parameters

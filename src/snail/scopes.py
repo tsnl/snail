@@ -798,10 +798,12 @@ def ambiguous_method_error(
 
 def const_parameter(formal: ast.Formal) -> types.ParamType:
     assert formal.type is not None
-    if formal.type != ast.PrimitiveType(loc=formal.type.loc, name="USize"):
-        message = f"a const parameter is a USize for now: {formal.name}: USize"
-        raise TypeCheckError(formal.type.loc, "type-mismatch", message)
-    return types.ParamType(formal.name, (), const=True)
+    match formal.type:
+        case ast.PrimitiveType(name="USize"):
+            return types.ParamType(formal.name, (), const=True)
+        case written:
+            message = f"a const parameter is a USize for now: {formal.name}: USize"
+            raise TypeCheckError(written.loc, "type-mismatch", message)
 
 
 def lookup_type(scope: Scope, name: str, loc: Loc) -> types.Type | types.Declaration:

@@ -148,7 +148,7 @@ class Program:
         self.functions[specialization.name] = self.lower_method(specialization)
 
     def lower_entry(self, main: Method) -> None:
-        function = self.elaborated.functions[id(main.node), ()]
+        function = self.elaborated.functions[main.node, ()]
         root = Specialization(function, main, ())
         self.request_specialization(root)
         self.lower_requested()
@@ -644,7 +644,7 @@ class Program:
     def evaluate_constant(self, declared: types.ConstDecl) -> Typed:
         """A const's value is a literal of a Pod type: its bytes and nothing
         else."""
-        value = self.elaborated.constants[declared]
+        value = self.elaborated.constants[declared.node]
         name = f"const {declared.module.name}.{declared.name}"
         lowerer = Lowerer(self, name, Slots(self.pointer), {})
         number = Body(lowerer, {}).expr(value).ir
@@ -2163,7 +2163,7 @@ class Lowerer:
         lent or handed over, so the callee is not told which it is. Nor is
         the host, which only reads."""
         program, extern = self.program, method.node.link_name is not None
-        function = program.elaborated.functions[id(method.node), node.lent]
+        function = program.elaborated.functions[method.node, node.lent]
         lent = node.lent or (False,) * len(given)
         kept = tuple(
             to and not extern and self.context.holds_block(a.type)

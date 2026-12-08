@@ -18,8 +18,11 @@ __all__ = ["Node", "format_tree"]
 #
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class Node:
+    """A node of a tree, equal only to itself unless its tree compares nodes
+    by their fields, as the lowered trees do."""
+
     loc: Loc
 
 

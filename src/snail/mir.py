@@ -18,7 +18,7 @@ Patterns are tests and field reads here, and a box is read through with a
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from . import hir, types
+from . import ast, hir, types
 from .scopes import Builtin, Method
 from .tree import Node
 
@@ -68,11 +68,11 @@ def format_mir(program: Program) -> str:
 
 @dataclass(frozen=True)
 class Program:
-    """Every method, by the identity of its definition and by which of its
-    arguments it is lent, and every const's value."""
+    """Every method, by its definition and by which of its arguments it is
+    lent, and every const's value by its declaration."""
 
-    functions: Mapping[tuple[int, tuple[bool, ...]], Function]
-    constants: Mapping[types.ConstDecl, Expr]
+    functions: Mapping[tuple[ast.Def, tuple[bool, ...]], Function]
+    constants: Mapping[ast.Constant, Expr]
 
 
 @dataclass(frozen=True, kw_only=True)

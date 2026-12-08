@@ -45,13 +45,13 @@ __all__ = ["lower"]
 
 
 def lower(context: Context) -> hir.Program:
-    declarations = Declarations(context)
+    program = Program(context)
     for module in context.modules.values():
-        for constant in module.constants.values():
-            declarations.lower_constant(constant)
+        for constant in module.node.constants:
+            program.lower_constant(module, constant)
     for module, node in context.definitions:
-        declarations.lower_declaration(module, node)
-    return hir.Program(declarations.functions, declarations.constants)
+        program.lower_declaration(module, node)
+    return hir.Program(program.functions, program.constants)
 
 
 #
@@ -60,31 +60,30 @@ def lower(context: Context) -> hir.Program:
 
 
 @dataclass
-class Declarations:
-    """What is typed so far."""
+class Program:
+    """The methods and the values of consts typed so far."""
 
     context: Context
-    functions: dict[int, hir.Function] = field(default_factory=dict[int, hir.Function])
-    constants: dict[types.ConstDecl, hir.Expr] = field(
-        default_factory=dict[types.ConstDecl, hir.Expr]
+    functions: dict[ast.Def, hir.Function] = field(
+        default_factory=dict[ast.Def, hir.Function]
+    )
+    constants: dict[ast.Constant, hir.Expr] = field(
+        default_factory=dict[ast.Constant, hir.Expr]
     )
 
-    def lower_constant(self, declared: types.ConstDecl) -> None:
+    def lower_constant(self, module: types.Module, node: ast.Constant) -> None:
         """For now a const's value is a literal, and its type is Pod, so the
         value is its bytes and nothing else."""
-        if declared in self.constants:
-            return
-        node, module = declared.node, declared.module
-        type_ = self.constant_type(declared)
+        type_ = self.constant_type(module, node.type)
         if not is_constant(node.value):
             only = "a const is a literal: a number, or an array or a record of literals"
             raise TypeCheckError(node.value.loc, "not-constant", only)
         body = Body(Typer(self.context, module), module.visible, {})
-        self.constants[declared] = body.expr_of_type(node.value, type_)
+        self.constants[node] = body.expr_of_type(node.value, type_)
 
-    def constant_type(self, declared: types.ConstDecl) -> types.Type:
-        context, written = self.context, declared.node.type
-        type_ = context.resolve_bounded_type(written, declared.module.visible)
+    def constant_type(self, module: types.Module, written: ast.Type) -> types.Type:
+        context = self.context
+        type_ = context.resolve_bounded_type(written, module.visible)
         if not context.implements(type_, context.prelude_trait("Pod")):
             message = f"a const is Pod, and {types.describe(type_)} is not"
             raise TypeCheckError(written.loc, "not-pod", message)
@@ -129,7 +128,7 @@ class Declarations:
             scope = self.context.with_rigid_parameters(
                 {**enclosing, "Self": self_type}, module, d.formals
             )
-            self.functions[id(d)] = self.lower_def(d, scope, self_type, owner, module)
+            self.functions[d] = self.lower_def(d, scope, self_type, owner, module)
 
     def lower_def(
         self,
