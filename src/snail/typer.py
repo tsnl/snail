@@ -7,7 +7,8 @@ in hir_lower.py does.
 Where the rules leave a choice, a node takes the type its place expects (an
 annotation, a parameter, a field) and makes one up when there is none. An
 operator takes two values of one type; the builtins table says whether that
-type has it.
+type has it, and where it does not, `==` and `!=` call the type's `eq` and
+`ne`.
 """
 
 from collections.abc import Iterable, Mapping
@@ -115,8 +116,8 @@ class Typer:
         self, node: ast.BinaryExpr, left: types.Type
     ) -> Operation | Method:
         """What an operator is on its left operand's type: an instruction,
-        or for `==` and `!=` on a type with none, PartialEq's `eq` or `ne`,
-        which `a == b` calls as `a.eq(b)`."""
+        or for `==` and `!=` on a type with none, the method `a.eq(b)` or
+        `a.ne(b)` would call."""
         found = self.binary_instruction(node.operator, left)
         if found is not None:
             template, result = found
