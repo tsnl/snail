@@ -34,12 +34,10 @@ from .typer import (
     boxed_hint,
     element_hint,
     expect_type,
-    is_irrefutable,
     is_literal,
     lambda_hint,
     literal_value,
     record_hints,
-    written_pattern,
 )
 
 __all__ = ["lower"]
@@ -456,7 +454,7 @@ class Body:
         annotation = None if node.type is None else self.resolve_type(node.type)
         init = self.expr_of_type(node.init, annotation)
         pattern = self.pattern(node.pattern, init.type)
-        self.typer.visit_let_pattern(node.pattern, init.type)
+        self.typer.visit_let_pattern(pattern, init.type)
         body = self.with_names_of(pattern).statements(block, rest, expected)
         return hir.Let(
             loc=node.loc, type=body.type, pattern=pattern, init=init, body=body
@@ -497,7 +495,7 @@ class Body:
     def match_expr(self, node: ast.MatchExpr, expected: types.Type | None) -> hir.Expr:
         value = self.expr(node.value)
         patterns = tuple(self.pattern(arm.pattern, value.type) for arm in node.arms)
-        self.typer.visit_match_patterns(node, value.type)
+        self.typer.visit_match_patterns(node, patterns, value.type)
         arms: list[hir.Arm] = []
         for arm, pattern in zip(node.arms, patterns, strict=True):
             first = arms[0].body.type if arms else None
@@ -514,8 +512,6 @@ class Body:
 
     def pattern(self, pattern: ast.Pattern, subject: types.Type) -> hir.Pattern:
         """A pattern that tests something meets what a box holds, not the box."""
-        if not is_irrefutable(pattern):
-            subject = unboxed(subject)
         typer, scope, loc = self.typer, self.scope, pattern.loc
         match pattern:
             case ast.WildcardPattern():
@@ -526,12 +522,12 @@ class Body:
                 typer.visit_unit_pattern(pattern, subject)
                 return hir.Wildcard(loc=loc, type=subject)
             case ast.LiteralPattern():
-                return self.literal_pattern(pattern, subject)
+                return self.literal_pattern(pattern, unboxed(subject))
             case ast.CasePattern():
-                parts = typer.visit_case_pattern(pattern, subject, scope)
+                parts = typer.visit_case_pattern(pattern, unboxed(subject), scope)
                 return self.fields_pattern(pattern, parts)
             case ast.StructPattern():
-                parts = typer.visit_struct_pattern(pattern, subject, scope)
+                parts = typer.visit_struct_pattern(pattern, unboxed(subject), scope)
                 return self.fields_pattern(pattern, parts)
             case _:
                 raise NotImplementedError()
@@ -794,6 +790,11 @@ def is_constant(node: ast.Expr) -> bool:
             return all(is_constant(f.value) for f in fields)
         case _:
             return is_literal(node)
+
+
+def written_pattern(f: ast.FieldPattern) -> ast.Pattern:
+    """`{ x }` binds the field `x` to the name `x`."""
+    return f.pattern or ast.BindPattern(loc=f.loc, name=f.name)
 
 
 def bindings(pattern: hir.Pattern) -> tuple[hir.Bind, ...]:

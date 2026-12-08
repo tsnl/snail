@@ -12,9 +12,8 @@ type has it.
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from pathlib import Path
 
-from . import ast, builtins, feedback, lir, modules, types, vocab
+from . import ast, builtins, hir, lir, modules, types, vocab
 from .excepts import TypeCheckError
 from .feedback import Loc
 from .scopes import (
@@ -44,12 +43,10 @@ __all__ = [
     "boxed_hint",
     "element_hint",
     "expect_type",
-    "is_irrefutable",
     "is_literal",
     "lambda_hint",
     "literal_value",
     "record_hints",
-    "written_pattern",
 ]
 
 
@@ -245,17 +242,22 @@ class Typer:
         expect_type(result, alternative, node.alternative.loc)
         return result
 
-    def visit_let_pattern(self, pattern: ast.Pattern, init: types.Type) -> None:
+    def visit_let_pattern(self, pattern: hir.Pattern, init: types.Type) -> None:
         if not self.is_exhaustive(((pattern,),), (init,)):
             message = f"this pattern does not match every {types.describe(init)}"
             raise TypeCheckError(pattern.loc, "refutable-pattern", message)
 
-    def visit_match_patterns(self, node: ast.MatchExpr, value: types.Type) -> None:
-        rows = tuple((arm.pattern,) for arm in node.arms)
-        for index, arm in enumerate(node.arms):
+    def visit_match_patterns(
+        self,
+        node: ast.MatchExpr,
+        patterns: tuple[hir.Pattern, ...],
+        value: types.Type,
+    ) -> None:
+        rows = tuple((pattern,) for pattern in patterns)
+        for index, pattern in enumerate(patterns):
             if not self.is_useful(rows[:index], rows[index], (value,)):
                 raise TypeCheckError(
-                    arm.pattern.loc,
+                    pattern.loc,
                     "unreachable-arm",
                     "this arm never matches: the arms before it take every"
                     " value it would",
@@ -795,15 +797,12 @@ class Typer:
         )
 
     def is_exhaustive(
-        self, rows: tuple[tuple[ast.Pattern, ...], ...], columns: tuple[types.Type, ...]
+        self, rows: tuple[Row, ...], columns: tuple[types.Type, ...]
     ) -> bool:
-        return not self.is_useful(rows, (WILDCARD,) * len(columns), columns)
+        return not self.is_useful(rows, (None,) * len(columns), columns)
 
     def is_useful(
-        self,
-        rows: tuple[tuple[ast.Pattern, ...], ...],
-        row: tuple[ast.Pattern, ...],
-        columns: tuple[types.Type, ...],
+        self, rows: tuple[Row, ...], row: Row, columns: tuple[types.Type, ...]
     ) -> bool:
         """Whether `row` matches some tuple of values that no row of `rows` does.
 
@@ -828,7 +827,7 @@ class Typer:
                 kept = tuple(r[1:] for r in rows if is_irrefutable(r[0]))
                 return self.is_useful(kept, row[1:], rest)
         elif not splits:
-            splits = (Split(literal=head),)
+            splits = (literal_split(head),)
         return any(
             self.is_useful(
                 tuple(
@@ -851,9 +850,9 @@ class Typer:
                 return self.type_splits(element)
             case types.EnumType():
                 cases = self.context.cases(type_)
-                return tuple(Split(fields, name) for name, fields in cases)
+                return tuple(Split(f, tag) for tag, (_, f) in enumerate(cases))
             case types.PrimitiveType(name="bool"):
-                return Split(literal=TRUE), Split(literal=FALSE)
+                return Split(literal=True), Split(literal=False)
             case types.StructType() | types.RecordType():
                 return (Split(self.context.fields(type_)),)
             case _:
@@ -1097,85 +1096,47 @@ def chosen_fields(
 #
 
 
+# A row of patterns, one for each column; None matches anything.
+type Row = tuple[hir.Pattern | None, ...]
+
+
 @dataclass(frozen=True)
 class Split:
     """One way to make a value: one case of an enum, the one way a struct or
     a record is made, or being what a literal is."""
 
     fields: tuple[types.Field, ...] = ()
-    case: str | None = None
-    literal: ast.Pattern | None = None
+    tag: int | None = None
+    literal: bool | int | float | str | None = None
 
     @property
     def columns(self) -> tuple[types.Type, ...]:
         return tuple(f.type for f in self.fields)
 
-    def open(self, pattern: ast.Pattern) -> tuple[ast.Pattern, ...] | None:
+    def open(self, pattern: hir.Pattern | None) -> Row | None:
         """A pattern's own patterns for the parts of a value made this way,
         or None when the pattern does not match such a value."""
-        if is_irrefutable(pattern):
-            return (WILDCARD,) * len(self.fields)
-        if self.literal is not None:
-            return () if matches_literal(pattern, self.literal) else None
-        if isinstance(pattern, ast.CasePattern) and pattern.case != self.case:
-            return None
-        if isinstance(pattern, ast.CasePattern | ast.StructPattern):
-            return tuple(field_pattern(pattern, f.name) for f in self.fields)
-        return None
+        match pattern:
+            case None | hir.Wildcard() | hir.Bind():
+                return (None,) * len(self.fields)
+            case hir.LiteralPattern(value=value):
+                return () if value.value == self.literal else None
+            case hir.FieldsPattern(tag=tag) if tag == self.tag:
+                chosen = dict(zip(pattern.chosen, pattern.fields, strict=True))
+                return tuple(chosen.get(index) for index in range(len(self.fields)))
+            case _:
+                return None
 
 
-def matches_literal(pattern: ast.Pattern, literal: ast.Pattern) -> bool:
-    return is_irrefutable(pattern) or (
-        isinstance(pattern, ast.LiteralPattern)
-        and isinstance(literal, ast.LiteralPattern)
-        and literal_key(pattern.value) == literal_key(literal.value)
-    )
+def literal_split(pattern: hir.Pattern | None) -> Split:
+    """A type whose values cannot be listed is told apart by the literals
+    written, so a pattern that tests one is a literal."""
+    assert isinstance(pattern, hir.LiteralPattern)
+    return Split(literal=pattern.value.value)
 
 
-def literal_key(node: ast.Expr) -> tuple[type, object]:
-    match node:
-        case (
-            ast.IntExpr(value=value)
-            | ast.FloatExpr(value=value)
-            | ast.StringExpr(value=value)
-            | ast.BoolExpr(value=value)
-        ):
-            return type(node), value
-        case _:
-            return type(node), None
-
-
-def is_irrefutable(pattern: ast.Pattern) -> bool:
-    return isinstance(pattern, ast.WildcardPattern | ast.BindPattern) or (
-        isinstance(pattern, ast.LiteralPattern)
-        and isinstance(pattern.value, ast.ParenExpr)
-    )
-
-
-def field_pattern(
-    pattern: ast.StructPattern | ast.CasePattern, name: str
-) -> ast.Pattern:
-    for f in pattern.fields:
-        if f.name == name:
-            return written_pattern(f)
-    return ast.WildcardPattern(loc=pattern.loc)
-
-
-def written_pattern(f: ast.FieldPattern) -> ast.Pattern:
-    """`{ x }` binds the field `x` to the name `x`."""
-    return f.pattern or ast.BindPattern(loc=f.loc, name=f.name)
-
-
-# Where a pattern the checker makes up stands: it is never reported.
-ANYWHERE = Loc(
-    feedback.Module(Path("<checker>"), ""),
-    feedback.Span(feedback.Cursor(0, 0), feedback.Cursor(0, 0)),
-)
-
-
-WILDCARD = ast.WildcardPattern(loc=ANYWHERE)
-TRUE = ast.LiteralPattern(loc=ANYWHERE, value=ast.BoolExpr(loc=ANYWHERE, value=True))
-FALSE = ast.LiteralPattern(loc=ANYWHERE, value=ast.BoolExpr(loc=ANYWHERE, value=False))
+def is_irrefutable(pattern: hir.Pattern | None) -> bool:
+    return pattern is None or isinstance(pattern, hir.Wildcard | hir.Bind)
 
 
 #
