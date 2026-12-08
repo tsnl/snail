@@ -877,7 +877,10 @@ class Callee:
     def type_arguments(self, loc: Loc) -> tuple[types.Type, ...]:
         missing = tuple(f for f in self.formals if f not in self.known)
         if missing:
-            message = f"cannot infer {', '.join(missing)}; write the type arguments"
+            message = (
+                f"cannot infer {', '.join(missing)} from the arguments"
+                " or the type expected of the result"
+            )
             raise UserError(loc, "cannot-infer", message)
         return tuple(self.known[f] for f in self.formals)
 
