@@ -87,9 +87,8 @@ def type_head(node: ast.Struct | ast.Enum) -> str:
 
 
 def enum_case(node: ast.EnumCase) -> str:
-    fields = [field(f) for f in node.fields]
-    text = node.name + (f" {braces(fields, node.trailing_comma)}" if fields else "")
-    return commented(node.comments, text)
+    fields = case_fields([field(f) for f in node.fields], node.trailing_comma)
+    return commented(node.comments, node.name + fields)
 
 
 def field(node: ast.Field) -> str:
@@ -185,12 +184,13 @@ def if_(node: ast.IfExpr) -> str:
 
 
 def match_(node: ast.MatchExpr) -> str:
-    arms = [commented(a.comments, match_arm(a)) for a in node.arms]
+    arms = [match_arm(a) for a in node.arms]
     return f"match ({inline(node.value)}) {braces(arms, node.trailing_comma)}"
 
 
 def match_arm(node: ast.MatchArm) -> str:
-    return f"{pattern(node.pattern)} => {inline(node.body)}"
+    text = f"{pattern(node.pattern)} => {inline(node.body)}"
+    return commented(node.comments, text)
 
 
 #
@@ -243,8 +243,7 @@ def value(node: ast.Expr) -> str:
             return f"{inline(node.type)} {braces(fields, node.trailing_comma)}"
         case ast.CaseExpr():
             fields = [record_field(f) for f in node.fields]
-            written = f" {braces(fields, node.trailing_comma)}" if fields else ""
-            return f".{node.case}{written}"
+            return f".{node.case}{case_fields(fields, node.trailing_comma)}"
         case ast.FmtExpr():
             pieces = [format_literal(node.pieces), *map(inline, node.arguments)]
             return "fmt" + listed("(", pieces, ")", node.trailing_comma)
@@ -308,7 +307,7 @@ def pattern(node: ast.Pattern) -> str:
             return inline(node.value)
         case ast.CasePattern():
             fields = [field_pattern(f) for f in node.fields]
-            written = f" {braces(fields, node.trailing_comma)}" if fields else ""
+            written = case_fields(fields, node.trailing_comma)
             return f"{node.type or ''}.{node.case}{written}"
         case ast.StructPattern():
             fields = braces(
@@ -345,6 +344,12 @@ def braces(items: Sequence[str], trailing_comma: bool) -> str:
     if items and not trailing_comma:
         return f"{{ {', '.join(items)} }}"
     return listed("{", items, "}", trailing_comma)
+
+
+def case_fields(items: Sequence[str], trailing_comma: bool) -> str:
+    """A case's fields in braces after it, or nothing: a case with no fields
+    has no braces."""
+    return f" {braces(items, trailing_comma)}" if items else ""
 
 
 def indent(text: str) -> str:
