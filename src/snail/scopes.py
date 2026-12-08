@@ -24,7 +24,6 @@ __all__ = [
     "bind_type_parameters",
     "declare",
     "function_method",
-    "head_name",
     "impl_owner",
     "lookup_type",
     "require_unique_names",
@@ -1013,16 +1012,6 @@ def require_exactly_abstract_methods(impl: types.ImplDecl) -> None:
                 "missing-implementation",
                 f"this impl does not define {name}",
             )
-
-
-def head_name(node: ast.Expr) -> str | None:
-    """The name an impl is for, `Box` in `impl Box(T)`: none for a box, a
-    record or a closure's type."""
-    match node:
-        case ast.NameExpr(name=name) | ast.CallExpr(callee=ast.NameExpr(name=name)):
-            return name
-        case _:
-            return None
 
 
 def require_free_type_name(name: str, loc: Loc) -> None:

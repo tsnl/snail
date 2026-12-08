@@ -24,7 +24,6 @@ from .scopes import (
     Method,
     Scope,
     bind_type_parameters,
-    head_name,
     impl_owner,
     lookup_type,
     require_unique_names,
@@ -1070,6 +1069,16 @@ def named_without_arguments(
     if isinstance(expected, types.StructType | types.EnumType):
         return expected if expected.declaration is found else found
     return found
+
+
+def head_name(node: ast.Expr) -> str | None:
+    """The name a written type is headed by, `Option` in `Option(T)`: none
+    for a box, a record or a closure's type."""
+    match node:
+        case ast.NameExpr(name=name) | ast.CallExpr(callee=ast.NameExpr(name=name)):
+            return name
+        case _:
+            return None
 
 
 def chosen_fields(
