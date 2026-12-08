@@ -1578,18 +1578,28 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(raised.exception.id, id_)
         # A record of type parameters is Pod or not at the parameters, where
         # one takes no room, and a bound proved there is not proved again at
-        # each type they stand for, through a signature or a field: here
-        # `{ a: T, b: i8 }` is Pod at T = i32, though it has a gap there. A
-        # cast checks its sizes again where it meets closed types.
+        # each type they stand for, through a signature, a field or an impl's
+        # supertrait: here `{ a: T, b: i8 }` is Pod at T = i32, though it has
+        # a gap there. A cast checks its sizes again where it meets closed
+        # types.
         compile_text(
             textwrap.dedent("""\
                 def NeedsPod(T: Pod) := struct { x: T };
                 def W(T: Pod) := struct { r: NeedsPod({ a: T, b: i8 }) };
+                def Foo := trait: Pod { def foo(self): i32 = 1; };
+                for[T: Pod]
+                impl { a: T, b: i8 }: Foo {}
                 for[T: Pod]
                 def wrap(x: T): W(T) = W { r = NeedsPod { x = { a = x, b = 2 } } };
                 for[T: Pod]
                 def bare(x: T): NeedsPod({ a: T, b: i8 }) = NeedsPod { x = { a = x, b = 2 } };
-                def main(): unit = { let w = wrap(1); let n = bare(1); () };
+                def main(): unit = {
+                    let w = wrap(1);
+                    let n = bare(1);
+                    let r: { a: i32, b: i8 } = { a = 1, b = 2 };
+                    let f = r.foo();
+                    ()
+                };
                 """)
         )
 
