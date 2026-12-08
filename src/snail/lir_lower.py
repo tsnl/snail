@@ -39,30 +39,6 @@ def lower(context: Context, elaborated: mir.Program) -> lir.Executable:
     )
 
 
-@dataclass(frozen=True)
-class Specialization:
-    """A method at its own type arguments, and at one way of being passed
-    its arguments: `lent` says, parameter by parameter with `self` first,
-    which the caller keeps. `function` is the method elaborated for that
-    way."""
-
-    function: mir.Function
-    method: Method
-    arguments: tuple[types.Type, ...]
-    lent: tuple[bool, ...] = ()
-    # Whether it writes its answer at an address it is given last, so that a
-    # call whose answer fills a field of a new box is the caller's last.
-    into: bool = False
-
-    @property
-    def name(self) -> str:
-        spelled = ", ".join(types.describe(a, qualified=True) for a in self.arguments)
-        modes = "".join("l" if lent else "t" for lent in self.lent)
-        typed = self.method.name + (f"<{spelled}>" if self.arguments else "")
-        passed = typed + (f" lent {modes}" if modes else "")
-        return passed + (" into" if self.into else "")
-
-
 #
 # Specializations
 #
@@ -145,19 +121,20 @@ class Program:
         method, function = specialization.method, specialization.function
         name, into = specialization.name, specialization.into
         arguments = self.context.type_arguments(method, specialization.arguments)
-        parameters = tuple(
-            (p.name, types.instantiate(p.type, arguments)) for p in function.parameters
-        )
-        result = types.instantiate(function.result, arguments)
         slots = Slots(self.pointer)
+        walk = Body(Lowerer(self, name, slots, {}), arguments)
+        parameters = tuple(
+            (p.name, walk.instantiate(p.type)) for p in function.parameters
+        )
+        result = walk.instantiate(function.result)
         given, values = self.function_parameters(parameters, slots)
+        walk.lowerer.places.update(values)
         taken, returned = self.with_result_parameter(given, result)
         if into:
             taken, returned = (*taken, lir.Local(INTO, self.pointer)), lir.Empty()
         if function.body is None:
             return lir.Function(name, taken, returned, None, method.node.link_name)
-        lowerer = Lowerer(self, name, slots, dict(values))
-        made = Body(lowerer, arguments).expr(function.body)
+        made = walk.expr(function.body)
         body = FunctionEnd(self, result, slots, into).end(made.ir)
         return lir.Function(name, taken, returned, body, frame=slots.frame)
 
@@ -235,7 +212,7 @@ class Program:
         new = lir.Local(site + ".value", self.ir_type(element))
         target = lir.Local(site + ".box", self.pointer)
         start = lir.Local(site + ".start", self.pointer)
-        first = self.offset_address(target, self.boxed_array_header(element))
+        first = self.offset_address(target, self.boxed_array_header)
         past = self.arithmetic(
             "mul", self.arithmetic("add", start, at), self.context.stride(element)
         )
@@ -282,7 +259,7 @@ class Program:
         fresh = lir.Local(site + ".fresh", self.pointer)
         box, offset = self.read_word(held, 0), self.read_word(held, 1)
         count = self.read_word(held, 2)
-        header, stride = self.boxed_array_header(element), self.context.stride(element)
+        header, stride = self.boxed_array_header, self.context.stride(element)
         source = self.arithmetic(
             "add",
             self.offset_address(box, header),
@@ -516,19 +493,22 @@ class Program:
             if not self.context.holds_block(element):
                 return self.if_last_owner(box, (freed,))
             each = self.each_function("drop", element)
-            elements = self.offset_address(box, self.boxed_array_header(element))
+            elements = self.offset_address(box, self.boxed_array_header)
             held = lir.Call(each, (elements, length), lir.Empty())
             return self.if_last_owner(box, (held, freed))
 
         return self.define_once(name, (box,), body)
 
-    def boxed_array_header(self, element: types.Type) -> int:
-        return self.box_header_bytes(types.ArrayType(element, types.LengthType(1)))
+    @property
+    def boxed_array_header(self) -> int:
+        """A boxed array starts with its count and its length. No element is
+        aligned past two words, so the elements follow at once."""
+        return 2 * self.word
 
     def boxed_array_bytes(self, element: types.Type, length: lir.Expr) -> lir.Expr:
         """The size of a boxed array's block: its header, then the elements."""
         elements = self.arithmetic("mul", length, self.context.stride(element))
-        return self.arithmetic("add", elements, self.boxed_array_header(element))
+        return self.arithmetic("add", elements, self.boxed_array_header)
 
     def new_boxed_array(
         self, box: lir.Local, length: lir.Expr | int
@@ -543,7 +523,7 @@ class Program:
         return lir.Builtin(f"({p}.{op} {{0}} {{1}})", (left, operand), self.pointer)
 
     def compare(self, op: str, left: lir.Expr, right: lir.Expr | int) -> lir.Expr:
-        """`eq`, `le_u`, `gt_u` or `ge_u` of two addresses or counts."""
+        """A comparison of two addresses or counts, such as `eq` or `ge_u`."""
         p = self.pointer.valtype
         operand = lir.Const(self.pointer, right) if isinstance(right, int) else right
         return lir.Builtin(f"({p}.{op} {{0}} {{1}})", (left, operand), I32)
@@ -588,20 +568,19 @@ class Program:
         """The bytes of a value as a value of another type of the same size.
         A value in memory is cast where it is: nothing is mutated, so it and
         the cast can share their bytes."""
-        to = target
         if self.context.is_zero_size(source):
             return lir.Seq(ir, lir.Nothing())
-        was, now = self.scalar_type(source), self.scalar_type(to)
+        was, now = self.scalar_type(source), self.scalar_type(target)
         if was is None and now is None:
             return ir
         if was is None:
-            return self.load_value(to, ir)
+            return self.load_value(target, ir)
         if now is None:
-            slot = slots.take(self.context.layout(to))
+            slot = slots.take(self.context.layout(target))
             return lir.Seq(self.store_value(source, slot, 0, ir), slot)
         assert isinstance(source, types.PrimitiveType)
-        assert isinstance(to, types.PrimitiveType)
-        template = builtins.reinterpret(source.name, to.name, self.pointer.valtype)
+        assert isinstance(target, types.PrimitiveType)
+        template = builtins.reinterpret(source.name, target.name, self.pointer.valtype)
         return lir.Builtin(template, (ir,), now)
 
     def constant_value(self, declared: types.ConstDecl) -> Typed:
@@ -742,11 +721,12 @@ class Program:
     def box_header_bytes(self, type_: types.Type) -> int:
         """How many bytes of a box come before the value it holds: its count,
         and for an array its length, which a span of it will need."""
-        words = 2 if isinstance(type_, types.ArrayType) else 1
+        if isinstance(type_, types.ArrayType):
+            return self.boxed_array_header
         align = (
             1 if self.context.is_zero_size(type_) else self.context.layout(type_).align
         )
-        return round_up(words * self.word, align)
+        return round_up(self.word, align)
 
     def static_block(self, content: bytes, align: int) -> int:
         """Bytes in the module's data, put there once however often asked."""
@@ -824,7 +804,7 @@ class Program:
 
     def span_bytes_address(self, span: lir.Expr) -> lir.Expr:
         """Where a span of bytes starts: past its box's two words, at its offset."""
-        bytes_ = self.offset_address(self.read_word(span, 0), 2 * self.word)
+        bytes_ = self.offset_address(self.read_word(span, 0), self.boxed_array_header)
         return self.arithmetic("add", bytes_, self.read_word(span, 1))
 
     def new_span(
@@ -889,7 +869,7 @@ class Program:
         closure = lir.Local(site + ".each", self.pointer)
         box = lir.Local(site + ".box", self.pointer)
         operands = (
-            self.offset_address(box, self.boxed_array_header(element)),
+            self.offset_address(box, self.boxed_array_header),
             lir.Const(self.pointer, 0),
             length,
             lir.Load(I32, closure, 0, 32),
@@ -905,7 +885,7 @@ class Program:
     def allocate_boxed_array(self, element: types.Type, length: lir.Expr) -> lir.Expr:
         """A length whose bytes no memory could hold traps before any are
         asked for."""
-        header = self.boxed_array_header(element)
+        header = self.boxed_array_header
         most = ((1 << (8 * self.word - 1)) - header) // max(
             self.context.stride(element), 1
         )
@@ -1006,6 +986,30 @@ class Program:
         return lir.FunctionIndex(function, index)
 
 
+@dataclass(frozen=True)
+class Specialization:
+    """A method at its own type arguments, and at one way of being passed
+    its arguments: `lent` says, parameter by parameter with `self` first,
+    which the caller keeps. `function` is the method elaborated for that
+    way."""
+
+    function: mir.Function
+    method: Method
+    arguments: tuple[types.Type, ...]
+    lent: tuple[bool, ...] = ()
+    # Whether it writes its answer at an address it is given last, so that a
+    # call whose answer fills a field of a new box is the caller's last.
+    into: bool = False
+
+    @property
+    def name(self) -> str:
+        spelled = ", ".join(types.describe(a, qualified=True) for a in self.arguments)
+        modes = "".join("l" if lent else "t" for lent in self.lent)
+        typed = self.method.name + (f"<{spelled}>" if self.arguments else "")
+        passed = typed + (f" lent {modes}" if modes else "")
+        return passed + (" into" if self.into else "")
+
+
 #
 # Functions and their frames
 #
@@ -1028,6 +1032,15 @@ class FunctionEnd:
     slots: Slots
     # Set where the answer is written at an address the caller gives.
     into: bool = False
+    # Set in a closure's code, which releases its environment as it ends.
+    closure: bool = False
+
+    @property
+    def cleanup(self) -> tuple[lir.Expr, ...]:
+        if not self.closure:
+            return ()
+        env = lir.Local(ENV, self.program.pointer)
+        return (lir.Call(RELEASE_ENV, (env,), lir.Empty()),)
 
     def end(self, value: lir.Expr) -> lir.Expr:
         memory = self.program.in_memory(self.result)
@@ -1077,7 +1090,7 @@ class FunctionEnd:
     def call_filling(self, store: lir.Store, box: lir.Local) -> lir.Call | None:
         """The call whose answer a store of a box's field writes, when the
         call can write it there itself."""
-        if store.address != box or self.slots.cleanup:
+        if store.address != box or self.closure:
             return None
         value = store.value
         while isinstance(value, lir.Let) and value.body == lir.Local(
@@ -1104,7 +1117,7 @@ class FunctionEnd:
         )
 
     def answer(self, value: lir.Expr) -> lir.Expr:
-        program, cleanup = self.program, tuple(self.slots.cleanup)
+        program, cleanup = self.program, self.cleanup
         if self.into:
             width, _ = program.memory_width(self.result)
             into = lir.Local(INTO, program.pointer)
@@ -1125,7 +1138,7 @@ class FunctionEnd:
         """The last call. In a function with a frame or a cleanup, its
         operands are bound first, then the cleanup runs, then each memory
         argument that would not outlive the frame is moved into its room."""
-        program, cleanup = self.program, tuple(self.slots.cleanup)
+        program, cleanup = self.program, self.cleanup
         if program.in_memory(self.result):
             arguments = (*call.arguments, lir.Local(OUT, program.pointer))
             call = replace(call, arguments=arguments, type=lir.Empty(), into=None)
@@ -1229,7 +1242,7 @@ class TextJoin:
 
     def copies(self, box: lir.Local, count: int) -> tuple[lir.Expr, ...]:
         program = self.program
-        bytes_ = program.offset_address(box, 2 * program.word)
+        bytes_ = program.offset_address(box, program.boxed_array_header)
         first = self.copy_literal(0, bytes_, lir.Const(program.pointer, 0))
         rest = (self.copy_value(index, bytes_) for index in range(count))
         return first + tuple(copy for copies in rest for copy in copies)
@@ -1297,8 +1310,6 @@ class Slots:
 
     pointer: lir.Scalar
     size: int = 0
-    # What the call releases when it ends: a closure's code, its environment.
-    cleanup: list[lir.Expr] = field(default_factory=lambda: list[lir.Expr]())
     made: int = 0
     # Each memory parameter, by its name: where the frame keeps room for it,
     # and its type.
@@ -1512,11 +1523,14 @@ class Apart:
 @dataclass(frozen=True)
 class Closure:
     """A lambda while its body is lowered: its code's name and parameters,
-    and the body's lowerer."""
+    the body's lowerer, where its environment keeps each capture, and the
+    environment's size."""
 
     name: str
     lowerer: Lowerer
     taken: tuple[lir.Local, ...]
+    offsets: tuple[int, ...]
+    size: int
 
 
 @dataclass(frozen=True)
@@ -2002,8 +2016,10 @@ class Lowerer:
             past = program.arithmetic("mul", at, stride)
             count = lir.Const(program.pointer, type_.count)
             return count, program.arithmetic("add", held, past)
-        # A span's elements follow its box's two words; its offset counts them.
-        first = program.offset_address(program.read_word(held, 0), 2 * program.word)
+        # A span's offset counts elements from the first of its boxed array.
+        first = program.offset_address(
+            program.read_word(held, 0), program.boxed_array_header
+        )
         index = program.arithmetic("add", program.read_word(held, 1), at)
         past = program.arithmetic("mul", index, stride)
         return program.read_word(held, 2), program.arithmetic("add", first, past)
@@ -2021,20 +2037,17 @@ class Lowerer:
         """Start a lambda's code: a function of its own, which is handed the
         closure's environment first and reads its captures out of it."""
         program = self.program
-        name = f"{self.function}.closure@{binding_site('', node.loc)[1:]}"
+        name = f"{self.function}.{binding_site('closure', node.loc)}"
         slots = Slots(program.pointer)
         taken, given = program.function_parameters(parameters, slots)
-        inside = self.captures_in_code(captures)
-        return Closure(name, Lowerer(program, name, slots, dict(given), inside), taken)
-
-    def captures_in_code(self, captures: tuple[Typed, ...]) -> tuple[Typed, ...]:
-        program = self.program
+        offsets, size = self.environment_layout(captures)
         env = lir.Local(ENV, program.pointer)
-        offsets, _ = self.environment_layout(captures)
-        return tuple(
+        inside = tuple(
             Typed(program.load_value(c.type, env, offset), c.type)
             for c, offset in zip(captures, offsets, strict=True)
         )
+        lowerer = Lowerer(program, name, slots, dict(given), inside)
+        return Closure(name, lowerer, taken, offsets, size)
 
     def environment_layout(
         self, captures: tuple[Typed, ...]
@@ -2083,8 +2096,7 @@ class Lowerer:
         program = self.program
         box = lir.Local(binding_site("env", node.loc), program.pointer)
         fill = self.fill_environment(closure, captures, box)
-        _, size = self.environment_layout(captures)
-        bytes_ = lir.Const(program.pointer, size)
+        bytes_ = lir.Const(program.pointer, closure.size)
         allocated = lir.Call("@alloc", (bytes_,), program.pointer)
         written = (*fill, code, program.write_word(slot, 1, box))
         return lir.Let(box.name, allocated, effects_then_value(written, slot))
@@ -2097,8 +2109,7 @@ class Lowerer:
         program, slots = self.program, closure.lowerer.slots
         env = lir.Local(ENV, program.pointer)
         taken, returned = program.with_result_parameter((env, *closure.taken), result)
-        slots.cleanup.append(lir.Call(RELEASE_ENV, (env,), lir.Empty()))
-        finished = FunctionEnd(program, result, slots).end(body.ir)
+        finished = FunctionEnd(program, result, slots, closure=True).end(body.ir)
         program.functions[closure.name] = lir.Function(
             closure.name, taken, returned, finished, frame=slots.frame
         )
@@ -2107,14 +2118,13 @@ class Lowerer:
         self, closure: Closure, captures: tuple[Typed, ...], box: lir.Local
     ) -> tuple[lir.Expr, ...]:
         program = self.program
-        offsets, _ = self.environment_layout(captures)
         glue = program.table_index(self.environment_drop_function(closure, captures))
         return (
             program.write_word(box, 0, 1),
             lir.Store(box, program.word, glue, 32),
             *(
                 program.store_value(c.type, box, offset, c.ir)
-                for c, offset in zip(captures, offsets, strict=True)
+                for c, offset in zip(captures, closure.offsets, strict=True)
             ),
         )
 
@@ -2127,8 +2137,8 @@ class Lowerer:
         program = self.program
         name = closure.name + ".env"
         env = lir.Local(ENV, program.pointer)
-        _, size = self.environment_layout(captures)
-        freed = lir.Call("@free", (env, lir.Const(program.pointer, size)), lir.Empty())
+        size = lir.Const(program.pointer, closure.size)
+        freed = lir.Call("@free", (env, size), lir.Empty())
         held = tuple(c.type for c in captures)
         parts = program.parts_holding_blocks(held, self.environment_header)
         body = program.parts_released_then(env, parts, freed)
@@ -2356,5 +2366,6 @@ I32 = lir.Scalar("i32")
 
 
 def binding_site(name: str, loc: Loc) -> str:
-    """Name a local by where it is bound, which is unique within a function."""
+    """Name a local by where it is bound. A site may bind in one function
+    more than once, as `f(1)(2)` does, and the emitter numbers them apart."""
     return f"{name}@{loc.span.beg.line + 1}:{loc.span.beg.column + 1}"
