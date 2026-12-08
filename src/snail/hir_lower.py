@@ -64,7 +64,7 @@ def lower(context: Context) -> hir.Program:
     for module in context.modules.values():
         for node in module.node.definitions:
             if not isinstance(node, ast.Impl):
-                program.lower_declaration(module, node)
+                program.lower_declaration(module.visible[node.name])
     for impl in context.impls:
         program.lower_impl(impl)
     for module in context.modules.values():
@@ -107,21 +107,21 @@ class Program:
             raise UserError(written.loc, "not-pod", message)
         return type_
 
-    def lower_declaration(
-        self, module: types.Module, node: ast.Struct | ast.Enum | ast.Trait
-    ) -> None:
-        match node:
-            case ast.Struct() | ast.Enum():
-                self.require_declared_type_holds(module, node)
-            case ast.Trait():
-                self.lower_trait(module, node)
+    def lower_declaration(self, declaration: types.Declaration) -> None:
+        match declaration:
+            case types.StructDecl() | types.EnumDecl():
+                self.require_declared_type_holds(declaration)
+            case types.TraitDecl():
+                self.lower_trait(declaration)
 
     def require_declared_type_holds(
-        self, module: types.Module, node: ast.Struct | ast.Enum
+        self,
+        declaration: types.StructDecl | types.EnumDecl,
     ) -> None:
         """A struct's or an enum's fields at its type parameters: their types'
         bounds hold, and the type has a size."""
-        context, type_ = self.context, rigid_declared_type(module, node)
+        context, type_ = self.context, rigid_declared_type(declaration)
+        node = declaration.node
         written = (
             node.fields
             if isinstance(node, ast.Struct)
@@ -131,10 +131,8 @@ class Program:
             context.require_type_bounds(held.type, f.declaration.type.loc)
         context.layout(type_)
 
-    def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
-        trait = module.visible[node.name]
-        assert isinstance(trait, types.TraitDecl)
-        for d in node.members:
+    def lower_trait(self, trait: types.TraitDecl) -> None:
+        for d in trait.node.members:
             self.functions[d] = self.lower_def(trait, d)
 
     def lower_impl(self, impl: types.ImplDecl) -> None:

@@ -1214,15 +1214,11 @@ def module_of(home: Home) -> types.Module:
 
 
 def rigid_declared_type(
-    module: types.Module, node: ast.Struct | ast.Enum
+    declaration: types.StructDecl | types.EnumDecl,
 ) -> types.StructType | types.EnumType:
-    declaration = module.visible[node.name]
-    formals = rigid_parameters(module.visible, module, node.formals)
-    arguments = tuple(formals.values())
-    if isinstance(declaration, types.StructDecl):
-        return types.StructType(declaration, arguments)
-    assert isinstance(declaration, types.EnumDecl)
-    return types.EnumType(declaration, arguments)
+    module = declaration.module
+    formals = rigid_parameters(module.visible, module, declaration.node.formals)
+    return declared_type_at(declaration, tuple(formals.values()))
 
 
 def rigid_parameters(
@@ -1372,6 +1368,13 @@ def declared_type(
         message = f"{node.name} expects {len(formals)} type arguments"
         raise UserError(node.loc, "type-argument-count", message)
     require_kinds(formals, arguments, node.loc)
+    return declared_type_at(declaration, arguments)
+
+
+def declared_type_at(
+    declaration: types.StructDecl | types.EnumDecl,
+    arguments: tuple[types.Type, ...],
+) -> types.StructType | types.EnumType:
     if isinstance(declaration, types.StructDecl):
         return types.StructType(declaration, arguments)
     return types.EnumType(declaration, arguments)

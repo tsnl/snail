@@ -314,7 +314,7 @@ class Typer:
             raise UserError(
                 node.loc, "not-a-struct", "only a struct can be constructed"
             )
-        type_ = rigid_declared_type(declaration.module, declaration.node)
+        type_ = rigid_declared_type(declaration)
         declared = self.context.fields(type_)
         if fields_differ(node.fields, declared):
             message = "construction must give exactly the declared fields"
@@ -337,7 +337,7 @@ class Typer:
         self, case: WrittenCase, head: Head, expected: types.Type | None
     ) -> Callee:
         declaration, seed = self.case_enum(case, head, expected)
-        type_ = rigid_declared_type(declaration.module, declaration.node)
+        type_ = rigid_declared_type(declaration)
         assert isinstance(type_, types.EnumType)
         cases = self.context.cases(type_)
         declared = cases[case_tag(cases, case.name, declaration.name, case.loc)][1]
