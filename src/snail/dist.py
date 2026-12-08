@@ -75,7 +75,7 @@ class ToolFailed(Exception):
 
 
 #
-# Tool invocation
+# Bundle
 #
 
 
@@ -90,7 +90,7 @@ FEATURES = (
 
 def assemble(output: Path) -> None:
     wat, wasm = output_file(output, ".wat"), output_file(output, ".wasm")
-    run(("wasm-opt", str(wat), "-o", str(wasm), "-O1", *FEATURES))
+    run_tool(("wasm-opt", str(wat), "-o", str(wasm), "-O1", *FEATURES))
 
 
 def copy_runtime(output: Path) -> None:
@@ -104,6 +104,11 @@ def write_entries(output: Path) -> None:
         entry(output, target).write_text(entry_text(output, target), encoding="utf-8")
 
 
+#
+# Entry points
+#
+
+
 def entry_text(output: Path, target: Target) -> str:
     wasm = json.dumps("./" + output_file(output, ".wasm").name)
     start = START.format(target=target, wasm=wasm)
@@ -112,6 +117,33 @@ def entry_text(output: Path, target: Target) -> str:
             return start
         case "browser":
             return PAGE.format(title=html.escape(output.name), start=start)
+
+
+START = textwrap.dedent(
+    """\
+    import {{ instantiate }} from "./snail_runtime_{target}.mjs";
+
+    const instance = await instantiate(new URL({wasm}, import.meta.url));
+    instance.exports.main();
+    """
+)
+
+
+PAGE = textwrap.dedent(
+    """\
+    <!doctype html>
+    <meta charset="utf-8">
+    <title>{title}</title>
+    <pre id="output"></pre>
+    <script type="module">
+    {start}</script>
+    """
+)
+
+
+#
+# Running
+#
 
 
 def run_with_node(script: Path) -> int:
@@ -135,7 +167,12 @@ def serve_page(page: Path) -> None:
             server.serve_forever()
 
 
-def run(command: tuple[str, ...]) -> None:
+#
+# Tools
+#
+
+
+def run_tool(command: tuple[str, ...]) -> None:
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as error:
@@ -143,29 +180,3 @@ def run(command: tuple[str, ...]) -> None:
     if result.returncode:
         output = result.stderr.strip() or result.stdout.strip()
         raise ToolFailed(f"{command[0]} failed:\n{output}")
-
-
-#
-# Entry points
-#
-
-# Instantiate the program with the target's runtime and start it.
-START = textwrap.dedent(
-    """\
-    import {{ instantiate }} from "./snail_runtime_{target}.mjs";
-
-    const instance = await instantiate(new URL({wasm}, import.meta.url));
-    instance.exports.main();
-    """
-)
-
-PAGE = textwrap.dedent(
-    """\
-    <!doctype html>
-    <meta charset="utf-8">
-    <title>{title}</title>
-    <pre id="output"></pre>
-    <script type="module">
-    {start}</script>
-    """
-)
