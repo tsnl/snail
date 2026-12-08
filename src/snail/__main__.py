@@ -47,6 +47,11 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
+#
+# Commands
+#
+
+
 def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     """The command, and what it is given."""
     command_line = argparse.ArgumentParser(
