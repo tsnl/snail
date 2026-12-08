@@ -1942,6 +1942,15 @@ class BackendTests(unittest.TestCase):
                         Color.Rgb { r, g = 0, b } => r + b,
                         Color.Rgb { r, g } => r * g,
                     };
+                def warmth(self): i32 =
+                    match (self) {
+                        Self.Red => 9,
+                        Self.Rgb { r, g = 0 } => r,
+                        _ => 0,
+                    };
+            }
+            impl Point {
+                def flipped(self): Self = match (self) { Self { x, y } => Self { x = y, y = x } };
             }
             def at(p: Point): i32 =
                 match (p) {
@@ -1960,6 +1969,11 @@ class BackendTests(unittest.TestCase):
             ("Color.Green.score()", "10"),
             ("Color.Rgb { r = 2, g = 0, b = 5 }.score()", "7"),
             ("Color.Rgb { r = 2, g = 3, b = 5 }.score()", "6"),
+            # `Self` names the impl's type in a pattern as in a construction.
+            ("Color.Red.warmth()", "9"),
+            ("Color.Rgb { r = 4, g = 0, b = 5 }.warmth()", "4"),
+            ("Color.Green.warmth()", "0"),
+            ("Point { x = 1, y = 2 }.flipped().x", "2"),
             ("at(Point { x = 0, y = 4 })", "4"),
             ("at(Point { x = 3, y = 1 })", "30"),
             ("at(Point { x = 3, y = 2 })", "-1"),

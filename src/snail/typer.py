@@ -632,7 +632,9 @@ class Typer:
     ) -> Parts:
         """`List.Cons { .. }`, or `.Cons { .. }` of whatever enum the value is."""
         written = pattern.type
-        named = None if written is None else lookup_type(scope, written, pattern.loc)
+        named = (
+            None if written is None else declaration_named(scope, written, pattern.loc)
+        )
         if not isinstance(subject, types.EnumType) or (
             written is not None and subject.declaration is not named
         ):
@@ -658,7 +660,9 @@ class Typer:
                 raise UserError(pattern.loc, "pattern-mismatch", message)
         elif not isinstance(
             subject, types.StructType
-        ) or subject.declaration is not lookup_type(scope, pattern.type, pattern.loc):
+        ) or subject.declaration is not declaration_named(
+            scope, pattern.type, pattern.loc
+        ):
             message = f"a {types.describe(subject)} is never a {pattern.type}"
             raise UserError(pattern.loc, "pattern-mismatch", message)
         fields = self.context.fields(subject)
@@ -1055,6 +1059,20 @@ def chosen_fields(
 #
 # Patterns
 #
+
+
+def declaration_named(
+    scope: Scope, name: str, loc: Loc
+) -> types.Type | types.Declaration:
+    """What a pattern's type name finds, `Self` taken to its struct or enum."""
+    match lookup_type(scope, name, loc):
+        case (
+            types.StructType(declaration=declaration)
+            | types.EnumType(declaration=declaration)
+        ):
+            return declaration
+        case found:
+            return found
 
 
 # A row of patterns, one for each column; None matches anything.
