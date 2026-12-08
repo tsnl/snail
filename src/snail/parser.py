@@ -25,8 +25,8 @@ __all__ = ["Parser"]
 
 @dataclass(frozen=True)
 class Parser:
-    """One Tree-sitter parser for every module, and each module read from a
-    path: a path is read once."""
+    """One Tree-sitter parser for every module. An entry is read on every
+    load, and every other module once."""
 
     tree_sitter_parser: tree_sitter.Parser = field(
         default_factory=lambda: tree_sitter.Parser(
@@ -37,13 +37,13 @@ class Parser:
         default_factory=dict[Path, ast.Module]
     )
 
-    def load(self, entry: feedback.Module) -> tuple[ast.Module, ...]:
+    def load(self, entry: Path) -> tuple[ast.Module, ...]:
         """A program: its entry's module first, then the prelude and every
         module their imports reach."""
-        root = entry.path.parent
-        loaded = {entry.path: self.parse(entry)}
+        root = entry.parent
+        loaded = {entry: self.parse(read_source(entry, None))}
         pending: list[tuple[str, ast.Import | None]] = [(modules.PRELUDE, None)]
-        pending.extend((i.module, i) for i in loaded[entry.path].imports)
+        pending.extend((i.module, i) for i in loaded[entry].imports)
         while pending:
             name, cause = pending.pop(0)
             path = modules.module_path(name, root)

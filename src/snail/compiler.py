@@ -11,7 +11,6 @@ from typing import Literal
 from . import (
     ast,
     dist,
-    feedback,
     hir,
     hir_lower,
     lir,
@@ -76,8 +75,7 @@ def compile_program(parser: Parser, config: Config) -> Stages:
     """Make each stage in turn, and write it to an emptied output directory as
     it is made, so that a failure leaves only the stages before it."""
     empty_directory(config.output_directory)
-    text = config.path.read_bytes().decode("utf-8")
-    parsed = parser.load(feedback.Module(config.path, text))
+    parsed = parser.load(config.path)
     write(config.output, ".ast", ast.format_ast(parsed))
     context = declare(parsed, pointer_type(config.arch))
     hir_program = hir_lower.lower(context)

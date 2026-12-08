@@ -21,7 +21,6 @@ import fuzz
 from snail import (
     ast,
     dist,
-    feedback,
     hir,
     lir,
     mir,
@@ -2400,8 +2399,7 @@ class BackendTests(unittest.TestCase):
         self.assertLess(len(without), len(wat) // 4)
         # The powers are what their module says they are: each power of ten
         # from `2^127` up to `2^128`, rounded up.
-        files = "def main(): unit = ();"
-        modules = PARSER.load(feedback.Module(Path("main.snail"), files))
+        modules = compile_text("def main(): unit = ();").parsed
         powers = next(m for m in modules if m.loc.module.path.stem == "powers")
         (table,) = (c.value for c in powers.constants)
         assert isinstance(table, ast.ArrayExpr)
