@@ -30,7 +30,6 @@ __all__ = [
     "build",
     "compile_program",
     "default_output_directory",
-    "pointer_type",
 ]
 
 
@@ -96,6 +95,11 @@ def default_output_directory(path: Path) -> Path:
     """A directory of the program's own under build/."""
     digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
     return Path("build/snail") / f"{path.stem}-{digest}"
+
+
+#
+# Machine
+#
 
 
 def pointer_type(arch: Arch) -> lir.Scalar:
