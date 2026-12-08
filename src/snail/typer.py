@@ -110,23 +110,27 @@ class Typer:
         expect_type(types.BOOL, right, node.right.loc)
         return types.BOOL
 
-    def operator_call(
+    def binary_operation(
         self, node: ast.BinaryExpr, left: types.Type
-    ) -> ast.MethodCallExpr | None:
-        """`a == b` on a type with no instruction for it is `a.eq(b)`, and
-        `a != b` is `a.ne(b)`, from PartialEq."""
-        if self.binary_instruction(node.operator, left) is not None:
-            return None
+    ) -> Operation | Method:
+        """What an operator is on its left operand's type: an instruction,
+        or for `==` and `!=` on a type with none, PartialEq's `eq` or `ne`,
+        which `a == b` calls as `a.eq(b)`."""
+        found = self.binary_instruction(node.operator, left)
+        if found is not None:
+            template, result = found
+            overflow = builtins.overflow(node.operator, result)
+            return Operation(template, types.PrimitiveType(result), overflow)
         name = OPERATOR_METHODS.get(node.operator)
-        if name is None or self.find_method(left, name, node.loc) is None:
+        method = None if name is None else self.find_method(left, name, node.loc)
+        if not isinstance(method, Method):
             raise undefined_operator_error(node.operator, left, node.loc)
-        return ast.MethodCallExpr(
-            loc=node.loc, receiver=node.left, method=name, arguments=(node.right,)
-        )
+        return method
 
     def visit_binary_expr(
         self,
         node: ast.BinaryExpr,
+        operation: Operation,
         left: types.Type,
         right: types.Type,
         literal_first: bool,
@@ -135,12 +139,7 @@ class Typer:
             expect_type(right, left, node.left.loc)
         else:
             expect_type(left, right, node.right.loc)
-        found = self.binary_instruction(node.operator, left)
-        if found is None:
-            raise undefined_operator_error(node.operator, left, node.loc)
-        template, result = found
-        overflow = builtins.overflow(node.operator, result)
-        return Operation(template, types.PrimitiveType(result), overflow)
+        return operation
 
     def binary_instruction(
         self, operator: vocab.BinaryOperator, type_: types.Type
@@ -487,16 +486,16 @@ class Typer:
     # Method calls
     #
 
-    def method_receiver_type(
+    def receiver_method(
         self, node: ast.MethodCallExpr, receiver: types.Type
-    ) -> types.Type:
-        """A method of the box itself, or else of what it holds."""
-        while (
-            isinstance(receiver, types.BoxType)
-            and self.find_method(receiver, node.method, node.loc) is None
-        ):
+    ) -> tuple[types.Type, Method | Builtin | Cast | None]:
+        """A method of the box itself, or else of what it holds, and the
+        type it was found for."""
+        found = self.find_method(receiver, node.method, node.loc)
+        while found is None and isinstance(receiver, types.BoxType):
             receiver = receiver.element
-        return receiver
+            found = self.find_method(receiver, node.method, node.loc)
+        return receiver, found
 
     def trait_call(
         self, node: ast.MethodCallExpr, trait: types.TraitDecl
@@ -529,18 +528,17 @@ class Typer:
     def resolve_callee(
         self,
         owner: types.Type,
-        node: MethodCall,
+        found: Method | Builtin | Cast | None,
+        node: ast.MethodCallExpr,
         has_receiver: bool,
-        scope: Scope,
-        trait: types.TraitDecl | None,
-    ) -> Method | Builtin:
-        found = self.find_method(owner, node.method, node.loc, trait)
+    ) -> Method | Builtin | Cast:
+        """The method found for the owner, called as it is written."""
         if found is None:
             message = f"{types.describe(owner)} has no method {node.method!r}"
             raise TypeCheckError(node.loc, "missing-method", message)
-        if not isinstance(found, Method):
-            return self.resolve_builtin_call(found, node, has_receiver, scope)
-        if found.node.has_self != has_receiver:
+        if isinstance(found, Builtin):
+            return self.resolve_builtin_call(found, node, has_receiver)
+        if isinstance(found, Method) and found.node.has_self != has_receiver:
             message = (
                 "instance method requires a value receiver"
                 if found.node.has_self
@@ -550,10 +548,8 @@ class Typer:
         return found
 
     def resolve_builtin_call(
-        self, found: Builtin | Cast, node: MethodCall, has_receiver: bool, scope: Scope
+        self, found: Builtin, node: ast.MethodCallExpr, has_receiver: bool
     ) -> Builtin:
-        if isinstance(found, Cast):
-            return self.cast_to(found, node, has_receiver, scope)
         if has_receiver == found.static or len(node.arguments) != len(found.params):
             on = "its type" if found.static else "a receiver"
             message = f"{node.method} takes {on} and {len(found.params)} arguments"
@@ -561,7 +557,7 @@ class Typer:
         return found
 
     def cast_to(
-        self, found: Cast, node: MethodCall, has_receiver: bool, scope: Scope
+        self, found: Cast, node: ast.MethodCallExpr, has_receiver: bool, scope: Scope
     ) -> Builtin:
         """`value.cast(u64)`: its one argument is the type it is cast to."""
         if not has_receiver or len(node.arguments) != 1:
@@ -573,18 +569,18 @@ class Typer:
 
     def visit_builtin_call(
         self,
-        written: tuple[ast.Expr, ...],
+        node: ast.MethodCallExpr,
         method: Builtin,
         arguments: tuple[types.Type, ...],
     ) -> types.Type:
-        for node, parameter, found in zip(
-            written, method.params, arguments, strict=True
+        for written, parameter, found in zip(
+            node.arguments, method.params, arguments, strict=True
         ):
-            expect_type(parameter, found, node.loc)
+            expect_type(parameter, found, written.loc)
         return method.result
 
     def method_callee(
-        self, method: Method, node: MethodCall, expected: types.Type | None
+        self, method: Method, node: ast.MethodCallExpr, expected: types.Type | None
     ) -> Callee:
         """A method as its caller sees it: a trait's declaration when it has
         one, where `Self` is the receiver, or else its own, where its impl's
@@ -611,7 +607,7 @@ class Typer:
 
     def visit_method_call(
         self,
-        node: MethodCall,
+        node: ast.MethodCallExpr,
         method: Method,
         callee: Callee,
         arguments: tuple[types.Type, ...],
@@ -821,9 +817,6 @@ class Typer:
                 return (Split(self.context.fields(type_)),)
             case _:
                 return ()
-
-
-type MethodCall = ast.MethodCallExpr
 
 
 @dataclass(frozen=True)

@@ -16,6 +16,7 @@ from .scopes import (
     BUILTIN_TYPE_NAMES,
     PRIMITIVES,
     Builtin,
+    Cast,
     Context,
     Home,
     Method,
@@ -362,17 +363,24 @@ class Body:
         )
 
     def binary_expr(self, node: ast.BinaryExpr) -> hir.Expr:
+        """`0 == n`: a literal on the left takes the type of the operand
+        after it, which is walked first."""
         first = literal_first(node)
-        if first:
-            right = self.expr(node.right)
-            left = self.expr(node.left, right.type)
-        else:
-            left = self.expr(node.left)
-            call = self.typer.operator_call(node, left.type)
-            if call is not None:
-                return self.method_call(left.type, left, call, types.BOOL)
-            right = self.expr(node.right, left.type)
-        operation = self.typer.visit_binary_expr(node, left.type, right.type, first)
+        later = self.expr(node.right) if first else None
+        left = self.expr(node.left, None if later is None else later.type)
+        found = self.typer.binary_operation(node, left.type)
+        if isinstance(found, Method):
+            call = ast.MethodCallExpr(
+                loc=node.loc,
+                receiver=node.left,
+                method=found.node.name,
+                arguments=(node.right,),
+            )
+            return self.called(found, left, call, types.BOOL)
+        right = later or self.expr(node.right, left.type)
+        operation = self.typer.visit_binary_expr(
+            node, found, left.type, right.type, first
+        )
         return hir.Operation(
             loc=node.loc,
             type=operation.type,
@@ -686,61 +694,68 @@ class Body:
     ) -> hir.Expr:
         """A method of a value, of a type, or a trait's on a value: what the
         receiver names says which."""
-        named = self.named(node.receiver)
+        typer, named = self.typer, self.named(node.receiver)
         match named:
             case None:
                 receiver = self.expr(node.receiver)
-                owner = self.typer.method_receiver_type(node, receiver.type)
-                return self.method_call(owner, receiver, node, expected)
+                owner, found = typer.receiver_method(node, receiver.type)
+                return self.method_call(owner, found, receiver, node, expected)
             case types.TraitDecl():
-                call = self.typer.trait_call(node, named)
+                call = typer.trait_call(node, named)
                 receiver = self.expr(call.receiver)
-                return self.method_call(receiver.type, receiver, call, expected, named)
+                owner = receiver.type
+                found = typer.find_method(owner, call.method, call.loc, named)
+                return self.method_call(owner, found, receiver, call, expected)
             case types.StructDecl() | types.EnumDecl():
                 owner = self.resolve_type(node.receiver)
-                return self.method_call(owner, None, node, expected)
             case _:
-                return self.method_call(named, None, node, expected)
+                owner = named
+        found = typer.find_method(owner, node.method, node.loc)
+        return self.method_call(owner, found, None, node, expected)
 
     def method_call(
         self,
         owner: types.Type,
+        found: Method | Builtin | Cast | None,
         receiver: hir.Expr | None,
         node: ast.MethodCallExpr,
         expected: types.Type | None,
-        trait: types.TraitDecl | None = None,
     ) -> hir.Expr:
-        callee = self.typer.resolve_callee(
-            owner, node, receiver is not None, self.scope, trait
-        )
-        return self.called(callee, receiver, node, expected)
+        """A call of the method found for the owner. A cast's argument is
+        the type it casts to, which its builtin holds."""
+        typer, loc, has_receiver = self.typer, node.loc, receiver is not None
+        given = () if receiver is None else (receiver,)
+        match typer.resolve_callee(owner, found, node, has_receiver):
+            case Cast() as cast:
+                to = typer.cast_to(cast, node, has_receiver, self.scope)
+                return hir.MethodCall(
+                    loc=loc, type=to.result, method=to, arguments=given
+                )
+            case Builtin() as builtin:
+                arguments = tuple(
+                    self.expr(a, parameter)
+                    for a, parameter in zip(node.arguments, builtin.params, strict=True)
+                )
+                result = typer.visit_builtin_call(node, builtin, types_of(arguments))
+                return hir.MethodCall(
+                    loc=loc, type=result, method=builtin, arguments=given + arguments
+                )
+            case method:
+                return self.called(method, receiver, node, expected)
 
     def called(
         self,
-        method: Method | Builtin,
+        method: Method,
         receiver: hir.Expr | None,
         node: ast.MethodCallExpr,
         expected: types.Type | None,
     ) -> hir.Expr:
-        """A call of a method found. A cast's argument is the type it casts
-        to, which the builtin already holds."""
-        typer, loc = self.typer, node.loc
-        given = () if receiver is None else (receiver,)
-        if isinstance(method, Builtin):
-            written = () if method.name == "cast" else node.arguments
-            arguments = tuple(
-                self.expr(a, parameter)
-                for a, parameter in zip(written, method.params, strict=True)
-            )
-            result = typer.visit_builtin_call(written, method, types_of(arguments))
-            return hir.MethodCall(
-                loc=loc, type=result, method=method, arguments=given + arguments
-            )
+        typer, given = self.typer, () if receiver is None else (receiver,)
         callee = typer.method_callee(method, node, expected)
         arguments, callee = self.arguments_in_turn(callee, node.arguments)
         call = typer.visit_method_call(node, method, callee, types_of(arguments))
         return hir.MethodCall(
-            loc=loc,
+            loc=node.loc,
             type=call.result,
             method=call.method,
             type_arguments=call.type_arguments,
