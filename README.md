@@ -385,9 +385,10 @@ the library's source, and carries only the functions and methods it reaches.
 - `hir_lower.py` walks each body once, handing the types of an expression's
   parts to the typer, and builds the typed program of `hir.py`: the language
   as it is written, with the type of every expression and the method every
-  call names. Every declaration is lowered where it is written, with its type
-  parameters standing for nothing, which reports every type error. Nothing
-  only checks. It is written to `<stem>.hir`.
+  call names, and `and` and `or` as the `if`s they stand for. Every
+  declaration is lowered where it is written, with its type parameters
+  standing for nothing, which reports every type error. Nothing only checks.
+  It is written to `<stem>.hir`.
 - `mir_lower.py` finds the entry's `main`, and for each function and method a
   call from it reaches works out who owns each value, and writes it into the
   tree of `mir.py`: where a value is handed on, where it counts one more owner,
