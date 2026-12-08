@@ -15,7 +15,7 @@ from functools import reduce
 from typing import Literal
 
 from . import builtins, lir, mir, types
-from .excepts import TypeCheckError
+from .excepts import UserError
 from .feedback import Loc
 from .scopes import Builtin, Context, Layout, Method, round_up
 
@@ -99,7 +99,7 @@ class Program:
     def lower_specialization(self, specialization: Specialization) -> None:
         self.specialized += 1
         if self.specialized > SPECIALIZATION_LIMIT:
-            raise TypeCheckError(
+            raise UserError(
                 specialization.method.node.loc,
                 "specialization-limit",
                 f"more than {SPECIALIZATION_LIMIT} specializations;"
@@ -327,7 +327,7 @@ class Program:
         if name not in self.functions:
             self.generated += 1
             if self.generated > SPECIALIZATION_LIMIT:
-                raise TypeCheckError(
+                raise UserError(
                     self.elaborated.main.node.loc,
                     "specialization-limit",
                     f"more than {SPECIALIZATION_LIMIT} functions to keep and drop"

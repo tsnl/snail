@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .feedback import ErrorId, Loc
 
-__all__ = ["TypeCheckError", "UserError"]
+__all__ = ["UserError"]
 
 
 #
@@ -19,7 +19,3 @@ class UserError(Exception):
     loc: Loc
     id: ErrorId
     message: str
-
-
-class TypeCheckError(UserError):
-    pass

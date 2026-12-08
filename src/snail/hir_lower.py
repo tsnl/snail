@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from . import ast, hir, types
-from .excepts import TypeCheckError
+from .excepts import UserError
 from .scopes import (
     BUILTIN_TYPE_NAMES,
     GENERIC_TYPE_NAMES,
@@ -93,7 +93,7 @@ class Program:
         type_ = self.constant_type(module, node.type)
         if not is_constant(node.value):
             only = "a const is a literal: a number, or an array or a record of literals"
-            raise TypeCheckError(node.value.loc, "not-constant", only)
+            raise UserError(node.value.loc, "not-constant", only)
         body = Body(Typer(self.context, module), module.visible, {})
         self.constants[node] = body.expr_of_type(node.value, type_)
 
@@ -102,7 +102,7 @@ class Program:
         type_ = context.resolve_bounded_type(written, module.visible)
         if not context.implements(type_, context.prelude_trait("Pod")):
             message = f"a const is Pod, and {types.describe(type_)} is not"
-            raise TypeCheckError(written.loc, "not-pod", message)
+            raise UserError(written.loc, "not-pod", message)
         return type_
 
     def lower_declaration(
@@ -255,7 +255,7 @@ class Body:
             case ast.MethodCallExpr():
                 return self.method_call_expr(node, expected)
             case ast.RecordType() | ast.FnType():
-                raise TypeCheckError(node.loc, "not-a-value", "a type is not a value")
+                raise UserError(node.loc, "not-a-value", "a type is not a value")
             case _:
                 raise NotImplementedError()
 
@@ -284,10 +284,10 @@ class Body:
             return hir.Constant(loc=loc, type=type_, declaration=declared)
         if name in module.functions:
             message = f"{name} is a function: call it, as in {name}(..)"
-            raise TypeCheckError(loc, "not-a-value", message)
+            raise UserError(loc, "not-a-value", message)
         if found is not None or name in BUILTIN_TYPE_NAMES:
-            raise TypeCheckError(loc, "not-a-value", f"{name} is a type, not a value")
-        raise TypeCheckError(loc, "missing-symbol", f"unknown name {name!r}")
+            raise UserError(loc, "not-a-value", f"{name} is a type, not a value")
+        raise UserError(loc, "missing-symbol", f"unknown name {name!r}")
 
     def head(self, node: ast.Expr) -> Head:
         """What a receiver or a construction is headed by when it is no
@@ -304,7 +304,7 @@ class Body:
                 ):
                     return found
                 if found is None and name not in BUILTIN_TYPE_NAMES:
-                    raise TypeCheckError(
+                    raise UserError(
                         node.loc, "missing-symbol", f"unknown name {name!r}"
                     )
                 return self.resolve_type(node)

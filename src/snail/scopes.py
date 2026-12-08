@@ -8,7 +8,7 @@ from functools import reduce
 from typing import Literal
 
 from . import ast, builtins, lir, modules, types, vocab
-from .excepts import TypeCheckError
+from .excepts import UserError
 from .feedback import Loc
 
 __all__ = [
@@ -288,13 +288,13 @@ class Context:
         for type_ in (source, target):
             if not self.implements(type_, self.prelude_trait("Pod")):
                 message = f"{types.describe(type_)} does not implement Pod"
-                raise TypeCheckError(
+                raise UserError(
                     loc, "unsatisfied-bound", f"{message}, which a cast requires"
                 )
         if types.is_closed(source) and types.is_closed(target):
             was, now = self.layout(source).size, self.layout(target).size
             if was != now:
-                raise TypeCheckError(
+                raise UserError(
                     loc,
                     "size-mismatch",
                     f"a {types.describe(source)} is {was} bytes and a"
@@ -347,7 +347,7 @@ class Context:
             self.require_pod(impl)
         for super_ in trait.supertraits:
             if not self.implements(impl.head, super_):
-                raise TypeCheckError(
+                raise UserError(
                     impl.node.loc,
                     "unsatisfied-bound",
                     f"{types.describe(impl.head)} implements {trait.name}"
@@ -394,7 +394,7 @@ class Context:
         key = (type_, trait)
         if key in self.matching:
             message = f"whether {types.describe(type_)} implements {trait.name}"
-            raise TypeCheckError(
+            raise UserError(
                 trait.node.loc, "bound-cycle", f"{message} depends on itself"
             )
         self.matching.add(key)
@@ -419,7 +419,7 @@ class Context:
             for node in formal.bounds:
                 trait = trait_named(node, module.visible)
                 if not self.implements(argument, trait):
-                    raise TypeCheckError(
+                    raise UserError(
                         loc,
                         "unsatisfied-bound",
                         f"{types.describe(argument)} does not implement {trait.name},"
@@ -449,7 +449,7 @@ class Context:
             self.layouts[type_] = found if found.size else Layout(0, 1)
         return self.layouts[type_]
 
-    def infinite_size(self, type_: types.Type) -> TypeCheckError:
+    def infinite_size(self, type_: types.Type) -> UserError:
         """Reported at the innermost struct or enum being laid out, spelled as
         it first came in."""
         chain = (*self.laying_out, type_)
@@ -457,7 +457,7 @@ class Context:
             t for t in chain if isinstance(t, types.StructType | types.EnumType)
         )
         held = next(t for t in named if t.declaration is named[-1].declaration)
-        return TypeCheckError(
+        return UserError(
             held.declaration.node.loc,
             "infinite-size",
             f"{types.describe(held)} holds itself, so it has no size;"
@@ -735,8 +735,8 @@ def builtin_methods(receiver: types.Type) -> tuple[Builtin, ...]:
             return ()
 
 
-def not_pod(loc: Loc, message: str) -> TypeCheckError:
-    return TypeCheckError(loc, "not-pod", message)
+def not_pod(loc: Loc, message: str) -> UserError:
+    return UserError(loc, "not-pod", message)
 
 
 def ambiguous_method_error(
@@ -744,11 +744,11 @@ def ambiguous_method_error(
     name: str,
     found: tuple[Method | Builtin | Cast, ...],
     loc: Loc,
-) -> TypeCheckError:
+) -> UserError:
     places = ", ".join(
         m.home.node.loc.as_link() if isinstance(m, Method) else "builtin" for m in found
     )
-    return TypeCheckError(
+    return UserError(
         loc,
         "ambiguous-method",
         f"{types.describe(receiver)}.{name} is ambiguous: {places}",
@@ -762,12 +762,12 @@ def const_parameter(formal: ast.Formal, type_: ast.Expr) -> types.ParamType:
             return types.ParamType(formal.name, (), const=True)
         case _:
             message = f"a const parameter is a usize for now: {formal.name}: usize"
-            raise TypeCheckError(type_.loc, "type-mismatch", message)
+            raise UserError(type_.loc, "type-mismatch", message)
 
 
 def lookup_type(scope: Scope, name: str, loc: Loc) -> types.Type | types.Declaration:
     if name not in scope:
-        raise TypeCheckError(loc, "missing-symbol", f"unknown type {name!r}")
+        raise UserError(loc, "missing-symbol", f"unknown type {name!r}")
     return scope[name]
 
 
@@ -852,7 +852,7 @@ def exported_names(
     for n in names:
         if n.name not in own:
             message = f"{n.name} is not declared in this module"
-            raise TypeCheckError(n.loc, "missing-symbol", message)
+            raise UserError(n.loc, "missing-symbol", message)
     return {n.name: own[n.name] for n in names}
 
 
@@ -878,24 +878,24 @@ def visible_names(
     for imported, names in imported_names(module, exported):
         loc = locs.get(imported, module.node.loc)
         if imported not in exported:
-            raise TypeCheckError(loc, "missing-module", f"no module {imported}")
+            raise UserError(loc, "missing-module", f"no module {imported}")
         for name in names:
             if name not in exported[imported]:
                 message = f"{imported} does not export {name}"
-                raise TypeCheckError(loc, "missing-symbol", message)
+                raise UserError(loc, "missing-symbol", message)
             if name in seen:
                 raise already_named(name, seen[name], locs.get(imported))
             seen[name] = exported[imported][name]
     return seen
 
 
-def already_named(name: str, first: Named, written: Loc | None) -> TypeCheckError:
+def already_named(name: str, first: Named, written: Loc | None) -> UserError:
     """The prelude is imported without being written: its error points at
     the declaration that takes one of its names."""
     if written is not None:
-        return TypeCheckError(written, "duplicate-name", f"{name} is already named")
+        return UserError(written, "duplicate-name", f"{name} is already named")
     message = f"{name} is already named by the prelude"
-    return TypeCheckError(first.node.loc, "duplicate-name", message)
+    return UserError(first.node.loc, "duplicate-name", message)
 
 
 def declare_impl(node: ast.Impl, module: types.Module) -> types.ImplDecl:
@@ -964,7 +964,7 @@ def require_one_import_per_extern(
     """The host supplies one function for an import, not one per type."""
     for d in defs:
         if d.link_name is not None and (d.formals or enclosing):
-            raise TypeCheckError(
+            raise UserError(
                 d.loc,
                 "extern-signature",
                 "an extern def takes no type parameters, and neither does its impl",
@@ -976,7 +976,7 @@ def require_parameters_in_type(node: ast.Impl) -> None:
     for formal in node.formals:
         if formal.name not in mentioned:
             message = f"{formal.name} does not appear in the impl's type"
-            raise TypeCheckError(formal.loc, "unconstrained-type-parameter", message)
+            raise UserError(formal.loc, "unconstrained-type-parameter", message)
 
 
 def require_impl_at_home(impl: types.ImplDecl) -> None:
@@ -985,7 +985,7 @@ def require_impl_at_home(impl: types.ImplDecl) -> None:
     homes = (impl_owner(impl), declared_by(impl.head))
     if impl.module.name not in {home_module(h) for h in homes if h is not None}:
         message = "an impl belongs in the module of its type or of its trait"
-        raise TypeCheckError(impl.node.loc, "orphan-impl", message)
+        raise UserError(impl.node.loc, "orphan-impl", message)
 
 
 def home_module(owner: Owner) -> str:
@@ -1027,16 +1027,16 @@ def require_exactly_abstract_methods(impl: types.ImplDecl) -> None:
         return
     for name, d in impl.methods.items():
         if name not in trait.methods:
-            raise TypeCheckError(
+            raise UserError(
                 d.loc, "not-a-trait-method", f"{name} is not a method of {trait.name}"
             )
         if trait.methods[name].body is not None:
-            raise TypeCheckError(
+            raise UserError(
                 d.loc, "override", f"{name} would override {trait.name}.{name}"
             )
     for name, member in trait.methods.items():
         if member.body is None and name not in impl.methods:
-            raise TypeCheckError(
+            raise UserError(
                 impl.node.loc,
                 "missing-implementation",
                 f"this impl does not define {name}",
@@ -1047,7 +1047,7 @@ def require_free_type_name(name: str, loc: Loc) -> None:
     """No declaration or type parameter takes a builtin type's name, which
     would go on meaning the builtin wherever a type is written."""
     if name in BUILTIN_TYPE_NAMES:
-        raise TypeCheckError(
+        raise UserError(
             loc, "duplicate-name", f"{name} is a type already; choose another name"
         )
 
@@ -1061,10 +1061,10 @@ def trait_named(
         and node.name not in declarations
         and node.name not in BUILTIN_TYPE_NAMES
     ):
-        raise TypeCheckError(node.loc, "missing-symbol", f"unknown trait {node.name!r}")
+        raise UserError(node.loc, "missing-symbol", f"unknown trait {node.name!r}")
     found = declarations.get(node.name) if isinstance(node, ast.NameExpr) else None
     if not isinstance(found, types.TraitDecl):
-        raise TypeCheckError(node.loc, "not-a-trait", "expected a trait")
+        raise UserError(node.loc, "not-a-trait", "expected a trait")
     return found
 
 
@@ -1269,7 +1269,7 @@ def rigid_parameters(
     found: dict[str, types.ParamType] = {}
     for formal in formals:
         if formal.name in scope:
-            raise TypeCheckError(
+            raise UserError(
                 formal.loc,
                 "duplicate-name",
                 f"{formal.name} already names a type here; a type parameter"
@@ -1277,7 +1277,7 @@ def rigid_parameters(
             )
         if formal.name in found:
             message = f"duplicate type parameter {formal.name!r}"
-            raise TypeCheckError(formal.loc, "duplicate-name", message)
+            raise UserError(formal.loc, "duplicate-name", message)
         found[formal.name] = type_parameter(formal, module)
     return found
 
@@ -1318,7 +1318,7 @@ def resolve_type(node: ast.Expr, scope: Scope) -> types.Type:
     type_ = resolve_part(node, scope)
     if types.is_length(type_):
         message = f"{types.describe(type_)} is a number, not a type"
-        raise TypeCheckError(node.loc, "not-a-type", message)
+        raise UserError(node.loc, "not-a-type", message)
     return type_
 
 
@@ -1343,7 +1343,7 @@ def resolve_part(node: ast.Expr, scope: Scope) -> types.Type:
                 resolve_type(result, scope),
             )
         case _:
-            raise TypeCheckError(node.loc, "not-a-type", "expected a type")
+            raise UserError(node.loc, "not-a-type", "expected a type")
 
 
 def resolve_result_type(
@@ -1379,10 +1379,10 @@ def resolve_named_type(
             return types.SpanType(resolve_type(element, scope))
         case "Arr", _:
             takes = "an element type and a length, as in Arr(i32, 3)"
-            raise TypeCheckError(loc, "type-argument-count", f"Arr takes {takes}")
+            raise UserError(loc, "type-argument-count", f"Arr takes {takes}")
         case "Span", _:
             takes = "an element type, as in Span(i32)"
-            raise TypeCheckError(loc, "type-argument-count", f"Span takes {takes}")
+            raise UserError(loc, "type-argument-count", f"Span takes {takes}")
         case _:
             pass
     found = PRIMITIVES[name] if name in PRIMITIVES else lookup_type(scope, name, loc)
@@ -1391,9 +1391,9 @@ def resolve_named_type(
             written = tuple(resolve_part(a, scope) for a in arguments)
             return declared_type(found, written, node)
         case types.TraitDecl():
-            raise TypeCheckError(loc, "trait-as-type", f"{name} is a trait, not a type")
+            raise UserError(loc, "trait-as-type", f"{name} is a trait, not a type")
         case _ if arguments:
-            raise TypeCheckError(
+            raise UserError(
                 loc, "type-argument-count", f"{name} takes no type arguments"
             )
         case _:
@@ -1408,7 +1408,7 @@ def declared_type(
     formals = declaration.node.formals
     if len(arguments) != len(formals):
         message = f"{node.name} expects {len(formals)} type arguments"
-        raise TypeCheckError(node.loc, "type-argument-count", message)
+        raise UserError(node.loc, "type-argument-count", message)
     require_kinds(formals, arguments, node.loc)
     if isinstance(declaration, types.StructDecl):
         return types.StructType(declaration, arguments)
@@ -1421,7 +1421,7 @@ def resolve_length(node: ast.Expr, scope: Scope) -> types.LengthType | types.Par
     match node:
         case ast.IntExpr(value=value) if not 0 <= value < 2**31:
             message = f"an array cannot hold {value} values"
-            raise TypeCheckError(node.loc, "array-too-long", message)
+            raise UserError(node.loc, "array-too-long", message)
         case ast.IntExpr(value=value):
             return types.LengthType(value)
         case ast.NameExpr(name=name):
@@ -1435,7 +1435,7 @@ def resolve_length(node: ast.Expr, scope: Scope) -> types.LengthType | types.Par
             )
         case _:
             message = "a length is a number or a const parameter"
-    raise TypeCheckError(node.loc, "missing-symbol", message)
+    raise UserError(node.loc, "missing-symbol", message)
 
 
 def require_kinds(
@@ -1446,7 +1446,7 @@ def require_kinds(
         if (formal.type is not None) != types.is_length(argument):
             wants = "a length" if formal.type is not None else "a type"
             message = f"{formal.name} takes {wants}, not {types.describe(argument)}"
-            raise TypeCheckError(loc, "type-mismatch", message)
+            raise UserError(loc, "type-mismatch", message)
 
 
 #
@@ -1470,7 +1470,7 @@ def require_unique_names(names: tuple[tuple[str, Loc], ...], what: str) -> None:
     seen: set[str] = set()
     for name, loc in names:
         if name in seen:
-            raise TypeCheckError(loc, "duplicate-name", f"duplicate {what} {name!r}")
+            raise UserError(loc, "duplicate-name", f"duplicate {what} {name!r}")
         seen.add(name)
 
 

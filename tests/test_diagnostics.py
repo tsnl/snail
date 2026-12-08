@@ -10,8 +10,8 @@ from typing import cast
 from unittest.mock import patch
 
 from snail import __main__, feedback
-from snail.excepts import TypeCheckError, UserError
-from snail.parser import ParseError, Parser
+from snail.excepts import UserError
+from snail.parser import Parser
 
 __all__ = ["DiagnosticTests", "FeedbackTests"]
 
@@ -30,30 +30,26 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(loc.as_link(), "dir/my file.snail:3:5")
         self.assertEqual(loc.span.beg.line, 2)
 
-    def test_cli_formats_user_error_subclasses(self) -> None:
+    def test_cli_formats_a_user_error(self) -> None:
         loc = feedback.Loc(
             feedback.Module(Path("input.snail"), ""),
             feedback.Span(feedback.Cursor(0, 0), feedback.Cursor(0, 0)),
         )
-        for error_type in (UserError, ParseError, TypeCheckError):
-            error = error_type(loc, "type-mismatch", "example diagnostic")
-            self.assertIs(error.loc, loc)
-            self.assertEqual(error.id, "type-mismatch")
-            stderr = io.StringIO()
-            with (
-                self.subTest(error_type=error_type),
-                patch("sys.argv", ["snail", "build", "input.snail"]),
-                patch.object(Path, "read_bytes", return_value=b""),
-                patch.object(Parser, "parse", side_effect=error),
-                redirect_stderr(stderr),
-                self.assertRaises(SystemExit) as raised,
-            ):
-                __main__.main()
-            self.assertEqual(raised.exception.code, 1)
-            self.assertEqual(
-                stderr.getvalue(),
-                "input.snail:1:1: error[type-mismatch]: example diagnostic\n",
-            )
+        error = UserError(loc, "type-mismatch", "example diagnostic")
+        stderr = io.StringIO()
+        with (
+            patch("sys.argv", ["snail", "build", "input.snail"]),
+            patch.object(Path, "read_bytes", return_value=b""),
+            patch.object(Parser, "parse", side_effect=error),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            __main__.main()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(
+            stderr.getvalue(),
+            "input.snail:1:1: error[type-mismatch]: example diagnostic\n",
+        )
 
     def test_cli_reports_a_tool_failure_at_no_location(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

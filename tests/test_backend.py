@@ -28,7 +28,7 @@ from snail import (
 )
 from snail.compiler import Arch, Config, Stages, build, compile_program
 from snail.excepts import UserError
-from snail.parser import ParseError, Parser
+from snail.parser import Parser
 
 __all__ = ["BackendTests"]
 
@@ -90,15 +90,16 @@ class BackendTests(unittest.TestCase):
             'def A := struct {}; impl A { extern f(x: i32) from "f"; }',
             "extern Print = print(text: string)",
         ):
-            with self.subTest(text=text), self.assertRaises(ParseError):
+            with self.subTest(text=text), self.assertRaises(UserError) as raised:
                 compile_text(text)
+            self.assertEqual(raised.exception.id, "invalid-syntax")
         # A type's member that is read, not called, is an enum's case.
         with self.assertRaises(UserError) as raised:
             compile_text("def A := struct {};\ndef main(): unit = A.field;")
         self.assertEqual(raised.exception.id, "not-an-enum")
         # The host supplies one function for an import, not one per type: an
         # extern def takes no type parameters, and neither does its impl.
-        with self.assertRaises(ParseError):
+        with self.assertRaises(UserError) as raised:
             compile_text(
                 textwrap.dedent("""\
                     def A := struct {};
@@ -108,6 +109,7 @@ class BackendTests(unittest.TestCase):
                     }
                     """)
             )
+        self.assertEqual(raised.exception.id, "invalid-syntax")
         with self.assertRaises(UserError) as raised:
             compile_text(
                 textwrap.dedent("""\
@@ -2150,7 +2152,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(raised.exception.id, "unsatisfied-bound")
         for literal in ('"{x}"', '"{"', '"}"', '"{0}"', '"{} }"'):
             with self.subTest(literal=literal):
-                with self.assertRaises(ParseError) as raised:
+                with self.assertRaises(UserError) as raised:
                     compile_text(main_program(f"print(fmt({literal}, 1))"))
                 self.assertEqual(raised.exception.id, "invalid-format")
         # `<<` shifts integers, and nothing else.
@@ -2571,10 +2573,10 @@ class BackendTests(unittest.TestCase):
             r'"\u{110000}"',
             r'"\N{BULLET}"',
         ):
-            with self.subTest(literal=literal), self.assertRaises(ParseError) as raised:
+            with self.subTest(literal=literal), self.assertRaises(UserError) as raised:
                 compile_text(main_program(f"print({literal})"))
             self.assertEqual(raised.exception.id, "invalid-escape")
-        with self.assertRaises(ParseError) as raised:
+        with self.assertRaises(UserError) as raised:
             compile_text(r'def E := struct {}; impl E { extern def f() from "\x"; }')
         self.assertEqual(raised.exception.id, "invalid-escape")
 

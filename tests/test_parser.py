@@ -12,7 +12,8 @@ from typing import cast
 from test_backend import HAS_TOOLS
 
 from snail import ast, feedback, tree
-from snail.parser import ParseError, Parser
+from snail.excepts import UserError
+from snail.parser import Parser
 
 __all__ = ["ParserTests"]
 
@@ -35,7 +36,7 @@ class ParserTests(unittest.TestCase):
             Path("second.snail"), "def Second := struct {};"
         )
         first = reusable.parse(first_source)
-        with self.assertRaises(ParseError) as raised:
+        with self.assertRaises(UserError) as raised:
             reusable.parse(feedback.Module(Path("broken.snail"), in_def("[")))
         second = reusable.parse(second_source)
         self.assertIs(reusable.tree_sitter_parser, engine)
@@ -1010,7 +1011,7 @@ class ParserTests(unittest.TestCase):
             "impl A {\n    def f(): i32 =\n        A.g(1;\n}\n": (3, "expected )"),
         }
         for text, (line, message) in places.items():
-            with self.subTest(text=text), self.assertRaises(ParseError) as raised:
+            with self.subTest(text=text), self.assertRaises(UserError) as raised:
                 parse_text(text)
             self.assertEqual(raised.exception.loc.span.beg.line + 1, line)
             self.assertEqual(raised.exception.message, message)
@@ -1190,7 +1191,7 @@ class ParserTests(unittest.TestCase):
         """Each text is refused with the id, at a place in its own module."""
         for text in texts:
             with self.subTest(text=text):
-                with self.assertRaises(ParseError) as raised:
+                with self.assertRaises(UserError) as raised:
                     parse_text(text)
                 self.assertEqual(raised.exception.id, id_)
                 self.assertEqual(raised.exception.loc.module.path, Path("test.snail"))

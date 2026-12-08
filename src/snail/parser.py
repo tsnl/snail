@@ -14,16 +14,12 @@ import tree_sitter_snail
 from . import ast, feedback, modules, tree, vocab
 from .excepts import UserError
 
-__all__ = ["ParseError", "Parser"]
+__all__ = ["Parser"]
 
 
 #
 # Public API
 #
-
-
-class ParseError(UserError):
-    pass
 
 
 @dataclass(frozen=True)
@@ -60,7 +56,7 @@ class Parser:
         root = self.tree_sitter_parser.parse(module.text.encode("utf-8")).root_node
         if root.has_error:
             bad = innermost_error(root)
-            raise ParseError(
+            raise UserError(
                 node_loc(module, bad), "invalid-syntax", syntax_error_message(bad)
             )
         return Builder(module, place_comments(root)).build_module(root)
@@ -156,7 +152,7 @@ class Builder:
         loc, name = self.loc(node), self.name(node)
         if node.child_by_field_name("binders") is not None:
             message = f"a type's parameters are written in its parentheses: def {name}(T: Type)"
-            raise ParseError(loc, "invalid-syntax", message)
+            raise UserError(loc, "invalid-syntax", message)
         match body.type:
             case "struct_expr":
                 return self.struct(node, body)
@@ -189,7 +185,7 @@ class Builder:
 
     def trait(self, node: tree_sitter.Node, body: tree_sitter.Node) -> ast.Trait:
         if node.child_by_field_name("params") is not None:
-            raise ParseError(
+            raise UserError(
                 self.loc(node), "invalid-syntax", "a trait takes no parameters"
             )
         return ast.Trait(
@@ -205,7 +201,7 @@ class Builder:
         if params is None:
             return ()
         if params.child_by_field_name("self") is not None:
-            raise ParseError(self.loc(params), "invalid-syntax", "a type takes no self")
+            raise UserError(self.loc(params), "invalid-syntax", "a type takes no self")
         return tuple(
             self.formal(p, (self.required(p, "type"),))
             for p in self.param_nodes(params)
@@ -265,13 +261,13 @@ class Builder:
             node.child_by_field_name("body"),
         )
         if node.child_by_field_name("binders") is not None:
-            raise ParseError(loc, "invalid-syntax", "a const takes no parameters")
+            raise UserError(loc, "invalid-syntax", "a const takes no parameters")
         if type_ is None:
             message = "state the type, def name: T = value; it is not inferred yet"
-            raise ParseError(loc, "inferred-result", message)
+            raise UserError(loc, "inferred-result", message)
         if value is None:
             message = "a const has a value: def name: T = value;"
-            raise ParseError(loc, "invalid-syntax", message)
+            raise UserError(loc, "invalid-syntax", message)
         return ast.Constant(
             loc=loc,
             name=self.name(node),
@@ -283,7 +279,7 @@ class Builder:
         built = self.method(node, abstract=False)
         if built.has_self:
             message = "a function takes no self; a method is written in an impl"
-            raise ParseError(built.loc, "invalid-syntax", message)
+            raise UserError(built.loc, "invalid-syntax", message)
         return built
 
     def impl(self, node: tree_sitter.Node) -> ast.Impl:
@@ -316,13 +312,13 @@ class Builder:
         )
         if params is None:
             message = f"a method takes parameters: def {self.name(node)}(): T"
-            raise ParseError(loc, "invalid-syntax", message)
+            raise UserError(loc, "invalid-syntax", message)
         if result is None:
             message = "state the result type, def f(..): T = ..; it is not inferred yet"
-            raise ParseError(loc, "inferred-result", message)
+            raise UserError(loc, "inferred-result", message)
         if body is None and not abstract:
             message = "only a trait's method may leave out its body"
-            raise ParseError(loc, "invalid-syntax", message)
+            raise UserError(loc, "invalid-syntax", message)
         return ast.Def(
             loc=loc,
             name=self.name(node),
@@ -394,7 +390,7 @@ class Builder:
             message = (
                 f"{article(kind)} {kind} is the whole body of a def for now: {whole}"
             )
-            raise ParseError(self.loc(node), "invalid-syntax", message)
+            raise UserError(self.loc(node), "invalid-syntax", message)
         return self.commented(node, built)
 
     def value(self, node: tree_sitter.Node) -> ast.Expr | None:
@@ -580,7 +576,7 @@ class Builder:
         holes, arguments = len(pieces) - 1, self.exprs(node, "argument")
         if len(arguments) != holes:
             message = f"this format holds {holes} values, but {len(arguments)} follow"
-            raise ParseError(loc, "argument-count", message)
+            raise UserError(loc, "argument-count", message)
         return ast.FmtExpr(
             loc=loc,
             pieces=pieces,
@@ -734,7 +730,7 @@ class Builder:
                 return chr(code)
         elif escape in vocab.STRING_ESCAPES:
             return vocab.STRING_ESCAPES[escape]
-        raise ParseError(loc, "invalid-escape", f"invalid string escape \\{escape}")
+        raise UserError(loc, "invalid-escape", f"invalid string escape \\{escape}")
 
     def format(self, text: str, loc: feedback.Loc) -> tuple[str, ...]:
         """The text around a format's holes: `{}` is a hole, and `{{` and `}}`
@@ -746,7 +742,7 @@ class Builder:
             elif part in ("{{", "}}"):
                 pieces[-1] += part[0]
             elif "{" in part or "}" in part:
-                raise ParseError(
+                raise UserError(
                     loc,
                     "invalid-format",
                     "a format holds a value with `{}`; write `{{` or `}}` for a brace",
