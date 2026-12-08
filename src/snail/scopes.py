@@ -59,10 +59,8 @@ def declare(parsed: tuple[ast.Module, ...], pointer: lir.Scalar) -> Context:
     )
     modules_by_name = {m.name: m for m in declared}
     context = Context(modules_by_name, declared[0], written, pointer)
-    automatic = context.settle_automatic_impls(context.automatic_impls())
+    context.settle_automatic_impls(context.automatic_impls())
     bring_impls_into_scope(declared, context.impls, own)
-    written_nodes = tuple((m, n) for m in declared for n in m.node.definitions)
-    context.definitions = written_nodes + tuple((i.module, i.node) for i in automatic)
     return context
 
 
@@ -79,9 +77,6 @@ class Context:
     entry: types.Module
     impls: tuple[types.ImplDecl, ...]
     pointer: lir.Scalar
-    definitions: tuple[
-        tuple[types.Module, ast.Struct | ast.Enum | ast.Trait | ast.Impl], ...
-    ] = ()
     layouts: dict[str, Layout] = field(default_factory=dict)
     laying_out: set[str] = field(default_factory=set)
     sizes: dict[str, bool] = field(default_factory=dict)
@@ -264,9 +259,7 @@ class Context:
             for trait in (equal, same)
         )
 
-    def settle_automatic_impls(
-        self, candidates: tuple[types.ImplDecl, ...]
-    ) -> tuple[types.ImplDecl, ...]:
+    def settle_automatic_impls(self, candidates: tuple[types.ImplDecl, ...]) -> None:
         """Keep each automatic impl whose type's parts all have its trait
         by the impls kept with it: the most that hold together, so a type
         that holds itself in a box compares as its other parts let it."""
@@ -275,7 +268,7 @@ class Context:
             self.impls = written + kept
             holding = tuple(i for i in kept if self.parts_implement(i))
             if holding == kept:
-                return kept
+                return
             kept = holding
 
     def parts_implement(self, impl: types.ImplDecl) -> bool:
@@ -711,9 +704,6 @@ class Context:
             return types.StructType(declaration, arguments)
         assert isinstance(declaration, types.EnumDecl)
         return types.EnumType(declaration, arguments)
-
-    def impl_declared_by(self, node: ast.Impl) -> types.ImplDecl:
-        return next(i for i in self.impls if i.node is node)
 
     def case_fields(
         self, type_: types.Type, tag: int | None

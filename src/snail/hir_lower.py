@@ -53,8 +53,12 @@ def lower(context: Context) -> hir.Program:
     for module in context.modules.values():
         for constant in module.node.constants:
             program.lower_constant(module, constant)
-    for module, node in context.definitions:
-        program.lower_declaration(module, node)
+    for module in context.modules.values():
+        for node in module.node.definitions:
+            if not isinstance(node, ast.Impl):
+                program.lower_declaration(module, node)
+    for impl in context.impls:
+        program.lower_impl(impl)
     for module in context.modules.values():
         program.lower_functions(module)
     return hir.Program(program.functions, program.constants)
@@ -96,15 +100,13 @@ class Program:
         return type_
 
     def lower_declaration(
-        self, module: types.Module, node: ast.Struct | ast.Enum | ast.Trait | ast.Impl
+        self, module: types.Module, node: ast.Struct | ast.Enum | ast.Trait
     ) -> None:
         match node:
             case ast.Struct() | ast.Enum():
                 self.context.layout(self.context.rigid_declared_type(module, node))
             case ast.Trait():
                 self.lower_trait(module, node)
-            case ast.Impl():
-                self.lower_impl(module, node)
 
     def lower_trait(self, module: types.Module, node: ast.Trait) -> None:
         trait = module.visible[node.name]
@@ -112,11 +114,10 @@ class Program:
         self_type = types.ParamType("Self", self.context.with_supertraits(trait))
         self.lower_defs(node.body, module.visible, self_type, trait.qualified, module)
 
-    def lower_impl(self, module: types.Module, node: ast.Impl) -> None:
-        context = self.context
+    def lower_impl(self, impl: types.ImplDecl) -> None:
+        context, module, node = self.context, impl.module, impl.node
         scope = context.with_rigid_parameters(module.visible, module, node.formals)
         self_type = context.resolve_bounded_type(node.type, scope)
-        impl = context.impl_declared_by(node)
         Typer(context, module).visit_impl(impl, self_type, scope)
         via = f" as {impl.trait.qualified}" if impl.trait is not None else ""
         owner = types.describe(self_type, qualified=True) + via
