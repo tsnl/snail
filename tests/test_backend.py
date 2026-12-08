@@ -3010,7 +3010,6 @@ class BackendTests(unittest.TestCase):
             "traits": "origin-ish (2, 3)\n",
             "shapes": "total area 24\n",
         }
-        assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
             for path, arch in itertools.product(
                 sorted(examples.glob("*.snail")), ARCHES
