@@ -91,7 +91,9 @@ class Program:
                 self.functions[variant] = self.lower_function(*variant)
 
     def lower_function(
-        self, definition: ast.Def, lent: tuple[bool, ...]
+        self,
+        definition: ast.Def,
+        lent: tuple[bool, ...],
     ) -> mir.Function:
         typed = self.typed.functions[definition]
         parameters = tuple(
@@ -107,7 +109,9 @@ class Program:
         )
 
     def lower_body(
-        self, typed: hir.Function, lent: tuple[bool, ...]
+        self,
+        typed: hir.Function,
+        lent: tuple[bool, ...],
     ) -> mir.Expr | None:
         """An extern and an abstract method have no body."""
         body = typed.body
@@ -264,7 +268,10 @@ class Body:
         return replace(body, expr=around(sequence(left, body.expr)))
 
     def let_name(
-        self, pattern: hir.Bind, init: Value, body: hir.Expr
+        self,
+        pattern: hir.Bind,
+        init: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around]:
         """A `let` of one name, which owns the value unless the body never
         uses it."""
@@ -274,7 +281,10 @@ class Body:
         return inner, partial(let, name, held)
 
     def let_pattern(
-        self, pattern: hir.Pattern, init: Value, body: hir.Expr
+        self,
+        pattern: hir.Pattern,
+        init: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around]:
         name, subject = self.owner.named(init)
         inner, bound = self.bound(
@@ -296,7 +306,10 @@ class Body:
         return owner.made(let(name, value.expr, chain))
 
     def match_arm(
-        self, arm: hir.Arm, left: tuple[mir.Local, ...], subject: Value
+        self,
+        arm: hir.Arm,
+        left: tuple[mir.Local, ...],
+        subject: Value,
     ) -> tuple[Test, mir.Expr]:
         """One arm of a match: its test, and its code. What the matched
         value left owned, itself perhaps, is dropped as the arm is entered,
@@ -331,7 +344,11 @@ class Body:
                 return Test(None, ())
 
     def bound(
-        self, pattern: hir.Pattern, test: Test, subject: Value, body: hir.Expr
+        self,
+        pattern: hir.Pattern,
+        test: Test,
+        subject: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around]:
         """A body with a pattern's names bound, and what binds them around
         its code: all at once by taking the subject apart, where the
@@ -353,7 +370,10 @@ class Body:
         return inner, partial(lets, tuple(held))
 
     def taken_apart(
-        self, pattern: hir.Pattern, subject: Value, body: hir.Expr
+        self,
+        pattern: hir.Pattern,
+        subject: Value,
+        body: hir.Expr,
     ) -> tuple[Body, Around] | None:
         """The names of a pattern that takes a value apart, each the owner
         of its field: the value's one owner moves its parts out instead of
@@ -397,7 +417,10 @@ class Body:
         return self.owner.program.uses
 
     def with_name(
-        self, written: hir.Bind, type_: types.Type, lent: bool = False
+        self,
+        written: hir.Bind,
+        type_: types.Type,
+        lent: bool = False,
     ) -> tuple[Body, str]:
         """A body in which a pattern's name reads a variable of its own,
         and the variable's name."""
@@ -493,7 +516,9 @@ class Owner:
         return replace(right, expr=made)
 
     def visit_operation(
-        self, node: hir.Operation, operands: tuple[Value, ...]
+        self,
+        node: hir.Operation,
+        operands: tuple[Value, ...],
     ) -> Value:
         return Value(
             mir.Operation(
@@ -582,7 +607,10 @@ class Owner:
     #
 
     def visit_literal_pattern(
-        self, pattern: hir.LiteralPattern, subject: Value, literal: Value
+        self,
+        pattern: hir.LiteralPattern,
+        subject: Value,
+        literal: Value,
     ) -> Test:
         """A text is compared by its `eq`, which is lent both."""
         test, loc, sides = pattern.test, pattern.loc, (subject.expr, literal.expr)
@@ -601,7 +629,9 @@ class Owner:
         )
 
     def read_fields(
-        self, pattern: hir.FieldsPattern, subject: Value
+        self,
+        pattern: hir.FieldsPattern,
+        subject: Value,
     ) -> tuple[Value, ...]:
         """The fields a pattern meets, read out of the subject."""
         fields = self.context.case_fields(subject.type, pattern.tag)
@@ -620,7 +650,10 @@ class Owner:
         )
 
     def visit_fields_pattern(
-        self, pattern: hir.FieldsPattern, subject: Value, tests: tuple[Test, ...]
+        self,
+        pattern: hir.FieldsPattern,
+        subject: Value,
+        tests: tuple[Test, ...],
     ) -> Test:
         conditions = tuple(test.condition for test in tests)
         if pattern.tag is not None:
@@ -663,7 +696,10 @@ class Owner:
     #
 
     def captured(
-        self, node: hir.Lambda, names: tuple[str, ...], values: Mapping[str, Value]
+        self,
+        node: hir.Lambda,
+        names: tuple[str, ...],
+        values: Mapping[str, Value],
     ) -> tuple[Value, ...]:
         """What a closure captures. A variable used last there is the
         closure's to own from then on, unless it is lent."""
@@ -719,7 +755,10 @@ class Owner:
         return self.called(call, operands, self.drops_since(mark))
 
     def visit_builtin_call(
-        self, node: hir.MethodCall, method: Builtin, given: tuple[Value, ...]
+        self,
+        node: hir.MethodCall,
+        method: Builtin,
+        given: tuple[Value, ...],
     ) -> Value:
         """A method the compiler supplies reads its arguments, unless it
         changes its receiver."""
@@ -734,7 +773,10 @@ class Owner:
         return Value(call, lent=given[0].lent)
 
     def visit_set(
-        self, node: hir.MethodCall, method: Builtin, given: tuple[Value, ...]
+        self,
+        node: hir.MethodCall,
+        method: Builtin,
+        given: tuple[Value, ...],
     ) -> Value:
         """`s.set(i, v)` is s itself, changed where its owner has it. The
         function owns the span, as a counted copy unless it was its own
@@ -798,7 +840,8 @@ class Owner:
         return replace(made, expr=lets(binds, sequence(drops, made.expr)))
 
     def in_order(
-        self, operands: tuple[mir.Expr, ...]
+        self,
+        operands: tuple[mir.Expr, ...],
     ) -> tuple[Binds, tuple[mir.Expr, ...]]:
         """Each operand under a name, so that it is worked out where the
         name is bound: what binds the names, and the operands as they are
@@ -814,7 +857,9 @@ class Owner:
         return tuple(binds), tuple(held)
 
     def passed(
-        self, arguments: tuple[Value, ...], lent: tuple[bool, ...]
+        self,
+        arguments: tuple[Value, ...],
+        lent: tuple[bool, ...],
     ) -> tuple[mir.Expr, ...]:
         """Arguments as the callee gets them: each as it is when it is lent,
         and the callee's to own otherwise."""
@@ -1072,7 +1117,10 @@ class LastUses:
         return live | {variable}
 
     def before_bound(
-        self, pattern: hir.Pattern, body: hir.Expr, live: frozenset[Var]
+        self,
+        pattern: hir.Pattern,
+        body: hir.Expr,
+        live: frozenset[Var],
     ) -> frozenset[Var]:
         """What is live before a body, outside the names bound for it."""
         own = {n: Var(n) for n in bound_names(pattern)}
@@ -1148,7 +1196,9 @@ class LastUses:
         return None
 
     def handed_on(
-        self, operands: tuple[hir.Expr, ...], after: frozenset[Var]
+        self,
+        operands: tuple[hir.Expr, ...],
+        after: frozenset[Var],
     ) -> dict[Var, int]:
         """Each variable that is itself an operand, or what its boxes hold,
         and is not used after the whole, to the first operand that is it."""
@@ -1265,7 +1315,10 @@ def sequence(effects: tuple[mir.Expr, ...], value: mir.Expr) -> mir.Expr:
 
 
 def take(
-    subject: str, tag: int | None, names: tuple[str | None, ...], body: mir.Expr
+    subject: str,
+    tag: int | None,
+    names: tuple[str | None, ...],
+    body: mir.Expr,
 ) -> mir.Expr:
     return mir.Take(
         loc=body.loc, type=body.type, subject=subject, tag=tag, names=names, body=body
