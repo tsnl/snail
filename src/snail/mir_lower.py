@@ -482,8 +482,9 @@ class Owner:
         copied = id(node) in uses.copied and not value.lent
         if copied and self.context.holds_block(value.type):
             # A later operand hands the variable away: this is a copy of the
-            # function's own. As an argument of a call that is over by then, it
-            # needs no copy: it is lent.
+            # function's own. As an argument of a call that is over by then, or
+            # a box such an argument reads through, it needs no copy: it stays
+            # where it is.
             if id(node) in uses.lendable:
                 return replace(value, stays=True)
             return self.counted_copy(value)
@@ -1027,8 +1028,9 @@ class Uses:
     # The mentions that take a counted copy, since a later operand of an
     # expression around them hands the variable away.
     copied: set[int] = field(default_factory=set[int])
-    # Those of them that are an argument of a call, and are copied only for
-    # what follows the call: lent to the call, they need no copy.
+    # Those of them that are an argument of a call, or whose boxes an argument
+    # reads through, and are copied only for what follows the call: read where
+    # they stand, they need no copy.
     lendable: set[int] = field(default_factory=set[int])
     # The mentions of a variable as an operand after an operand of the same
     # expression that hands it away: a call must not be lent what it is also
@@ -1117,45 +1119,54 @@ class LastUses:
     def before_operands(self, node: hir.Expr, live: frozenset[Var]) -> frozenset[Var]:
         """Operands, last first. Whatever a later one uses and nothing after
         the whole does, it uses last; unless an earlier operand is the
-        variable itself. That one hands it on, and the later ones only read
-        it or count it: every operand is evaluated before the expression
-        takes any, so the reading comes first."""
+        variable itself, or what its boxes hold. That one hands it on, and
+        the later ones only read it or count it: every operand is evaluated
+        before the expression takes any, so the reading comes first."""
         operands, lending = subexpressions(node), isinstance(node, hir.MethodCall)
         after, handed_on = live, self.handed_on(operands, live)
         for index, operand in reversed(tuple(enumerate(operands))):
             handed = frozenset(v for v, at in handed_on.items() if at < index)
             mine = next((v for v, at in handed_on.items() if at == index), None)
+            variable = self.variable_of(operand)
             if mine is not None and mine in live:
-                self.uses.last.add(id(operand))
+                self.uses.last.add(id(variable))
                 continue
             later = (live - after) - handed
             inner = replace(self, held=self.held | later)
             live = inner.before(operand, live | handed)
-            if lending and self.lendable(operand, later | handed):
-                self.uses.lendable.add(id(operand))
-            if self.is_variable(operand) and self.scope[operand.name] in handed:
-                self.uses.also_handed.add(id(operand))
+            if variable is None:
+                continue
+            if lending and self.lendable(variable, later | handed):
+                self.uses.lendable.add(id(variable))
+            if self.scope[variable.name] in handed:
+                self.uses.also_handed.add(id(variable))
         return live
 
-    def lendable(self, operand: hir.Expr, later: frozenset[Var]) -> bool:
-        """Whether an argument is a variable that is copied here only because
+    def lendable(self, variable: hir.Local, later: frozenset[Var]) -> bool:
+        """Whether the variable of an argument is copied here only because
         something after the call it is passed to hands it away."""
-        if not self.is_variable(operand):
-            return False
-        return id(operand) in self.uses.copied and self.scope[operand.name] not in later
+        copied = id(variable) in self.uses.copied
+        return copied and self.scope[variable.name] not in later
 
-    def is_variable(self, operand: hir.Expr) -> TypeIs[hir.Local]:
-        return isinstance(operand, hir.Local) and operand.name in self.scope
+    def variable_of(self, operand: hir.Expr) -> hir.Local | None:
+        """The variable an operand is, or whose boxes it reads through: `b`
+        of `b`, `b.*` and `b.*.*`."""
+        while isinstance(operand, hir.Deref):
+            operand = operand.operand
+        if isinstance(operand, hir.Local) and operand.name in self.scope:
+            return operand
+        return None
 
     def handed_on(
         self, operands: tuple[hir.Expr, ...], after: frozenset[Var]
     ) -> dict[Var, int]:
-        """Each variable that is itself an operand and is not used after the
-        whole, to the first operand that is it."""
+        """Each variable that is itself an operand, or what its boxes hold,
+        and is not used after the whole, to the first operand that is it."""
         first: dict[Var, int] = {}
         for index, operand in enumerate(operands):
-            if self.is_variable(operand):
-                first.setdefault(self.scope[operand.name], index)
+            variable = self.variable_of(operand)
+            if variable is not None:
+                first.setdefault(self.scope[variable.name], index)
         return {v: at for v, at in first.items() if v not in after}
 
 

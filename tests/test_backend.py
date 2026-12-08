@@ -1049,6 +1049,19 @@ class BackendTests(unittest.TestCase):
                     self.assertEqual(
                         run(main_program(body, declarations), arch), printed
                     )
+        # A variable whose boxes a method or an index reads through is read
+        # where it stands, whether a later statement uses it last or a later
+        # operand does: nothing counts an owner of it.
+        program = main_program(
+            "{ let a = &&[1, 2, 3]; show(a.len()); show(a[a.len() - 1]) }"
+        )
+        self.assertEqual(run(program), "3\n3\n")
+        main = next(
+            f
+            for f in compile_text(program).wat.split("(func ")
+            if f.startswith('$"main.main"')
+        )
+        self.assertNotIn("@retain", main)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_random_programs_print_what_they_must(self) -> None:
@@ -2834,6 +2847,9 @@ class BackendTests(unittest.TestCase):
             # `&e` puts a value in a box, and `.*` copies it out.
             "{ let p = &Point { x = 1, y = 2 }; show((p.*).x); show(p.*.y) }": "1\n2\n",
             "{ let b: &i64 = &5; show(b.*); show(&7) }": "5\n7\n",
+            # What a box holds, read by several operands where the box is used
+            # last.
+            "{ let l = &List.Cons { head = 1, tail = &List.Nil }; show([l.*, l.*][1].sum(l.sum(0))) }": "2\n",
             # A field, a method and an index reach through a box, or two.
             "{ let p = &Point { x = 1, y = 2 }; show(p.x); show(p.total()) }": "1\n3\n",
             "{ let pp = &&Point { x = 5, y = 6 }; show(pp.y); show(pp.total()) }": "6\n11\n",
