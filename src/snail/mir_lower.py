@@ -376,7 +376,7 @@ class Body:
         """A closure's code is a function of its own: it owns its
         parameters, and only reads what it captured."""
         owner = self.owner
-        names = tuple(n for n in sorted(free_names(node)) if n in self.values)
+        names = tuple(sorted(free_names(node)))
         captured = owner.captured(node, names, self.values)
         parameters = owner.lambda_parameters(node)
         inside = values_in_code(node, names, captured, parameters)
