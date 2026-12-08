@@ -2140,16 +2140,10 @@ class BackendTests(unittest.TestCase):
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
-        failures = {
-            'print(fmt("{} {}", 1))': "argument-count",
-            'print(fmt("none", 1))': "argument-count",
-            'print(fmt("{}", Plain {}))': "unsatisfied-bound",
-        }
-        for body, id_ in failures.items():
-            with self.subTest(body=body):
-                with self.assertRaises(UserError) as raised:
-                    compile_text(main_program(body, "def Plain := struct {};"))
-                self.assertEqual(raised.exception.id, id_)
+        with self.assertRaises(UserError) as raised:
+            plain = 'print(fmt("{}", Plain {}))'
+            compile_text(main_program(plain, "def Plain := struct {};"))
+        self.assertEqual(raised.exception.id, "unsatisfied-bound")
         for literal in ('"{x}"', '"{"', '"}"', '"{0}"', '"{} }"'):
             with self.subTest(literal=literal):
                 with self.assertRaises(ParseError) as raised:

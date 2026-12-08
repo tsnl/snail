@@ -183,10 +183,6 @@ class Typer:
     def visit_fmt_expr(
         self, node: ast.FmtExpr, arguments: tuple[types.Type, ...]
     ) -> tuple[Method, ...]:
-        holes = len(node.pieces) - 1
-        if len(arguments) != holes:
-            message = f"this format holds {holes} values, but {len(arguments)} follow"
-            raise TypeCheckError(node.loc, "argument-count", message)
         return tuple(
             self.display_method(written, found)
             for written, found in zip(node.arguments, arguments, strict=True)

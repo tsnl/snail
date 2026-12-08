@@ -588,6 +588,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(format_.pieces, ("{a} ", "\n", ""))
         self.assertEqual(len(format_.arguments), 2)
         self.assertTrue(format_.trailing_comma)
+        # A value follows it for each hole.
+        self.assert_parse_error(
+            "argument-count", in_def('fmt("{} {}", 1)'), in_def('fmt("none", 1)')
+        )
         # Every escape a string has.
         escaped = expression(r'"\n\r\t\0\\\"\u{e9}\u{1F40C}"', ast.StringExpr)
         self.assertEqual(escaped.value, '\n\r\t\0\\"é🐌')

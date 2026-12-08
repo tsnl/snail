@@ -402,7 +402,8 @@ class CallExpr(Expr):
 @dataclass(frozen=True, kw_only=True, eq=False)
 class FmtExpr(Expr):
     """`fmt("a{}b{}c", x, y)`: `pieces` are the format's text around its holes,
-    one more than the holes, with `{{` and `}}` already read as braces."""
+    one more than the holes and the arguments, with `{{` and `}}` already read
+    as braces."""
 
     pieces: tuple[str, ...]
     arguments: tuple[Expr, ...] = ()

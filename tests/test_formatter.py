@@ -412,11 +412,11 @@ class FormatterTests(unittest.TestCase):
     def test_literals_are_written_as_they_are_read(self) -> None:
         self.assert_formats(
             r"""
-            def f(): string = fmt("{{a}} {}\n\"q\" \u{e9}\t\\", 2.5e2, 1e-7, 007, "\0");
+            def f(): string = fmt("{{a}} {}\n\"q\" \u{e9}\t\\{}{}{}", 2.5e2, 1e-7, 007, "\0");
             def g(p: { a: i32 }): i32 = match (p) { { a = -1 } => -1, { a = -2.5 } => 0, _ => 0, };
             """,
             r"""
-            def f(): string = fmt("{{a}} {}\n\"q\" é\t\\", 250.0, 1e-07, 7, "\0");
+            def f(): string = fmt("{{a}} {}\n\"q\" é\t\\{}{}{}", 250.0, 1e-07, 7, "\0");
 
             def g(p: { a: i32 }): i32 = match (p) {
                 { a = -1 } => -1,

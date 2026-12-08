@@ -553,13 +553,7 @@ class Builder:
                     arguments_trailing_comma=written(arguments, "trailing_comma"),
                 )
             case "fmt_expr":
-                format_ = self.required(node, "format")
-                return ast.FmtExpr(
-                    loc=loc,
-                    pieces=self.format(self.text(format_), self.loc(format_)),
-                    arguments=self.exprs(node, "argument"),
-                    trailing_comma=written(node, "trailing_comma"),
-                )
+                return self.fmt_expr(node)
             case "method_call_expr":
                 arguments = self.required(node, "arguments")
                 return ast.MethodCallExpr(
@@ -571,6 +565,21 @@ class Builder:
                 )
             case _:
                 return self.read(node)
+
+    def fmt_expr(self, node: tree_sitter.Node) -> ast.FmtExpr:
+        """`fmt("a{}b{}c", x, y)`: a value follows the format for each hole."""
+        loc, format_ = self.loc(node), self.required(node, "format")
+        pieces = self.format(self.text(format_), self.loc(format_))
+        arguments = self.exprs(node, "argument")
+        if len(arguments) != len(pieces) - 1:
+            message = f"this format holds {len(pieces) - 1} values, but {len(arguments)} follow"
+            raise ParseError(loc, "argument-count", message)
+        return ast.FmtExpr(
+            loc=loc,
+            pieces=pieces,
+            arguments=arguments,
+            trailing_comma=written(node, "trailing_comma"),
+        )
 
     def read(self, node: tree_sitter.Node) -> ast.Expr | None:
         """Reads out of a value, and operators."""
