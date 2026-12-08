@@ -385,7 +385,9 @@ class Body:
                 method=found.node.name,
                 arguments=(node.right,),
             )
-            return self.method_call(left.type, found, left, call, types.BOOL)
+            value = self.method_call(left.type, found, left, call, types.BOOL)
+            expect_type(types.BOOL, value.type, node.loc)
+            return value
         right = later or self.expr(node.right, left.type)
         operation = self.typer.visit_binary_expr(
             node, found, left.type, right.type, first
