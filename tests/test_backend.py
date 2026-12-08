@@ -2754,6 +2754,12 @@ class BackendTests(unittest.TestCase):
             "def E := enum { A { next: E }, B };",
             "def A := struct { b: B }; def B := struct { a: Arr(A, 2) };",
             "def G(T: Type) := struct { value: T, more: G(T) };",
+            # Nor does one that holds ever larger types of itself.
+            "def Pair(T: Type) := struct { a: T, b: T }; def Bad(T: Type) := struct { x: Bad(Pair(T)) };",
+            # An array holds its element type at any length, none included.
+            "def S := struct { s: Arr(S, 0), x: i32 };",
+            "def E := enum { A { e: Arr(E, 0) }, B };",
+            "def G(n: usize) := struct { s: Arr(G(n), n) };",
         ):
             with self.subTest(text=text):
                 with self.assertRaises(UserError) as raised:

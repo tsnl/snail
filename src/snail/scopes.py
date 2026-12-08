@@ -70,7 +70,7 @@ def declare(parsed: tuple[ast.Module, ...], pointer: lir.Scalar) -> Context:
 @dataclass
 class Context:
     """Every module and every impl in the program, and what is known of its
-    types. Its caches are keyed by name.
+    types.
 
     A call looks for methods among the impls in scope where it is written, but a
     bound is proved against every impl: the orphan rule keeps them coherent.
@@ -80,9 +80,8 @@ class Context:
     entry: types.Module
     impls: tuple[types.ImplDecl, ...]
     pointer: lir.Scalar
-    layouts: dict[str, Layout] = field(default_factory=dict)
-    laying_out: set[str] = field(default_factory=set)
-    sizes: dict[str, bool] = field(default_factory=dict)
+    layouts: dict[types.Type, Layout] = field(default_factory=dict)
+    laying_out: list[types.Type] = field(default_factory=list)
     requirements: dict[types.TraitDecl, types.ImplDecl] = field(default_factory=dict)
     matching: set[tuple[str, str]] = field(default_factory=set)
     counted: dict[types.Type, bool] = field(default_factory=dict)
@@ -173,13 +172,8 @@ class Context:
         return tuple(m for m in found if m.impl.trait not in traits) + promised
 
     def has_no_padding(self, type_: types.StructType | types.RecordType) -> bool:
-        sizes = (
-            0 if self.is_zero_size(f.type) else self.layout(f.type).size
-            for f in self.fields(type_)
-        )
-        return sum(sizes) == (
-            0 if self.is_zero_size(type_) else self.layout(type_).size
-        )
+        sizes = (self.layout(f.type).size for f in self.fields(type_))
+        return sum(sizes) == self.layout(type_).size
 
     def require_pod(self, impl: types.ImplDecl, type_: types.Type) -> None:
         """A struct that says it is Pod: every field is, and no byte of the
@@ -305,7 +299,7 @@ class Context:
                     loc, "unsatisfied-bound", f"{message}, which a cast requires"
                 )
         if not (types.is_rigid(source) or types.is_rigid(target)):
-            was, now = self.size(source), self.size(target)
+            was, now = self.layout(source).size, self.layout(target).size
             if was != now:
                 raise TypeCheckError(
                     loc,
@@ -493,46 +487,37 @@ class Context:
 
     def is_zero_size(self, type_: types.Type) -> bool:
         """`unit`, an array of none or of zero-size values, or a struct of them.
-        A type parameter takes no room until a type stands in its place.
-
-        A struct that holds itself is not, though it is never built: it is
-        taken to be sized while its own fields are asked.
-        """
-        match type_:
-            case types.PrimitiveType(name=name):
-                return name == "unit"
-            case types.ParamType():
-                return True
-            case types.ArrayType(element=element):
-                return type_.count == 0 or self.is_zero_size(element)
-            case types.StructType() | types.RecordType():
-                name = types.describe(type_, qualified=True)
-                if name not in self.sizes:
-                    self.sizes[name] = False
-                    fields = self.fields(type_)
-                    self.sizes[name] = all(self.is_zero_size(f.type) for f in fields)
-                return self.sizes[name]
-            case _:
-                return False
+        A type parameter takes no room until a type stands in its place."""
+        return self.layout(type_).size == 0
 
     def layout(self, type_: types.Type) -> Layout:
         """The size and alignment of a value of the type in memory, as C would
-        lay it out. A type that holds itself has no size."""
-        name = types.describe(type_, qualified=True)
-        if name in self.layouts:
-            return self.layouts[name]
-        if name in self.laying_out:
-            assert isinstance(type_, types.StructType | types.EnumType)
-            raise TypeCheckError(
-                type_.declaration.node.loc,
-                "infinite-size",
-                f"{types.describe(type_)} holds itself, so it has no size;"
-                " hold it behind `&`",
-            )
-        self.laying_out.add(name)
-        self.layouts[name] = self.layout_by_kind(type_)
-        self.laying_out.discard(name)
-        return self.layouts[name]
+        lay it out; a value of size zero needs no alignment. A type that holds
+        itself has no size, nor does one that holds ever larger types of
+        itself."""
+        if type_ not in self.layouts:
+            if type_ in self.laying_out or len(self.laying_out) == LAYOUT_DEPTH:
+                raise self.infinite_size(type_)
+            self.laying_out.append(type_)
+            found = self.layout_by_kind(type_)
+            self.laying_out.pop()
+            self.layouts[type_] = found if found.size else Layout(0, 1)
+        return self.layouts[type_]
+
+    def infinite_size(self, type_: types.Type) -> TypeCheckError:
+        """Reported at the innermost struct or enum being laid out, spelled as
+        it first came in."""
+        chain = (*self.laying_out, type_)
+        named = tuple(
+            t for t in chain if isinstance(t, types.StructType | types.EnumType)
+        )
+        held = next(t for t in named if t.declaration is named[-1].declaration)
+        return TypeCheckError(
+            held.declaration.node.loc,
+            "infinite-size",
+            f"{types.describe(held)} holds itself, so it has no size;"
+            " hold it behind `&`",
+        )
 
     def layout_by_kind(self, type_: types.Type) -> Layout:
         word = self.word
@@ -590,12 +575,6 @@ class Context:
                 return held, empty
         return None
 
-    def size(self, type_: types.Type) -> int:
-        return 0 if self.is_zero_size(type_) else self.layout(type_).size
-
-    def stride(self, type_: types.Type) -> int:
-        return 0 if self.is_zero_size(type_) else self.layout(type_).stride
-
     def layout_in_sequence(
         self, sequence: tuple[types.Type, ...]
     ) -> tuple[tuple[int, ...], Layout]:
@@ -604,7 +583,7 @@ class Context:
         offsets: list[int] = []
         size, align = 0, 1
         for type_ in sequence:
-            inner = Layout(0, 1) if self.is_zero_size(type_) else self.layout(type_)
+            inner = self.layout(type_)
             size = round_up(size, inner.align)
             offsets.append(size)
             size += inner.size
@@ -1510,6 +1489,11 @@ def bind_all(
 
 
 TAG_BYTES = 4
+
+# How deep a type's layout may nest values in values: a type that holds ever
+# larger types of itself, as `def Bad(T: Type) := struct { x: Bad(Pair(T)) };`
+# does, never comes to a repeat.
+LAYOUT_DEPTH = 100
 
 
 def round_up(value: int, to: int) -> int:

@@ -214,7 +214,9 @@ class Program:
         start = lir.Local(site + ".start", self.pointer)
         first = self.offset_address(target, self.boxed_array_header)
         past = self.arithmetic(
-            "mul", self.arithmetic("add", start, at), self.context.stride(element)
+            "mul",
+            self.arithmetic("add", start, at),
+            self.context.layout(element).stride,
         )
         where = self.arithmetic("add", first, past)
         replaced = (
@@ -259,7 +261,7 @@ class Program:
         fresh = lir.Local(site + ".fresh", self.pointer)
         box, offset = self.read_word(held, 0), self.read_word(held, 1)
         count = self.read_word(held, 2)
-        header, stride = self.boxed_array_header, self.context.stride(element)
+        header, stride = self.boxed_array_header, self.context.layout(element).stride
         source = self.arithmetic(
             "add",
             self.offset_address(box, header),
@@ -419,7 +421,7 @@ class Program:
 
         def body() -> lir.Expr:
             header = self.box_header_bytes(element)
-            size = lir.Const(self.pointer, header + self.context.size(element))
+            size = lir.Const(self.pointer, header + self.context.layout(element).size)
             freed = lir.Call("@free", (box, size), lir.Empty())
             held = self.offset_address(box, header)
             return self.if_last_owner(box, (self.released_then(element, held, freed),))
@@ -503,7 +505,7 @@ class Program:
 
     def boxed_array_bytes(self, element: types.Type, length: lir.Expr) -> lir.Expr:
         """The size of a boxed array's block: its header, then the elements."""
-        elements = self.arithmetic("mul", length, self.context.stride(element))
+        elements = self.arithmetic("mul", length, self.context.layout(element).stride)
         return self.arithmetic("add", elements, self.boxed_array_header)
 
     def new_boxed_array(
@@ -716,10 +718,7 @@ class Program:
         and for an array its length, which a span of it will need."""
         if isinstance(type_, types.ArrayType):
             return self.boxed_array_header
-        align = (
-            1 if self.context.is_zero_size(type_) else self.context.layout(type_).align
-        )
-        return round_up(self.word, align)
+        return round_up(self.word, self.context.layout(type_).align)
 
     def static_block(self, content: bytes, align: int) -> int:
         """Bytes in the module's data, put there once however often asked."""
@@ -825,7 +824,7 @@ class Program:
     ) -> lir.Expr:
         """A span over all of an array, which goes into a new box for it. The
         span owns the box."""
-        size, header = self.context.size(type_), self.box_header_bytes(type_)
+        size, header = self.context.layout(type_).size, self.box_header_bytes(type_)
         box = lir.Local(site + ".box", self.pointer)
         bytes_ = lir.Const(self.pointer, header + size)
         made = lir.Call("@alloc", (bytes_,), self.pointer)
@@ -842,7 +841,7 @@ class Program:
     ) -> tuple[lir.Expr, ...]:
         """An array's bytes into a box, which then owns one more of each
         block they hold."""
-        copied = lir.Copy(elements, array, self.context.size(type_))
+        copied = lir.Copy(elements, array, self.context.layout(type_).size)
         if not self.context.holds_block(type_.element):
             return (copied,)
         each = self.each_function("keep", type_.element)
@@ -883,7 +882,7 @@ class Program:
         asked for."""
         header = self.boxed_array_header
         most = ((1 << (8 * self.word - 1)) - header) // max(
-            self.context.stride(element), 1
+            self.context.layout(element).stride, 1
         )
         size = self.boxed_array_bytes(element, length)
         made = lir.Call("@alloc", (size,), self.pointer)
@@ -911,7 +910,7 @@ class Program:
         given = (Typed(index, types.USIZE),)
         value = lowerer.call_function(code, False, given, element, env)
         stored = self.store_value(element, at, 0, value.ir)
-        after = self.offset_address(at, self.context.stride(element))
+        after = self.offset_address(at, self.context.layout(element).stride)
         rest = (after, self.arithmetic("add", index, 1), count, code, env)
         again = lir.Call(name, rest, lir.Empty())
         done = self.compare("eq", index, count)
@@ -1696,7 +1695,7 @@ class Lowerer:
         program, box = self.program, subject.ir
         assert isinstance(subject.type, types.BoxType)
         element = subject.type.element
-        size = program.box_header_bytes(element) + self.context.size(element)
+        size = program.box_header_bytes(element) + self.context.layout(element).size
         kept = Reusable(self.slots.local(program.pointer), size)
         alone = program.compare("eq", program.read_word(box, 0), 1)
         shared = lir.Seq(lir.Call("@last", (box,), I32), lir.Const(program.pointer, 0))
@@ -1802,7 +1801,7 @@ class Lowerer:
         box = self.slots.local(program.pointer)
         counts = self.new_box_counts(box, value.type)
         fill = (*counts, program.store_value(value.type, box, header, value.ir))
-        made = self.new_or_kept_block(header + self.context.size(value.type))
+        made = self.new_or_kept_block(header + self.context.layout(value.type).size)
         return Typed(lir.Let(box.name, made, effects_then_value(fill, box)), type_)
 
     def visit_boxed_fields(
@@ -1818,7 +1817,7 @@ class Lowerer:
         offsets, _ = context.layout_in_sequence(tuple(f.type for f in declared))
         box = self.slots.local(program.pointer)
         counts = (program.write_word(box, 0, 1),)
-        made = self.new_or_kept_block(header + context.size(struct))
+        made = self.new_or_kept_block(header + context.layout(struct).size)
         stores = tuple(
             program.store_value(declared[i].type, box, header + offsets[i], v.ir)
             for i, v in zip(chosen, values, strict=True)
@@ -1839,14 +1838,16 @@ class Lowerer:
             # A counted case with no fields is one block in the module's data,
             # which is never counted or freed.
             block = program.word_bytes(-1).ljust(header, b"\0")
-            tagged = case.tag.to_bytes(4, "little").ljust(context.size(enum), b"\0")
+            tagged = case.tag.to_bytes(4, "little").ljust(
+                context.layout(enum).size, b"\0"
+            )
             address = program.static_block(block + tagged, context.layout(enum).align)
             return Typed(lir.Const(program.pointer, address), type_)
         payload = header + context.payload_offset(enum)
         offsets, _ = context.layout_in_sequence(tuple(f.type for f in fields))
         box = self.slots.local(program.pointer)
         counts = (program.write_word(box, 0, 1),)
-        made = self.new_or_kept_block(header + context.size(enum))
+        made = self.new_or_kept_block(header + context.layout(enum).size)
         stores = (
             lir.Store(box, header, lir.Const(I32, case.tag), 32),
             *(
@@ -1995,7 +1996,7 @@ class Lowerer:
     ) -> tuple[lir.Expr, lir.Expr]:
         program = self.program
         assert isinstance(type_, types.ArrayType | types.SpanType)
-        stride = self.context.stride(type_.element)
+        stride = self.context.layout(type_.element).stride
         if isinstance(type_, types.ArrayType):
             past = program.arithmetic("mul", at, stride)
             count = lir.Const(program.pointer, type_.count)
@@ -2249,7 +2250,7 @@ class Lowerer:
             lir.Home(
                 index + after_env,
                 room.offset,
-                self.context.size(argument.type),
+                self.context.layout(argument.type).size,
                 self.is_own_parameter_in_place(argument, room.offset),
             )
             for index, (argument, room) in enumerate(zip(arguments, rooms, strict=True))
