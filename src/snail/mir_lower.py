@@ -572,11 +572,10 @@ class Owner:
         return Value(read, lent=receiver.lent)
 
     def visit_index(self, node: hir.Index, receiver: Value, index: Value) -> Value:
-        return Value(
-            mir.Index(
-                loc=node.loc, type=node.type, receiver=receiver.expr, index=index.expr
-            )
+        read = mir.Index(
+            loc=node.loc, type=node.type, receiver=receiver.expr, index=index.expr
         )
+        return Value(read, lent=receiver.lent)
 
     #
     # Patterns
@@ -730,7 +729,9 @@ class Owner:
         call = mir.MethodCall(
             loc=node.loc, type=node.type, method=method, arguments=arguments
         )
-        return self.made(call) if method.answers == "new" else Value(call)
+        if method.answers == "new":
+            return self.made(call)
+        return Value(call, lent=given[0].lent)
 
     def visit_set(
         self, node: hir.MethodCall, method: Builtin, given: tuple[Value, ...]
