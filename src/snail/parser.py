@@ -329,6 +329,18 @@ class Builder:
                     first=child("first", ast.Expr),
                     rest=child("rest", ast.Expr),
                 )
+            case "while_expr":
+                return ast.WhileExpr(
+                    loc=loc,
+                    condition=child("condition", ast.Expr),
+                    body=child("body", ast.Expr),
+                )
+            case "loop_expr":
+                return ast.LoopExpr(loc=loc, body=child("body", ast.Expr))
+            case "break_expr":
+                return ast.BreakExpr(loc=loc)
+            case "continue_expr":
+                return ast.ContinueExpr(loc=loc)
             case "if_expr":
                 return ast.IfExpr(
                     loc=loc,

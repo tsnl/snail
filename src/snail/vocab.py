@@ -24,6 +24,7 @@ type PrimitiveType = Literal[
     "Text",
     "Bool",
     "Unit",
+    "Never",
 ]
 
 type UnaryOperator = Literal["+", "-", "!", "~"]

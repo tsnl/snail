@@ -18,11 +18,13 @@ __all__ = [
     "BinaryExpr",
     "BindPattern",
     "BoolExpr",
+    "BreakExpr",
     "CallExpr",
     "CaseExpr",
     "CasePattern",
     "Const",
     "ConstructionExpr",
+    "ContinueExpr",
     "ConversionExpr",
     "Def",
     "DotExpr",
@@ -47,6 +49,7 @@ __all__ = [
     "LambdaParam",
     "LidExpr",
     "LiteralPattern",
+    "LoopExpr",
     "MatchArm",
     "MatchExpr",
     "MethodCallExpr",
@@ -66,6 +69,7 @@ __all__ = [
     "Type",
     "UnaryExpr",
     "VarExpr",
+    "WhileExpr",
     "WildcardPattern",
 ]
 
@@ -276,6 +280,31 @@ class SequenceExpr(Expr):
 
     first: Expr
     rest: Expr
+
+
+@dataclass(frozen=True, kw_only=True)
+class WhileExpr(Expr):
+    """`while condition do body`: the body, again while the condition holds."""
+
+    condition: Expr
+    body: Expr
+
+
+@dataclass(frozen=True, kw_only=True)
+class LoopExpr(Expr):
+    """`loop body`: the body, again until a `break`."""
+
+    body: Expr
+
+
+@dataclass(frozen=True, kw_only=True)
+class BreakExpr(Expr):
+    """Leave the innermost loop."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ContinueExpr(Expr):
+    """Start the innermost loop's next round; a `while` tests its condition first."""
 
 
 @dataclass(frozen=True, kw_only=True)

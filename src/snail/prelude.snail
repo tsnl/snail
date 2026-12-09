@@ -85,17 +85,15 @@ impl Text: Eq
 for<T: PartialEq>
 impl []T: PartialEq =
   def eq(self, other: []T) -> Bool =
-    self.len() == other.len() and Spans.equal_from(self, other, 0)
+    var same = self.len() == other.len();
+    var index: USize = 0;
+    while same and index < self.len() do
+    ( same <- self[index] == other[index];
+      index <- index + 1 );
+    same
 
 for<T: Eq>
 impl []T: Eq
-
-struct Spans
-
-impl Spans =
-  def equal_from<T: PartialEq>(left: []T, right: []T, index: USize) -> Bool =
-    if index == left.len() then true
-    else left[index] == right[index] and Spans.equal_from(left, right, index + 1)
 
 ## What `fmt` can hold: `fmt("n = {}\n", n)` puts `n.display()` where the `{}`
 ## is. A type displays itself through its parts:

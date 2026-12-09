@@ -16,9 +16,9 @@ every construct to be a feature introduced in Python 3.14.
 
 ## Compile and run
 
-Put Binaryen's `wasm-as` and `wasm-opt` on `PATH`. Node must support WasmGC and
-tail calls. The compiler takes a source file and the struct containing a
-zero-argument static `main` method:
+Put Binaryen's `wasm-as` and `wasm-opt` on `PATH`. Node must support WasmGC.
+The compiler takes a source file and the struct containing a zero-argument
+static `main` method:
 
 ```sh
 uv run snail build examples/hello_world.snail HelloWorld
@@ -186,10 +186,25 @@ it, as in `Int64(n)`: a float becomes an integer by rounding toward zero and
 saturating at the type's limits, and an integer becomes a narrower one by
 dropping the bits that do not fit.
 
-Recursion is the only loop. A call in tail position does not grow the stack, so
-a loop over many values is written as one: it passes what it has so far to the
-next call, as `sum` in `examples/arrays_records.snail` does. Any other recursion
-is as deep as the stack allows.
+`while condition do body` runs its body while the condition holds, testing it
+before each round, and `loop body` runs its body until a `break`. `break` leaves
+the innermost loop and `continue` starts its next round, so a `while` tests its
+condition again. A loop's body is one closed expression, as a rule a block in
+parentheses, as `sum` in `examples/arrays_records.snail` writes it:
+
+```snail
+while index < values.len() do
+( total <- total + values[index];
+  index <- index + 1 );
+```
+
+A loop answers `Unit`. `break` and `continue` answer `Never`, the type with no
+values, which stands for any type, since control does not go on from it:
+`var v = match next with | Some { value } -> value | None -> break;`. A `loop`
+that no `break` leaves is `Never` too, and so is a call to a method that answers
+it: `def serve() -> Never = loop (...)`. A closure's body is outside every loop
+around it, so it cannot leave one. Every call grows the stack, in tail position
+too, so recursion is as deep as the stack allows; a loop is not.
 
 A method the runtime supplies is an `extern def` in an impl block, with the name
 the runtime knows it by. It is called like any method,
