@@ -504,7 +504,9 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(execute(module), "7370")
         wat = wasm.emit(module)
         self.assertIn('(type $"main.Wrapped" (struct ))', wat)
-        self.assertIn('(type $"main.Mixed" (struct (field i32) (field i32)))', wat)
+        self.assertIn(
+            '(type $"main.Mixed" (struct (field (mut i32)) (field (mut i32))))', wat
+        )
         self.assertNotIn("Marker", wat.split("(func")[1])
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
@@ -529,6 +531,82 @@ class BackendTests(unittest.TestCase):
                   + Main.twice(add, 1) + Point { x = 2, y = 1 }.scaler()(4) * 1000000
             """)
         self.assertEqual(execute(compile_text(program)), "10044007")
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_assignment(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Point { x: Int32, y: Int32 }
+            struct Line { start: Point, end: Point }
+            struct Holder { unit: Unit, count: Int32 }
+            impl Point =
+              def shift(self, by: Int32) = self.x <- x + by
+            struct Counter
+            impl Counter =
+              def twice(n: Int32) -> Int32 =
+                n <- n * 2;
+                n
+            """)
+        cases = {
+            "var n = 1; n <- n + 1; n <- n * 10; show(n)": "20\n",
+            "show(Counter.twice(21))": "42\n",
+            # A struct is a reference: a field set through one name is set for all.
+            'var p = Point { x = 1, y = 2 }; var q = p; q.y <- 9; var _ = p.shift(3); show(fmt("{} {}", p.x, p.y))': "4 9\n",
+            "var l = Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 1 } }; l.end.x <- 5; show(l.end.x)": "5\n",
+            "var r = { a = 1, b = 2 }; r.b <- r.a + r.b; show(r.b)": "3\n",
+            # A span writes to the array it views.
+            'var a = [1, 2, 3]; a[0] <- 10; var s = a.span(); s[1] <- 20; var t = s.subspan(1, 2); t[1] <- 30; show(fmt("{} {} {}", a[0], a[1], a[2]))': "10 20 30\n",
+            # Bytes are packed, and stored as such.
+            "var b: [2]UInt8 = [1, 2]; b[1] <- 255; show(b[1])": "255\n",
+            # A value of size zero is not stored, but the code that makes it runs.
+            "var h = Holder { unit = (), count = 1 }; h.unit <- (); var u = (); u <- (); var units = [(), ()]; units[1] <- (); show(h.count)": "1\n",
+            # An assignment answers Unit wherever a value may stand.
+            "var n = 0; var m = 1; var _ = if n == 0 then n <- 5 else m <- 5; show(n * 10 + m)": "51\n",
+            "var n = 0; var _ = match n with | 0 -> n <- 7 | _ -> (); show(n)": "7\n",
+            "var g = |v: Int32| (var w = v; w <- w * 2; w); show(g(4))": "8\n",
+            # A closure copies what it captures when it is made.
+            "var k = 1; var f = || k; k <- 2; show(f() * 10 + k)": "12\n",
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(run(main_program(body, declarations)), expected)
+        # An index is checked when it writes, as when it reads: a span's
+        # against its own count.
+        for body in (
+            "var a = [1, 2]; a[2] <- 0",
+            "var s = [1, 2, 3].span().subspan(0, 2); s[2] <- 0",
+            "var none: [0]Int32 = []; none[0] <- 1",
+            "var units = [(), ()]; units[2] <- ()",
+        ):
+            with (
+                self.subTest(body=body),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                run(main_program(body, declarations))
+        failures = {
+            "3 <- 4": "not-assignable",
+            "1 + 1 <- 2": "not-assignable",
+            "var a = 1; var b = 2; a <- b <- 3": "not-assignable",
+            "Counter.twice(1) <- 2": "not-assignable",
+            "var p = Point { x = 1, y = 2 }; p.z <- 1": "missing-field",
+            "var n = 1; n <- true": "type-mismatch",
+            "m <- 1": "missing-symbol",
+            'var t = "a"; t[0] <- 1': "not-an-array",
+            "var a = [1]; a[true] <- 1": "type-mismatch",
+            # A closure holds a copy of what it captures, and cannot set it.
+            "var k = 1; var f = || k <- 2; f()": "not-assignable",
+        }
+        for body, id_ in failures.items():
+            with self.subTest(body=body), self.assertRaises(UserError) as raised:
+                compile_text(main_program(body, declarations))
+            self.assertEqual(raised.exception.id, id_)
+        # A field is set through `self`, not by its bare name.
+        with self.assertRaises(UserError) as raised:
+            compile_text(
+                main_program(
+                    "()", "struct P { x: Int32 } impl P = def reset(self) = x <- 0"
+                )
+            )
+        self.assertEqual(raised.exception.id, "not-assignable")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_equality_and_derive(self) -> None:

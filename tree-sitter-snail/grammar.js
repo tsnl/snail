@@ -197,13 +197,25 @@ export default grammar({
             field("rest", $._expr),
         ),
 
-        _value_expr: $ => choice($._bit_or_expr, $._open_expr),
+        _value_expr: $ => choice(
+            $._assign_expr,
+            alias($._assign_then_open, $.binary_expr),
+            $._open_expr,
+        ),
 
         _open_expr: $ => choice($.if_expr, $.match_expr, $.lambda_expr),
 
+        // `n <- n + 1` sets a local, `p.x <- 0` a field and `a[i] <- v` an
+        // element; the target is checked, not parsed, to be one of them, so
+        // `a <- b <- c` sets `a <- b`, which is none. `<-` binds loosest, and
+        // what it sets may end in an open form: `best <- if a > b then a else b`.
+        ...tier("assign", "<-", "bit_or"),
+
+        _assign_then_open: $ => binary($._assign_expr, "<-", $._open_expr),
+
         // `&` and `^` bind tighter than a comparison, so `x & 1 == 0` tests
         // a bit. `|` cannot join them: a bar also starts a match arm, so it
-        // binds loosest and an arm's body leaves it out.
+        // binds loosest but for `<-`, and an arm's body leaves it out.
         ...tier("bit_or", "|", "or"),
         ...tier("or", "or", "and"),
         ...tier("and", "and", "equality"),
@@ -223,7 +235,15 @@ export default grammar({
 
         // A match arm's body: no bare bar, since a bar starts the next arm, and
         // no match outside parentheses, since its arms would take the rest.
-        _arm_expr: $ => choice($._or_expr, $._arm_open_expr),
+        _arm_expr: $ => choice(
+            $._arm_assign_expr,
+            alias($._arm_assign_then_open, $.binary_expr),
+            $._arm_open_expr,
+        ),
+
+        ...tier("arm_assign", "<-", "or"),
+
+        _arm_assign_then_open: $ => binary($._arm_assign_expr, "<-", $._arm_open_expr),
 
         _arm_open_expr: $ => choice(
             alias($._arm_if, $.if_expr),
