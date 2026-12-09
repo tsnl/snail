@@ -7,7 +7,6 @@ Precedence levels of the grammar are not classes here: an operand is any Expr.
 """
 
 from dataclasses import dataclass
-from typing import Literal
 
 from . import vocab
 from .source import Loc
@@ -46,7 +45,6 @@ __all__ = [
     "IntExpr",
     "LambdaExpr",
     "LambdaParam",
-    "LetExpr",
     "LidExpr",
     "LiteralPattern",
     "MatchArm",
@@ -67,6 +65,7 @@ __all__ = [
     "Trait",
     "Type",
     "UnaryExpr",
+    "VarExpr",
     "WildcardPattern",
 ]
 
@@ -260,13 +259,23 @@ class ParenExpr(Expr):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LetExpr(Expr):
-    """`let pattern = init in body`; the pattern matches every value."""
+class VarExpr(Expr):
+    """`var pattern = init; rest`: the pattern matches every value, and its
+    names are bound in the rest of the block."""
 
     pattern: Pattern
     type: Type | None = None
     init: Expr
-    body: Expr
+    rest: Expr
+
+
+@dataclass(frozen=True, kw_only=True)
+class SequenceExpr(Expr):
+    """`first; rest`: `first` runs and what it answers is dropped, then the
+    rest of the block runs."""
+
+    first: Expr
+    rest: Expr
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -387,13 +396,6 @@ class BinaryExpr(Expr):
     left: Expr
     operator: vocab.BinaryOperator
     right: Expr
-
-
-@dataclass(frozen=True, kw_only=True)
-class SequenceExpr(Expr):
-    left: Expr
-    right: Expr
-    operator: Literal[";"] = ";"
 
 
 #

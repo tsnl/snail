@@ -43,7 +43,7 @@ leaves that clause out.
 ```snail
 export { Point, Area }
 import {
-    geo.shapes { Circle }
+  geo.shapes { Circle }
 }
 ```
 
@@ -92,22 +92,21 @@ fields (`{ x, y = 0 }`) and bind names. A field a pattern does not name is not
 tested, so `List.Cons` alone matches any `Cons`. A
 pattern names a type as an expression does, so the type must be in scope. A
 match must cover every value, and each arm must be able to match: one that the
-arms before it leave nothing for is an error. A `let` binds by a pattern too,
-which must match every value of its type: `let Point { x, y } = p in x + y`.
+arms before it leave nothing for is an error. A `var` binds by a pattern too,
+which must match every value of its type: `var Point { x, y } = p; x + y`.
 
 The grammar is LR(1), written like a yacc grammar for C: a ladder of tiers, one
 per precedence level, each an expression of the tier just tighter or one of its
 own forms, left-associative, with no precedence annotations and no declared
 conflicts. `and` and `or` short-circuit; they bind tighter than `|` and looser
 than a comparison. `&` and `^` bind tighter than a comparison, so `x & 1 == 0`
-tests a bit. `let`, `if`, closures and `match` run as
-far right as they can, so none is an operand of an operator or a receiver of
-`.f()` or `[i]` outside parentheses: an expression may end in one, after `;` if
-anything comes first. Bitwise `|` binds loosest, and a match arm's body has no
-bare bar, so a bar after it starts the next arm: write `| A -> (x | y)`. A match
-inside any arm is written in parentheses. Explicit type arguments of a method
-follow `::`, as in `x.f::<Int32>(y)`, since `x.f < y` compares; a static call
-keeps `T.f<U>()`.
+tests a bit. `if`, closures and `match` run as far right as they can, so none is
+an operand of an operator or a receiver of `.f()` or `[i]` outside parentheses:
+an expression may end in one, which runs until a `;`. Bitwise `|` binds loosest,
+and a match arm's body has no bare bar, so a bar after it starts the next arm:
+write `| A -> (x | y)`. A match inside any arm is written in parentheses.
+Explicit type arguments of a method follow `::`, as in `x.f::<Int32>(y)`, since
+`x.f < y` compares; a static call keeps `T.f<U>()`.
 
 `a == b` compares by value: it calls `a.eq(b)` from the prelude's `PartialEq`,
 and `!=` calls `ne`, unless a single instruction compares two primitives. `Eq`,
@@ -127,10 +126,23 @@ it through its parts: `def display(self) -> Text = fmt("({}, {})", x, y)`.
 Building text is pure; writing it out is an effect, and goes through an extern.
 `a.concat(b)` joins two texts. `<<` and `>>` shift integers.
 
-Parameters and fields state their types. A `let` may leave its type to be
-inferred; a method that states no result returns `Unit`. `a; b` runs `a` for its
-effect, then answers `b`. Nothing is mutated, so a value `a` computed would be
-lost: `a` must be `Unit`, and `let _ = a in b` drops a value on purpose.
+A block is a chain of statements, each a `var` binding or an expression ended
+by `;`, then a value. A binding's names are in scope for the rest of its block,
+and `e;` runs `e` and drops what it answers, whatever its type, as in
+`Print.print(text);`. A def's body is a block, and so is the inside of
+parentheses; anywhere else, such as a branch, an argument or the value a `var`
+binds, a block is written in parentheses:
+
+```snail
+var big_value =
+( var x = 42;
+  var y = 44;
+  x + y );
+big_value
+```
+
+Parameters and fields state their types. A `var` may leave its type to be
+inferred; a method that states no result returns `Unit`.
 
 A closure is written as in Rust, `|x: Int32| x + k`, and has a type like
 `Fn(Int32) -> Int32`; a parameter's type may come from where the closure is
@@ -146,10 +158,10 @@ nothing.
 Targets are 32-bit, and `USize` is their size: array indices and lengths are
 `USize`. A literal's type is never inferred through an expression. An integer
 literal is `Int32` and a float literal is `Float64`, unless the literal itself
-stands where a type is stated: the value of an annotated `let`, an argument, a
-field, or the other operand of an operator. So `let x: Float32 = 0.1` and
-`x * 2.0` are `Float32`, but in `let y: Float32 = 1.0 / 3.0` both operands are
-`Float64` and the `let` is an error: write `Float32(1.0) / 3.0`. A sign written
+stands where a type is stated: the value of an annotated `var`, an argument, a
+field, or the other operand of an operator. So `var x: Float32 = 0.1` and
+`x * 2.0` are `Float32`, but in `var y: Float32 = 1.0 / 3.0` both operands are
+`Float64` and the `var` is an error: write `Float32(1.0) / 3.0`. A sign written
 on a literal is part of it, so `-128` is an `Int8` where one is expected.
 
 Integers wrap around: `+`, `-` and `*` drop the bits that do not fit. `/` and
@@ -174,7 +186,7 @@ struct holds fields alone, so it imports nothing itself.
 struct Print
 
 impl Print =
-    extern def print(text: Text) from "snail_runtime__print_utf8"
+  extern def print(text: Text) from "snail_runtime__print_utf8"
 ```
 
 An extern def has the signature of any def, `self` included, but no type

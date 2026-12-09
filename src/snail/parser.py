@@ -315,13 +315,19 @@ class Builder:
                 )
             case "paren_expr":
                 return ast.ParenExpr(loc=loc, value=optional_child("value", ast.Expr))
-            case "let_expr":
-                return ast.LetExpr(
+            case "var_expr":
+                return ast.VarExpr(
                     loc=loc,
                     pattern=child("pattern", ast.Pattern),
                     type=optional_child("type", ast.Type),
                     init=child("init", ast.Expr),
-                    body=child("body", ast.Expr),
+                    rest=child("rest", ast.Expr),
+                )
+            case "sequence_expr":
+                return ast.SequenceExpr(
+                    loc=loc,
+                    first=child("first", ast.Expr),
+                    rest=child("rest", ast.Expr),
                 )
             case "if_expr":
                 return ast.IfExpr(
@@ -416,12 +422,6 @@ class Builder:
                     loc=loc,
                     left=child("left", ast.Expr),
                     operator=cast(vocab.BinaryOperator, text("operator")),
-                    right=child("right", ast.Expr),
-                )
-            case "sequence_expr":
-                return ast.SequenceExpr(
-                    loc=loc,
-                    left=child("left", ast.Expr),
                     right=child("right", ast.Expr),
                 )
             case "id_type" | "tid":

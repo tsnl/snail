@@ -26,10 +26,10 @@ export default grammar({
     // Formers delimit definitions and expressions even without newlines.
     reserved: {
         global: _ => [
-            "struct", "enum", "self", "trait", "impl", "for", "def", "let",
+            "struct", "enum", "self", "trait", "impl", "for", "def", "var",
             "export", "import", "derive", "fmt",
             "match", "with", "and", "or",
-            "if", "then", "else", "in", "true", "false", "extern", "from",
+            "if", "then", "else", "true", "false", "extern", "from",
         ],
     },
 
@@ -167,25 +167,43 @@ export default grammar({
         // As in the yacc grammar for C (doc/c-grammar/c.y), precedence is the
         // shape of the rules: a ladder of tiers, each an expression of the
         // tier just tighter or one of its own forms. `tier` writes a binary
-        // tier. `let`, `if`, `match` and closures run as far right as they
-        // can, so none is an operand of an operator: an expression may end in
-        // one, after a `;` if anything comes first.
+        // tier. `if`, `match` and closures run as far right as they can, so
+        // none is an operand of an operator: an expression may end in one.
+        //
+        // A block is a chain of statements, each a `var` binding or an
+        // expression ended by `;`, then a value. A def's body and the inside
+        // of parentheses are blocks; anywhere else, a block is written in
+        // parentheses.
         //
 
-        _expr: $ => choice(
-            $._sequence_expr,
-            alias($._sequence_then_open, $.sequence_expr),
-            $._open_expr,
+        _expr: $ => choice($.var_expr, $.sequence_expr, $._value_expr),
+
+        // `var Point { x, y } = p; x + y`: a var binds by a pattern that
+        // matches every value of its type, for the rest of its block.
+        var_expr: $ => seq(
+            "var",
+            field("pattern", $.pattern),
+            optional(seq(":", field("type", $.type))),
+            "=",
+            field("init", $._value_expr),
+            ";",
+            field("rest", $._expr),
         ),
 
-        _sequence_then_open: $ => binary($._sequence_expr, ";", $._open_expr),
+        // `print(x); rest` runs `print(x)` and drops what it answers.
+        sequence_expr: $ => seq(
+            field("first", $._value_expr),
+            ";",
+            field("rest", $._expr),
+        ),
 
-        _open_expr: $ => choice($.let_expr, $.if_expr, $.match_expr, $.lambda_expr),
+        _value_expr: $ => choice($._bit_or_expr, $._open_expr),
+
+        _open_expr: $ => choice($.if_expr, $.match_expr, $.lambda_expr),
 
         // `&` and `^` bind tighter than a comparison, so `x & 1 == 0` tests
         // a bit. `|` cannot join them: a bar also starts a match arm, so it
         // binds loosest and an arm's body leaves it out.
-        ...tier("sequence", ";", "bit_or", "sequence_expr"),
         ...tier("bit_or", "|", "or"),
         ...tier("or", "or", "and"),
         ...tier("and", "and", "equality"),
@@ -205,58 +223,27 @@ export default grammar({
 
         // A match arm's body: no bare bar, since a bar starts the next arm, and
         // no match outside parentheses, since its arms would take the rest.
-        _arm_expr: $ => choice(
-            $._arm_sequence_expr,
-            alias($._arm_sequence_then_open, $.sequence_expr),
-            $._arm_open_expr,
-        ),
-
-        _arm_sequence_then_open: $ => binary($._arm_sequence_expr, ";", $._arm_open_expr),
+        _arm_expr: $ => choice($._or_expr, $._arm_open_expr),
 
         _arm_open_expr: $ => choice(
-            alias($._arm_let, $.let_expr),
             alias($._arm_if, $.if_expr),
             alias($._arm_lambda, $.lambda_expr),
         ),
 
-        ...tier("arm_sequence", ";", "or", "sequence_expr"),
-
-        // `let Point { x, y } = p in x + y`: a let binds by a pattern that
-        // matches every value of its type.
-        let_expr: $ => seq(
-            "let",
-            field("pattern", $.pattern),
-            optional(seq(":", field("type", $.type))),
-            "=",
-            field("init", $._expr),
-            "in",
-            field("body", $._expr),
-        ),
-
-        _arm_let: $ => seq(
-            "let",
-            field("pattern", $.pattern),
-            optional(seq(":", field("type", $.type))),
-            "=",
-            field("init", $._expr),
-            "in",
-            field("body", $._arm_expr),
-        ),
-
         if_expr: $ => seq(
             "if",
-            field("condition", $._expr),
+            field("condition", $._value_expr),
             "then",
-            field("consequence", $._expr),
+            field("consequence", $._value_expr),
             "else",
-            field("alternative", $._expr),
+            field("alternative", $._value_expr),
         ),
 
         _arm_if: $ => seq(
             "if",
-            field("condition", $._expr),
+            field("condition", $._value_expr),
             "then",
-            field("consequence", $._expr),
+            field("consequence", $._value_expr),
             "else",
             field("alternative", $._arm_expr),
         ),
@@ -265,7 +252,7 @@ export default grammar({
         // it mentions; it cannot name itself, so it is never recursive.
         lambda_expr: $ => seq(
             choice("||", seq("|", comma(field("param", $.lambda_param)), "|")),
-            field("body", $._expr),
+            field("body", $._value_expr),
         ),
 
         _arm_lambda: $ => seq(
@@ -299,7 +286,7 @@ export default grammar({
         // the arms after it.
         match_expr: $ => seq(
             "match",
-            field("value", $._expr),
+            field("value", $._value_expr),
             "with",
             optional("|"),
             sep1(field("arm", $.match_arm), "|"),
@@ -360,13 +347,13 @@ export default grammar({
 
         bool_expr: _ => field("value", choice("true", "false")),
 
-        array_expr: $ => seq("[", comma(field("element", $._expr)), "]"),
+        array_expr: $ => seq("[", comma(field("element", $._value_expr)), "]"),
 
         record_expr: $ => seq("{", comma($.record_field), "}"),
         record_field: $ => seq(
             field("name", $.lid),
             "=",
-            field("value", $._expr),
+            field("value", $._value_expr),
         ),
 
         int_expr: $ => field("value", $.int_literal),
@@ -374,14 +361,14 @@ export default grammar({
         string_expr: $ => field("value", $.string_literal),
         lid_expr: $ => field("name", choice($.lid, "self")),
 
-        // An empty pair of parentheses is the unit expression.
+        // A block, in parentheses; an empty pair is the unit expression.
         paren_expr: $ => seq("(", optional(field("value", $._expr)), ")"),
 
         // A primitive type applied to a value converts it.
         conversion_expr: $ => seq(
             field("type", $.primitive_type),
             "(",
-            field("value", $._expr),
+            field("value", $._value_expr),
             ")",
         ),
 
@@ -393,7 +380,7 @@ export default grammar({
             "fmt",
             "(",
             field("format", $.string_literal),
-            repeat(seq(",", field("argument", $._expr))),
+            repeat(seq(",", field("argument", $._value_expr))),
             optional(field("trailing_comma", ",")),
             ")",
         ),
@@ -432,7 +419,7 @@ export default grammar({
         index_expr: $ => seq(
             field("receiver", $._closed_expr),
             "[",
-            field("index", $._expr),
+            field("index", $._value_expr),
             "]",
         ),
 
@@ -549,7 +536,7 @@ export default grammar({
             field("type", $.type),
         ),
 
-        argument_list: $ => seq("(", comma(field("argument", $._expr)), ")"),
+        argument_list: $ => seq("(", comma(field("argument", $._value_expr)), ")"),
     },
 });
 
@@ -561,19 +548,18 @@ function comma(rule) {
 /**
  * A binary tier of the expression ladder, as LALRPOP would write the macro
  * `Tier<Op, Tighter>`: `_<name>_expr` is an expression of the tier `tighter`
- * or the operation `_<name>_operation`, shown as a `node`. The operation's
- * left operand is the tier itself, so it is left-associative.
+ * or the operation `_<name>_operation`, shown as a `binary_expr`. The
+ * operation's left operand is the tier itself, so it is left-associative.
  *
  * @param {string} name
  * @param {RuleOrLiteral} operator
  * @param {string} tighter
- * @param {string} node
  */
-function tier(name, operator, tighter, node = "binary_expr") {
+function tier(name, operator, tighter) {
     return {
         [`_${name}_expr`]: (/** @type {any} */ $) => choice(
             $[`_${tighter}_expr`],
-            alias($[`_${name}_operation`], $[node]),
+            alias($[`_${name}_operation`], $.binary_expr),
         ),
         [`_${name}_operation`]: (/** @type {any} */ $) => binary(
             $[`_${name}_expr`],

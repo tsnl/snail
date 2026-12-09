@@ -105,14 +105,14 @@ class ParserTests(unittest.TestCase):
         file = parse_text(
             textwrap.dedent("""\
             struct A {
-                x: [3]{
-                    v: Text,
-                },
+              x: [3]{
+                v: Text,
+              },
             }
             for<T: I + J>
             impl Pair<T, A>: J =
             def f(
-                arg: UInt32,
+              arg: UInt32,
             ) -> Bool = true
             trait I = def f(self, x: Float64) -> Unit
             """)
@@ -139,13 +139,13 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(expect(trait.body[0], ast.Def).body)
 
     def test_operator_grouping(self) -> None:
-        node = expression("let x = 1 in 2 + 3 * 4; -x", ast.LetExpr)
+        node = expression("var x = 1; 2 + 3 * 4; -x", ast.VarExpr)
         self.assertEqual(expect(node.init, ast.IntExpr).value, 1)
-        sequence = expect(node.body, ast.SequenceExpr)
-        binary = expect(sequence.left, ast.BinaryExpr)
+        sequence = expect(node.rest, ast.SequenceExpr)
+        binary = expect(sequence.first, ast.BinaryExpr)
         self.assertEqual(binary.operator, "+")
         self.assertEqual(expect(binary.right, ast.BinaryExpr).operator, "*")
-        self.assertEqual(expect(sequence.right, ast.UnaryExpr).operator, "-")
+        self.assertEqual(expect(sequence.rest, ast.UnaryExpr).operator, "-")
 
     def test_condition_variants(self) -> None:
         node = expression("if x then x.run() else if true then 1 else 2", ast.IfExpr)
@@ -160,16 +160,16 @@ class ParserTests(unittest.TestCase):
         node = expression(
             textwrap.dedent("""\
             Factory.make(
-                T {
-                    v=1,
-                },
-                [
-                    1,
-                    2,
-                ],
-                {
-                    x=true,
-                },
+              T {
+                v=1,
+              },
+              [
+                1,
+                2,
+              ],
+              {
+                x=true,
+              },
             ).items[0]
             """),
             ast.IndexExpr,
@@ -195,22 +195,22 @@ class ParserTests(unittest.TestCase):
             textwrap.dedent("""\
             ## Box docs
             struct Box<
-                T: Any,
+              T: Any,
             > { value: T }
             for<T: Any>
             impl Box<T> =
             ## Method docs
             def convert<
-                U: Any,
+              U: Any,
             >(
-                x: U,
+              x: U,
             ) -> Box<U> = Box<U> {
-                value=x,
+              value=x,
             }
             impl Main = def main() = Factory.make<
-                Box<Box<Int32>>,
+              Box<Box<Int32>>,
             >(
-                Box {value=1},
+              Box {value=1},
             )
             """)
         )
@@ -258,12 +258,12 @@ class ParserTests(unittest.TestCase):
             struct Box<T: Any> { value: T }
             for<T: Any>
             impl Box<T> =
-                def get(
-                    self,
-                ) = self.value
-                def make(
-                    x: T,
-                ) = x
+              def get(
+                self,
+              ) = self.value
+              def make(
+                x: T,
+              ) = x
             """)
         )
         box = expect(file.definitions[0], ast.Struct)
@@ -280,7 +280,7 @@ class ParserTests(unittest.TestCase):
             "struct A impl A = def f(x, self) = x",
             "struct A impl A = def f(self: A) = self",
             "struct A impl A = def f(self, self) = self",
-            "struct A impl A = def f() = let self = 1 in self",
+            "struct A impl A = def f() = var self = 1; self",
         ):
             with self.subTest(text=text), self.assertRaises(ParseError):
                 parse_text(text)
@@ -291,14 +291,14 @@ class ParserTests(unittest.TestCase):
         self.assertIs(parsed.loc.source, file)
         self.assertEqual(expect(parsed.definitions[0], ast.Struct).name, "A")
 
-    def test_conversions_and_let_annotations(self) -> None:
-        node = expression("let x: Int64 = Int64(1) in Float32(x)", ast.LetExpr)
+    def test_conversions_and_var_annotations(self) -> None:
+        node = expression("var x: Int64 = Int64(1); Float32(x)", ast.VarExpr)
         self.assertEqual(expect(node.pattern, ast.BindPattern).name, "x")
         self.assertEqual(expect(node.type, ast.PrimitiveType).name, "Int64")
         conversion = expect(node.init, ast.ConversionExpr)
         self.assertEqual(conversion.type.name, "Int64")
-        self.assertEqual(expect(node.body, ast.ConversionExpr).type.name, "Float32")
-        self.assertIsNone(expression("let x = 1 in x", ast.LetExpr).type)
+        self.assertEqual(expect(node.rest, ast.ConversionExpr).type.name, "Float32")
+        self.assertIsNone(expression("var x = 1; x", ast.VarExpr).type)
 
     def test_enums_and_matches(self) -> None:
         file = parse_text(
@@ -307,9 +307,9 @@ class ParserTests(unittest.TestCase):
             | Empty
             | Cons { head: T, tail: List<T> }
             impl A = def f() = match List.Empty with
-                | List.Cons { head = -1, tail } -> (1 | 2)
-                | Point { x, y = () } -> x
-                | other -> List<Int32>.Cons { head = 1, tail = List.Empty }
+              | List.Cons { head = -1, tail } -> (1 | 2)
+              | Point { x, y = () } -> x
+              | other -> List<Int32>.Cons { head = 1, tail = List.Empty }
             """)
         )
         list_ = expect(file.definitions[0], ast.Enum)
@@ -369,13 +369,15 @@ class ParserTests(unittest.TestCase):
     def test_bars_end_match_arms(self) -> None:
         # An arm's body ends at a bar, even inside the forms that run right.
         node = expression(
-            "match x with | 1 -> if c then 2 else 3 | 2 -> let y = 4 in y "
+            "match x with | 1 -> if c then 2 else 3 | 2 -> (var y = 4; y) "
             "| 3 -> |z| z | 4 -> 5 | _ -> 6",
             ast.MatchExpr,
         )
         self.assertEqual(len(node.arms), 5)
         self.assertIsInstance(node.arms[0].body, ast.IfExpr)
-        self.assertIsInstance(node.arms[1].body, ast.LetExpr)
+        self.assertIsInstance(
+            expect(node.arms[1].body, ast.ParenExpr).value, ast.VarExpr
+        )
         self.assertIsInstance(node.arms[2].body, ast.LambdaExpr)
         self.assertIsInstance(node.arms[3].pattern, ast.LiteralPattern)
         self.assertIsInstance(node.arms[4].pattern, ast.WildcardPattern)
@@ -387,7 +389,7 @@ class ParserTests(unittest.TestCase):
     def test_precedence_is_the_shape_of_the_grammar(self) -> None:
         # Tighter levels nest inside looser ones; each level is left-associative.
         node = expression("a or b and c == d + e * -f; g", ast.SequenceExpr)
-        or_ = expect(node.left, ast.BinaryExpr)
+        or_ = expect(node.first, ast.BinaryExpr)
         self.assertEqual(or_.operator, "or")
         and_ = expect(or_.right, ast.BinaryExpr)
         self.assertEqual(and_.operator, "and")
@@ -409,16 +411,40 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(xor.right, ast.BinaryExpr).operator, "&")
         self.assertEqual(expect(differs.right, ast.BinaryExpr).operator, "<<")
         self.assertEqual(expression("a | b == c", ast.BinaryExpr).operator, "|")
-        # An open form ends an expression, after `;` if anything comes first,
-        # and takes everything after it; it is never an operator's operand.
-        node = expression("x; if c then a else b; z", ast.SequenceExpr)
-        if_ = expect(node.right, ast.IfExpr)
-        self.assertIsInstance(if_.alternative, ast.SequenceExpr)
+        # An open form ends an expression and takes everything after it but a
+        # `;`, which goes on with the block; it is never an operator's operand.
+        node = expression("x; if c then a else b | z; y", ast.SequenceExpr)
+        rest = expect(node.rest, ast.SequenceExpr)
+        if_ = expect(rest.first, ast.IfExpr)
+        self.assertEqual(expect(if_.alternative, ast.BinaryExpr).operator, "|")
+        self.assertIsInstance(rest.rest, ast.LidExpr)
         self.assertIsInstance(
             expression("a + (if c then x else y)", ast.BinaryExpr).right, ast.ParenExpr
         )
         with self.assertRaises(ParseError):
             expression("a + if c then x else y", ast.BinaryExpr)
+
+    def test_blocks_nest_in_parentheses(self) -> None:
+        # A def's body is a block: a chain of `var` bindings and expressions,
+        # each ended by `;`, then a value.
+        node = expression("var x = 1; f(x); x", ast.VarExpr)
+        rest = expect(node.rest, ast.SequenceExpr)
+        self.assertIsInstance(rest.first, ast.CallExpr)
+        self.assertIsInstance(rest.rest, ast.LidExpr)
+        # Anywhere else, a block is written in parentheses.
+        branch = expression("if c then (var y = 1; y) else 2", ast.IfExpr).consequence
+        self.assertIsInstance(expect(branch, ast.ParenExpr).value, ast.VarExpr)
+        for text in (
+            "if c then var y = 1; y else 2",
+            "f(var y = 1; y)",
+            "|x| var y = x; y",
+            "var x = var y = 1; y; x",
+            "match x with | 1 -> var y = 1; y",
+            "if c then x; y else z",
+            "x; y;",
+        ):
+            with self.subTest(text=text), self.assertRaises(ParseError):
+                expression(text, ast.Expr)
 
     def test_nested_matches_and_type_arguments(self) -> None:
         # A match in an arm, any arm, is written in parentheses.
@@ -451,14 +477,14 @@ class ParserTests(unittest.TestCase):
         file = parse_text(
             textwrap.dedent("""\
             impl A =
-                ## Doubled.
-                def f() = x
+              ## Doubled.
+              def f() = x
             ## Not f's: a blank line or code would end the run.
             ## Equal by value.
             derive(Eq)
             struct S {
-                ## The count.
-                n: Int32
+              ## The count.
+              n: Int32
             }
             """)
         )
@@ -511,7 +537,7 @@ class ParserTests(unittest.TestCase):
 
     def test_invalid_syntax_has_location(self) -> None:
         for text in [
-            "struct A impl A = def f() = let mut x = 1 in x",
+            "struct A impl A = def f() = var mut x = 1; x",
             "struct A impl A = def f() = x := 1",
             "struct A impl A = def f() = T(1)",
             "struct A impl A = def f() = [1,,]",
@@ -534,15 +560,15 @@ class ParserTests(unittest.TestCase):
         # The innermost error is reported: the line of the mistake, not the
         # def the parser gave up on, and a token it skipped by name.
         places = {
-            "struct A\nimpl A =\n    def f() =\n        let x = 1\n        A.g(x)\n": (
+            "struct A\nimpl A =\n  def f() =\n    var x = 1\n    A.g(x)\n": (
                 4,
                 "invalid syntax",
             ),
-            "struct A\nimpl A =\n    def f() =\n        if true && false then 1 else 2": (
+            "struct A\nimpl A =\n  def f() =\n    if true && false then 1 else 2": (
                 4,
                 "unexpected &",
             ),
-            "struct A\nimpl A =\n    def f() = A.g(1": (
+            "struct A\nimpl A =\n  def f() = A.g(1": (
                 3,
                 "expected )",
             ),

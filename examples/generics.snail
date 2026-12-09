@@ -3,29 +3,29 @@
 struct GenericDemo
 
 impl GenericDemo =
-    def main() =
-        let box = Box<Int32> { value = 42 } in
-        let nested: Box<Box<Int32>> = Box { value = box } in
-        let number = Identity.apply<Int32>(nested.get().get()) in
-        let text = Identity.apply("hello\n") in
-        Print.print(fmt("{} {}", number, box.keep::<Text>(text)))
+  def main() =
+    var box = Box<Int32> { value = 42 };
+    var nested: Box<Box<Int32>> = Box { value = box };
+    var number = Identity.apply<Int32>(nested.get().get());
+    var text = Identity.apply("hello\n");
+    Print.print(fmt("{} {}", number, box.keep::<Text>(text)))
 
 ## A value with its type preserved.
 struct Box<T: Any> { value: T }
 
 for<T: Any>
 impl Box<T> =
-    def get(self) -> T = self.value
+  def get(self) -> T = self.value
 
-    ## A method with its own type parameter.
-    def keep<U: Any>(self, other: U) -> U = other
+  ## A method with its own type parameter.
+  def keep<U: Any>(self, other: U) -> U = other
 
 struct Identity
 
 impl Identity =
-    def apply<T: Any>(value: T) -> T = value
+  def apply<T: Any>(value: T) -> T = value
 
 struct Print
 
 impl Print =
-    extern def print(text: Text) from "snail_runtime__print_utf8"
+  extern def print(text: Text) from "snail_runtime__print_utf8"
