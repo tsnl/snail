@@ -40,6 +40,9 @@ __all__ = [
     "RefFunc",
     "Scalar",
     "Seq",
+    "SetField",
+    "SetIndex",
+    "SetLocal",
     "Signature",
     "Struct",
     "Type",
@@ -150,7 +153,10 @@ type Type = Scalar | Ref | Func | Empty
 
 @dataclass(frozen=True)
 class Struct:
-    """A struct, final unless open; a case of an enum names the enum as parent."""
+    """A struct, final unless open; a case of an enum names the enum as parent.
+
+    Every field is mutable, as every array's elements are.
+    """
 
     name: str
     fields: tuple[Type, ...]
@@ -160,16 +166,11 @@ class Struct:
 
 @dataclass(frozen=True)
 class Array:
-    """An array; UInt8 elements pack into bytes.
-
-    Source cannot write to an array. Only builtins write, and only to an array
-    they have just made, so only a writable array is spelled mutable.
-    """
+    """An array; UInt8 elements pack into bytes."""
 
     name: str
     element: Type
     packed: bool = False
-    writable: bool = False
 
 
 @dataclass(frozen=True)
@@ -330,6 +331,40 @@ class Index:
 
 
 @dataclass(frozen=True)
+class SetLocal:
+    name: str
+    value: Expr
+
+    @property
+    def type(self) -> Type:
+        return Empty()
+
+
+@dataclass(frozen=True)
+class SetField:
+    layout: str
+    index: int
+    receiver: Expr
+    value: Expr
+
+    @property
+    def type(self) -> Type:
+        return Empty()
+
+
+@dataclass(frozen=True)
+class SetIndex:
+    layout: str
+    receiver: Expr
+    index: Expr
+    value: Expr
+
+    @property
+    def type(self) -> Type:
+        return Empty()
+
+
+@dataclass(frozen=True)
 class Cast:
     """Narrow an enum to the case its tag says it is."""
 
@@ -364,6 +399,9 @@ type Expr = (
     | NewData
     | Get
     | Index
+    | SetLocal
+    | SetField
+    | SetIndex
     | Cast
     | Unreachable
 )
@@ -384,6 +422,9 @@ EXPRESSIONS = (
     NewData,
     Get,
     Index,
+    SetLocal,
+    SetField,
+    SetIndex,
     Cast,
     Unreachable,
 )
@@ -399,9 +440,9 @@ def format_layout(layout: Layout) -> str:
         case Struct(name=name, fields=fields, parent=parent):
             extends = f" <: {parent}" if parent else ""
             return f"struct {name}{extends} {{ {', '.join(map(format_type, fields))} }}"
-        case Array(name=name, element=element, packed=packed, writable=writable):
+        case Array(name=name, element=element, packed=packed):
             spelled = "i8" if packed else format_type(element)
-            return f"array {name} {{ {'mut ' if writable else ''}{spelled} }}"
+            return f"array {name} {{ {spelled} }}"
         case Signature(name=name, parameters=parameters, result=result):
             spelled = ", ".join(map(format_type, parameters))
             return f"signature {name} ({spelled}) -> {format_type(result)}"
@@ -470,6 +511,14 @@ def format_expr(expr: Expr, indent: str) -> str:
             return f"{format_expr(receiver, inner)}.{index}"
         case Index(receiver=receiver, index=index):
             return f"{format_expr(receiver, inner)}[{format_expr(index, inner)}]"
+        case SetLocal(name=name, value=value):
+            return f"{name} <- {format_expr(value, inner)}"
+        case SetField(index=index, receiver=receiver, value=value):
+            target = f"{format_expr(receiver, inner)}.{index}"
+            return f"{target} <- {format_expr(value, inner)}"
+        case SetIndex(receiver=receiver, index=index, value=value):
+            target = f"{format_expr(receiver, inner)}[{format_expr(index, inner)}]"
+            return f"{target} <- {format_expr(value, inner)}"
         case Cast(layout=layout, value=value):
             return f"(cast {layout} {format_expr(value, inner)})"
         case Unreachable():

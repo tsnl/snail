@@ -1,6 +1,6 @@
 # `snail`
 
-A tiny, portable, and versatile object-oriented, pure functional programming language.
+A tiny, portable, and versatile object-oriented programming language.
 
 Development targets Python 3.14 only. Run `make` to generate the parser, install
 dependencies into the virtual environment, and check the code. The default
@@ -102,11 +102,11 @@ conflicts. `and` and `or` short-circuit; they bind tighter than `|` and looser
 than a comparison. `&` and `^` bind tighter than a comparison, so `x & 1 == 0`
 tests a bit. `if`, closures and `match` run as far right as they can, so none is
 an operand of an operator or a receiver of `.f()` or `[i]` outside parentheses:
-an expression may end in one, which runs until a `;`. Bitwise `|` binds loosest,
-and a match arm's body has no bare bar, so a bar after it starts the next arm:
-write `| A -> (x | y)`. A match inside any arm is written in parentheses.
-Explicit type arguments of a method follow `::`, as in `x.f::<Int32>(y)`, since
-`x.f < y` compares; a static call keeps `T.f<U>()`.
+an expression may end in one, which runs until a `;`. Bitwise `|` binds loosest
+but for `<-`, and a match arm's body has no bare bar, so a bar after it starts
+the next arm: write `| A -> (x | y)`. A match inside any arm is written in
+parentheses. Explicit type arguments of a method follow `::`, as in
+`x.f::<Int32>(y)`, since `x.f < y` compares; a static call keeps `T.f<U>()`.
 
 `a == b` compares by value: it calls `a.eq(b)` from the prelude's `PartialEq`,
 and `!=` calls `ne`, unless a single instruction compares two primitives. `Eq`,
@@ -141,14 +141,28 @@ var big_value =
 big_value
 ```
 
+`target <- value` sets a local, a field or an element, as in `n <- n + 1`,
+`p.x <- 0`, `a[i] <- v` or `line.points[i].x <- 0`, and answers `Unit`. `<-` is
+the loosest operator, and the value it sets may end in an `if`, a `match` or a
+closure: `best <- if a > b then a else b`. Its target is any operand, checked to
+be a local, a field or an element, so `a <- b <- c`, which sets `a <- b`, is an
+error, and `<-` is one token wherever an operator may stand: `n < -1`, with a
+space, compares.
+
+Structs, records and arrays are references: after `var q = p; q.x <- 0;`, `p.x`
+is 0 too. A span writes to the array it views, and its count is checked when it
+writes as when it reads. A closure copies what it captures when it is made: it
+does not see a later assignment, and it cannot set what it captured. A field is
+set through `self`, as `self.x <- 0`, not by its bare name.
+
 Parameters and fields state their types. A `var` may leave its type to be
 inferred; a method that states no result returns `Unit`.
 
 A closure is written as in Rust, `|x: Int32| x + k`, and has a type like
 `Fn(Int32) -> Int32`; a parameter's type may come from where the closure is
 passed. It copies the values it mentions. A closure cannot name itself, so it is
-never recursive, and nothing in the language is ever mutated. Call one with
-`f(x)`; a closure held in a field is called as `(p.f)(x)`.
+never recursive. Call one with `f(x)`; a closure held in a field is called as
+`(p.f)(x)`.
 
 A type of size zero, such as `Unit`, a struct of nothing but such types, or an
 array of none of them, is erased: it is never stored, passed or returned, though
@@ -202,7 +216,7 @@ same array, and traps unless they are all within `s`. Indexing a span checks
 its count. Both have `len()`; spans compare with `==`.
 
 `Text` wraps a span of its UTF-8 bytes, `[]UInt8`, which `text.utf8()` returns
-without copying. A string literal's escapes are `\n`, `\r`, `\t`, `\0`, `\\`,
+without copying, so a byte set through that span changes the text. A string literal's escapes are `\n`, `\r`, `\t`, `\0`, `\\`,
 `\"`, and `\u{1F40C}` for the Unicode scalar value in the braces; any other is an
 error. The JS runtime reads a text through exported length and byte
 accessors, since GC arrays are opaque to JavaScript.

@@ -29,6 +29,7 @@ type PrimitiveType = Literal[
 type UnaryOperator = Literal["+", "-", "!", "~"]
 
 type BinaryOperator = Literal[
+    "<-",
     "or",
     "and",
     "|",

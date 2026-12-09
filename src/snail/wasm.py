@@ -10,7 +10,8 @@ are settled here because they are properties of where an expression sits:
 - A `let` gets a Wasm local of its own. A Wasm local belongs to its whole
   function, so a name that the function binds more than once is numbered.
 
-All types share one recursion group, so types may refer to one another freely.
+All types share one recursion group, so types may refer to one another freely,
+and every field and element is mutable.
 """
 
 from collections.abc import Iterator, Mapping
@@ -48,17 +49,16 @@ def emit(module: lir.Module) -> str:
 def emit_layout(layout: lir.Layout) -> str:
     match layout:
         case lir.Struct(name=name, fields=fields, parent=parent, open=open_):
-            spelled = f"(struct {' '.join(f'(field {value_type(f)})' for f in fields)})"
+            spelled = " ".join(f"(field (mut {value_type(f)}))" for f in fields)
+            spelled = f"(struct {spelled})"
             if parent is not None:
                 spelled = f"(sub final {ident(parent)} {spelled})"
             elif open_:
                 spelled = f"(sub {spelled})"
             return f"(type {ident(name)} {spelled})"
-        case lir.Array(name=name, element=element, packed=packed, writable=writable):
+        case lir.Array(name=name, element=element, packed=packed):
             spelled = "i8" if packed else value_type(element)
-            if writable:
-                spelled = f"(mut {spelled})"
-            return f"(type {ident(name)} (array {spelled}))"
+            return f"(type {ident(name)} (array (mut {spelled})))"
         case lir.Signature(name=name, parameters=parameters, result=result_):
             spelled = " ".join(
                 f"(param {value_type(p)})"
@@ -132,6 +132,8 @@ def scope_lets(body: lir.Expr, parameters: tuple[lir.Local, ...]) -> lir.Expr:
         match expr:
             case lir.Local(name=name):
                 return replace(expr, name=names.get(name, name))
+            case lir.SetLocal(name=name, value=value):
+                return lir.SetLocal(names.get(name, name), rename(value, names))
             case lir.Let(name=name, value=value, body=inner):
                 value = rename(value, names)
                 bound = fresh(name)
@@ -184,6 +186,12 @@ def sequence(expr: lir.Expr, tail: bool) -> tuple[str, ...]:
             expr.type, lir.Empty
         ):
             return (*discard(receiver), *discard(index))
+        case lir.SetLocal(value=value) if isinstance(value.type, lir.Empty):
+            return discard(value)
+        case lir.SetIndex(receiver=receiver, index=index, value=value) if isinstance(
+            value.type, lir.Empty
+        ):
+            return (*discard(receiver), *discard(index), *discard(value))
         case _:
             return (instruction(expr, tail),)
 
@@ -249,6 +257,12 @@ def instruction(expr: lir.Expr, tail: bool) -> str:
         case lir.Index(layout=layout, receiver=receiver, index=index, packed=packed):
             get = "array.get_u" if packed else "array.get"
             return f"({get} {ident(layout)} {operand(receiver)} {operand(index)})"
+        case lir.SetLocal(name=name, value=value):
+            return f"(local.set {ident(name)} {operand(value)})"
+        case lir.SetField(layout=layout, index=index, receiver=receiver, value=value):
+            return f"(struct.set {ident(layout)} {index} {operands((receiver, value))})"
+        case lir.SetIndex(layout=layout, receiver=receiver, index=index, value=value):
+            return f"(array.set {ident(layout)} {operands((receiver, index, value))})"
         case lir.Let() | lir.Seq():
             return operand(expr)
 
@@ -290,6 +304,12 @@ def children(expr: lir.Expr) -> tuple[lir.Expr, ...]:
             return (receiver,)
         case lir.Index(receiver=receiver, index=index):
             return (receiver, index)
+        case lir.SetLocal(value=value):
+            return (value,)
+        case lir.SetField(receiver=receiver, value=value):
+            return (receiver, value)
+        case lir.SetIndex(receiver=receiver, index=index, value=value):
+            return (receiver, index, value)
         case lir.Cast(value=value):
             return (value,)
 

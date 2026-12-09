@@ -60,6 +60,7 @@ type DiagnosticId = Literal[
     "not-a-trait-method",
     "not-an-array",
     "not-an-enum",
+    "not-assignable",
     "not-derivable",
     "orphan-impl",
     "overlapping-impls",

@@ -1334,8 +1334,22 @@ class Program:
         stored = self.ir_type(types[index])
         if isinstance(stored, lir.Empty):
             return lir.Seq(receiver, lir.Nothing())
-        slot = first + sum(not self.zero_size(ty) for ty in types[:index])
-        return lir.Get(layout, slot, receiver, stored)
+        return lir.Get(layout, self.slot(types, first, index), receiver, stored)
+
+    def set_field(
+        self, type_: t.Type, index: int, receiver: lir.Expr, value: lir.Expr
+    ) -> lir.Expr:
+        """Write a struct's or a record's field; one of size zero is not stored,
+        though the receiver and the value still run."""
+        if isinstance(value.type, lir.Empty):
+            return run_then((receiver, value), lir.Nothing())
+        slot = self.slot(tuple(f.type for f in self.fields(type_)), 0, index)
+        return lir.SetField(self.layout_of(type_), slot, receiver, value)
+
+    def slot(self, types: tuple[t.Type, ...], first: int, index: int) -> int:
+        """Where the value at `index` among `types` is stored, from slot `first`
+        on: one of size zero takes no slot."""
+        return first + sum(not self.zero_size(ty) for ty in types[:index])
 
     def stored(self, types: tuple[t.Type, ...]) -> tuple[lir.Type, ...]:
         return tuple(
@@ -1382,9 +1396,7 @@ class Program:
             # Values of size zero are not stored: their array is a stand-in.
             packed = element == UINT8 or isinstance(stored, lir.Empty)
             stored = I32 if isinstance(stored, lir.Empty) else stored
-            # Joining texts copies bytes into a new array.
-            writable = element == UINT8
-            self.layouts[name] = lir.Array(name, stored, packed, writable)
+            self.layouts[name] = lir.Array(name, stored, packed)
         return name
 
     def text(self, content: bytes) -> lir.Expr:
@@ -1801,6 +1813,8 @@ class Body:
                 return self.if_expr(node, expected)
             case ast.UnaryExpr():
                 return self.unary(node)
+            case ast.BinaryExpr(operator="<-"):
+                return Typed(self.assign(node), UNIT)
             case ast.BinaryExpr():
                 return self.binary(node)
             case ast.ConversionExpr():
@@ -1937,6 +1951,76 @@ class Body:
                 f"branches have types {t.describe(then.type)} and {t.describe(otherwise.type)}",
             )
         return then, otherwise
+
+    #
+    # Assignment
+    #
+
+    def assign(self, node: ast.BinaryExpr) -> lir.Expr:
+        """`target <- value` sets a local, a field or an element; the value is
+        evaluated after the target's receiver and index."""
+        match node.left:
+            case ast.LidExpr(name=name):
+                return self.set_local(name, node)
+            case ast.DotExpr() as target:
+                receiver = self.lower(target.receiver)
+                index, field_ = self.member(receiver.type, target)
+                value = self.check(node.right, field_.type)
+                return self.program.set_field(receiver.type, index, receiver.ir, value)
+            case ast.IndexExpr() as target:
+                return self.set_element(target, node.right)
+            case _:
+                raise TypeCheckError(
+                    node.left.loc,
+                    "not-assignable",
+                    "only a local, a field or an element can be set",
+                )
+
+    def set_local(self, name: str, node: ast.BinaryExpr) -> lir.Expr:
+        """A local of this function. A field is set through `self`, and a
+        closure holds a copy of what it captures, which it cannot set."""
+        local = self.scope.lookup_value(name, node.left.loc)
+        if not isinstance(local.ir, lir.Local):
+            raise TypeCheckError(
+                node.left.loc,
+                "not-assignable",
+                f"{name!r} is not a local here: a field is set as"
+                f" `self.{name} <- ...`, and a closure cannot set what it captures",
+            )
+        return lir.SetLocal(local.ir.name, self.check(node.right, local.type))
+
+    def set_element(self, target: ast.IndexExpr, value: ast.Expr) -> lir.Expr:
+        """Set an array's element, or a span's, checked against the span's count
+        once the receiver, the index and the value are evaluated."""
+        receiver = self.lower(target.receiver)
+        index = self.check(target.index, USIZE)
+        element = element_type(receiver.type, target.loc)
+        written = self.check(value, element)
+        storage = self.program.storage(element)
+        site = binding_site("span", target.loc)
+        at = lir.Local(site + ".index", I32)
+        if self.program.zero_size(receiver.type):
+            # Nothing is stored, but the index is still checked.
+            assert isinstance(receiver.type, t.ArrayType)
+            beyond = past_length(at, receiver.type.length)
+            checked = lir.If(beyond, lir.Unreachable(lir.Empty()), lir.Nothing())
+            return lir.Seq(
+                receiver.ir, lir.Let(at.name, index, lir.Seq(written, checked))
+            )
+        if isinstance(receiver.type, t.ArrayType):
+            return lir.SetIndex(storage, receiver.ir, index, written)
+        span = self.program.layout_of(receiver.type)
+        held = lir.Local(site, lir.Ref(span))
+        value_ = lir.Local(site + ".value", written.type)
+        position, outside = span_position(span, held, at)
+        root = lir.Get(span, 0, held, lir.Ref(storage))
+        write = lir.SetIndex(storage, root, position, value_)
+        checked = lir.If(outside, lir.Unreachable(lir.Empty()), write)
+        return lir.Let(
+            held.name,
+            receiver.ir,
+            lir.Let(at.name, index, lir.Let(value_.name, written, checked)),
+        )
 
     #
     # Operators
@@ -2605,46 +2689,43 @@ class Body:
 
     def dot(self, node: ast.DotExpr) -> Typed:
         receiver = self.lower(node.receiver)
-        fields = self.program.fields(receiver.type)
-        index = next((i for i, f in enumerate(fields) if f.name == node.member), None)
-        if index is None:
-            raise TypeCheckError(
-                node.loc,
-                "missing-field",
-                f"{t.describe(receiver.type)} has no field {node.member!r}",
-            )
+        index, field_ = self.member(receiver.type, node)
         return Typed(
-            self.program.get_field(receiver.type, index, receiver.ir),
-            fields[index].type,
+            self.program.get_field(receiver.type, index, receiver.ir), field_.type
+        )
+
+    def member(self, type_: t.Type, node: ast.DotExpr) -> tuple[int, t.Field]:
+        """The field a dot names, and where it is among its type's fields."""
+        for index, field_ in enumerate(self.program.fields(type_)):
+            if field_.name == node.member:
+                return index, field_
+        raise TypeCheckError(
+            node.loc,
+            "missing-field",
+            f"{t.describe(type_)} has no field {node.member!r}",
         )
 
     def index(self, node: ast.IndexExpr) -> Typed:
         """An array's element, or a span's, checked against the span's count."""
         receiver = self.lower(node.receiver)
         index = self.check(node.index, USIZE)
-        if not isinstance(receiver.type, t.ArrayType | t.SpanType):
-            raise TypeCheckError(
-                node.loc, "not-an-array", f"{t.describe(receiver.type)} is not an array"
-            )
-        element = receiver.type.element
+        element = element_type(receiver.type, node.loc)
         storage = self.program.storage(element)
         stored = self.program.ir_type(element)
         packed = t.erase(element) == UINT8
         site = binding_site("span", node.loc)
+        at = lir.Local(site + ".index", I32)
         if self.program.zero_size(receiver.type):
             # An array of no values, or of values of size zero, is not stored:
             # there is nothing to read, but the index is still checked.
             assert isinstance(receiver.type, t.ArrayType)
-            at = lir.Local(site + ".index", I32)
-            outside = lir.Builtin(
-                f"(i32.ge_u {{0}} (i32.const {receiver.type.length}))", (at,), I32
-            )
             inside = (
                 lir.Nothing()
                 if isinstance(stored, lir.Empty)
                 else lir.Unreachable(stored)
             )
-            checked = lir.If(outside, lir.Unreachable(stored), inside)
+            beyond = past_length(at, receiver.type.length)
+            checked = lir.If(beyond, lir.Unreachable(stored), inside)
             return Typed(
                 lir.Seq(receiver.ir, lir.Let(at.name, index, checked)), element
             )
@@ -2654,13 +2735,7 @@ class Body:
             )
         span = self.program.layout_of(receiver.type)
         held = lir.Local(site, lir.Ref(span))
-        at = lir.Local(site + ".index", I32)
-        position = lir.Builtin(
-            "(i32.add {0} {1})", (lir.Get(span, 1, held, I32), at), I32
-        )
-        outside = lir.Builtin(
-            "(i32.ge_u {0} {1})", (at, lir.Get(span, 2, held, I32)), I32
-        )
+        position, outside = span_position(span, held, at)
         read = lir.Index(
             storage, lir.Get(span, 0, held, lir.Ref(storage)), position, stored, packed
         )
@@ -2877,6 +2952,30 @@ def conjunction(conditions: tuple[lir.Expr | None, ...]) -> lir.Expr | None:
 def run_then(effects: tuple[lir.Expr, ...], value: lir.Expr) -> lir.Expr:
     """Evaluate each expression for its effects, in order, then answer value."""
     return reduce(lambda acc, e: lir.Seq(e, acc), reversed(effects), value)
+
+
+def element_type(type_: t.Type, loc: Loc) -> t.Type:
+    """What an array or a span holds."""
+    if not isinstance(type_, t.ArrayType | t.SpanType):
+        raise TypeCheckError(
+            loc, "not-an-array", f"{t.describe(type_)} is not an array"
+        )
+    return type_.element
+
+
+def past_length(at: lir.Expr, length: int) -> lir.Expr:
+    """Whether an index is at or past an array's length."""
+    return lir.Builtin(f"(i32.ge_u {{0}} (i32.const {length}))", (at,), I32)
+
+
+def span_position(
+    span: str, held: lir.Local, at: lir.Local
+) -> tuple[lir.Expr, lir.Expr]:
+    """Where a span's index is in its array, and whether it is past the span's
+    count."""
+    position = lir.Builtin("(i32.add {0} {1})", (lir.Get(span, 1, held, I32), at), I32)
+    outside = lir.Builtin("(i32.ge_u {0} {1})", (at, lir.Get(span, 2, held, I32)), I32)
+    return position, outside
 
 
 def instruction(

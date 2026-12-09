@@ -446,6 +446,33 @@ class ParserTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ParseError):
                 expression(text, ast.Expr)
 
+    def test_assignment(self) -> None:
+        # `<-` is the loosest operator, and its target is any operand.
+        node = expression("p.x[i] <- a | b; p", ast.SequenceExpr)
+        assign = expect(node.first, ast.BinaryExpr)
+        self.assertEqual(assign.operator, "<-")
+        target = expect(assign.left, ast.IndexExpr)
+        self.assertEqual(expect(target.receiver, ast.DotExpr).member, "x")
+        self.assertEqual(expect(assign.right, ast.BinaryExpr).operator, "|")
+        sum_ = expect(expression("1 + n <- 2", ast.BinaryExpr).left, ast.BinaryExpr)
+        self.assertEqual(sum_.operator, "+")
+        # What it sets may end in an open form; in a match arm, `<-` leaves the
+        # bar out, as an arm's body does.
+        assign = expression("best <- if a > b then a else b", ast.BinaryExpr)
+        self.assertIsInstance(assign.right, ast.IfExpr)
+        if_ = expression("if c then n <- 1 else n <- 2", ast.IfExpr)
+        self.assertEqual(expect(if_.alternative, ast.BinaryExpr).operator, "<-")
+        match = expression("match x with | 1 -> n <- 1 | _ -> ()", ast.MatchExpr)
+        self.assertEqual(expect(match.arms[0].body, ast.BinaryExpr).operator, "<-")
+        # `<-` is one token, so `<` then `-` is written with a space.
+        self.assertEqual(expression("n<-1", ast.BinaryExpr).operator, "<-")
+        self.assertEqual(expression("n < -1", ast.BinaryExpr).operator, "<")
+        # Like every tier, `<-` is left-associative: `a <- b` is the target here.
+        chained = expression("a <- b <- c", ast.BinaryExpr)
+        self.assertEqual(expect(chained.left, ast.BinaryExpr).operator, "<-")
+        with self.assertRaises(ParseError):
+            expression("var n <- 1; n", ast.Expr)
+
     def test_nested_matches_and_type_arguments(self) -> None:
         # A match in an arm, any arm, is written in parentheses.
         node = expression(
