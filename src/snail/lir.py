@@ -15,11 +15,13 @@ from typing import Literal, cast
 
 __all__ = [
     "Array",
+    "Break",
     "Builtin",
     "Call",
     "CallRef",
     "Cast",
     "Const",
+    "Continue",
     "Data",
     "Empty",
     "Expr",
@@ -31,6 +33,7 @@ __all__ = [
     "Layout",
     "Let",
     "Local",
+    "Loop",
     "Module",
     "New",
     "NewArray",
@@ -246,6 +249,40 @@ class If:
 
 
 @dataclass(frozen=True)
+class Loop:
+    """Run the body again and again, until a `Break` names the loop."""
+
+    label: str
+    body: Expr
+
+    @property
+    def type(self) -> Type:
+        return Empty()
+
+
+@dataclass(frozen=True)
+class Break:
+    """Leave the loop with this label."""
+
+    label: str
+
+    @property
+    def type(self) -> Type:
+        return Empty()
+
+
+@dataclass(frozen=True)
+class Continue:
+    """Start the next round of the loop with this label."""
+
+    label: str
+
+    @property
+    def type(self) -> Type:
+        return Empty()
+
+
+@dataclass(frozen=True)
 class Builtin:
     """A primitive instruction template with `{0}`, `{1}` for its operands."""
 
@@ -390,6 +427,9 @@ type Expr = (
     | Let
     | Seq
     | If
+    | Loop
+    | Break
+    | Continue
     | Builtin
     | Call
     | CallRef
@@ -413,6 +453,9 @@ EXPRESSIONS = (
     Let,
     Seq,
     If,
+    Loop,
+    Break,
+    Continue,
     Builtin,
     Call,
     CallRef,
@@ -492,6 +535,12 @@ def format_expr(expr: Expr, indent: str) -> str:
                 f"{inner}then {format_expr(then, inner + '  ')}\n"
                 f"{inner}else {format_expr(otherwise, inner + '  ')}"
             )
+        case Loop(label=label, body=body):
+            return f"loop {label}\n{inner}{format_expr(body, inner)}"
+        case Break(label=label):
+            return f"break {label}"
+        case Continue(label=label):
+            return f"continue {label}"
         case Builtin(template=template, operands=operands):
             return template.format(*(format_expr(o, inner) for o in operands))
         case Call(function=function, arguments=arguments):

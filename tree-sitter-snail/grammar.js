@@ -30,6 +30,7 @@ export default grammar({
             "export", "import", "derive", "fmt",
             "match", "with", "and", "or",
             "if", "then", "else", "true", "false", "extern", "from",
+            "while", "do", "loop", "break", "continue",
         ],
     },
 
@@ -168,7 +169,8 @@ export default grammar({
         // shape of the rules: a ladder of tiers, each an expression of the
         // tier just tighter or one of its own forms. `tier` writes a binary
         // tier. `if`, `match` and closures run as far right as they can, so
-        // none is an operand of an operator: an expression may end in one.
+        // none is an operand of an operator, and neither is a loop: an
+        // expression may end in one.
         //
         // A block is a chain of statements, each a `var` binding or an
         // expression ended by `;`, then a value. A def's body and the inside
@@ -203,7 +205,26 @@ export default grammar({
             $._open_expr,
         ),
 
-        _open_expr: $ => choice($.if_expr, $.match_expr, $.lambda_expr),
+        _open_expr: $ => choice($.if_expr, $.match_expr, $.lambda_expr, $._loop),
+
+        // A loop's body is closed, as a rule a block in parentheses, so a loop
+        // is the same in a match arm. `break` leaves the innermost loop, and
+        // `continue` starts its next round.
+        _loop: $ => choice($.while_expr, $.loop_expr, $.break_expr, $.continue_expr),
+
+        // `while i < n do (...)` tests its condition before each round.
+        while_expr: $ => seq(
+            "while",
+            field("condition", $._value_expr),
+            "do",
+            field("body", $._closed_expr),
+        ),
+
+        loop_expr: $ => seq("loop", field("body", $._closed_expr)),
+
+        break_expr: _ => "break",
+
+        continue_expr: _ => "continue",
 
         // `n <- n + 1` sets a local, `p.x <- 0` a field and `a[i] <- v` an
         // element; the target is checked, not parsed, to be one of them, so
@@ -248,6 +269,7 @@ export default grammar({
         _arm_open_expr: $ => choice(
             alias($._arm_if, $.if_expr),
             alias($._arm_lambda, $.lambda_expr),
+            $._loop,
         ),
 
         if_expr: $ => seq(
@@ -492,7 +514,7 @@ export default grammar({
         primitive_type: _ => choice(
             "Int8", "Int16", "Int32", "Int64",
             "UInt8", "UInt16", "UInt32", "UInt64", "USize",
-            "Float32", "Float64", "Text", "Bool", "Unit",
+            "Float32", "Float64", "Text", "Bool", "Unit", "Never",
         ),
 
         // `[3]Int32` holds three; `[]Int32` is a span, a view of any count.

@@ -1,10 +1,8 @@
 """Print the lowered program as WasmGC text.
 
-Every decision is already made in the IR, so printing cannot fail. Three things
+Every decision is already made in the IR, so printing cannot fail. Two things
 are settled here because they are properties of where an expression sits:
 
-- A call in tail position becomes `return_call`, so recursion runs in constant
-  stack. Recursion is the language's only loop, which makes this required.
 - A `let` or sequence in operand position is wrapped in a block; in a body or a
   branch, its instructions run in line.
 - A `let` gets a Wasm local of its own. A Wasm local belongs to its whole
@@ -102,7 +100,7 @@ def emit_function(function: lir.Function) -> str:
     spelled = "".join(
         f"\n  (local {ident(n)} {value_type(t)})" for n, t in locals_.items()
     )
-    body = indent(sequence(scoped, tail=True))
+    body = indent(sequence(scoped))
     export = f" (export {quote(function.export)})" if function.export else ""
     if function.signature is not None:
         export += f" (type {ident(function.signature)})"
@@ -163,21 +161,21 @@ def result(type_: lir.Type) -> str:
 #
 
 
-def sequence(expr: lir.Expr, tail: bool) -> tuple[str, ...]:
+def sequence(expr: lir.Expr) -> tuple[str, ...]:
     """Instructions that leave the expression's value on the stack.
 
     A value of size zero leaves nothing, but what computes it still runs.
     """
     match expr:
         case lir.Let(value=value, body=body) if isinstance(value.type, lir.Empty):
-            return (*sequence(value, tail=False), *sequence(body, tail))
+            return (*sequence(value), *sequence(body))
         case lir.Let(name=name, value=value, body=body):
             return (
                 f"(local.set {ident(name)} {operand(value)})",
-                *sequence(body, tail),
+                *sequence(body),
             )
         case lir.Seq(first=first, then=then):
-            return (*discard(first), *sequence(then, tail))
+            return (*discard(first), *sequence(then))
         case lir.New(operands=values) if isinstance(expr.type, lir.Empty):
             return tuple(i for v in values for i in discard(v))
         case lir.NewArray(elements=values) if isinstance(expr.type, lir.Empty):
@@ -193,19 +191,19 @@ def sequence(expr: lir.Expr, tail: bool) -> tuple[str, ...]:
         ):
             return (*discard(receiver), *discard(index), *discard(value))
         case _:
-            return (instruction(expr, tail),)
+            return (instruction(expr),)
 
 
 def discard(expr: lir.Expr) -> tuple[str, ...]:
     """Run an expression for its effects alone."""
     if isinstance(expr.type, lir.Empty):
-        return sequence(expr, tail=False)
+        return sequence(expr)
     return (f"(drop {operand(expr)})",)
 
 
 def operand(expr: lir.Expr) -> str:
     """One folded instruction, as an operand must be."""
-    instructions = sequence(expr, tail=False)
+    instructions = sequence(expr)
     if len(instructions) == 1:
         return instructions[0]
     if not instructions:
@@ -213,7 +211,7 @@ def operand(expr: lir.Expr) -> str:
     return f"(block{result(expr.type)}\n{indent(instructions)})"
 
 
-def instruction(expr: lir.Expr, tail: bool) -> str:
+def instruction(expr: lir.Expr) -> str:
     match expr:
         case lir.Const(type=type_, value=value):
             return f"({type_.valtype}.const {value})"
@@ -226,17 +224,27 @@ def instruction(expr: lir.Expr, tail: bool) -> str:
         case lir.If(condition=condition, then=then, otherwise=otherwise):
             return (
                 f"(if{result(expr.type)} {operand(condition)}\n"
-                f"  (then\n{indent(sequence(then, tail), 2)})\n"
-                f"  (else\n{indent(sequence(otherwise, tail), 2)}))"
+                f"  (then\n{indent(sequence(then), 2)})\n"
+                f"  (else\n{indent(sequence(otherwise), 2)}))"
             )
         case lir.Builtin(template=template, operands=values):
             return template.format(*map(operand, values))
+        case lir.Loop(label=label, body=body):
+            # A `br` to the block leaves the loop; one to the loop goes round.
+            again = f"(br {ident(label + '.continue')})"
+            return (
+                f"(block {ident(label + '.break')}\n"
+                f"  (loop {ident(label + '.continue')}\n"
+                f"{indent((*sequence(body), again), 2)}))"
+            )
+        case lir.Break(label=label):
+            return f"(br {ident(label + '.break')})"
+        case lir.Continue(label=label):
+            return f"(br {ident(label + '.continue')})"
         case lir.Call(function=function, arguments=arguments):
-            call = "return_call" if tail else "call"
-            return f"({call} {ident(function)} {operands(arguments)})"
+            return f"(call {ident(function)} {operands(arguments)})"
         case lir.CallRef(signature=signature_, callee=callee, arguments=arguments):
-            call = "return_call_ref" if tail else "call_ref"
-            return f"({call} {ident(signature_)} {operands((*arguments, callee))})"
+            return f"(call_ref {ident(signature_)} {operands((*arguments, callee))})"
         case lir.RefFunc(function=function):
             return f"(ref.func {ident(function)})"
         case lir.New(layout=layout, operands=values):
@@ -284,8 +292,12 @@ def children(expr: lir.Expr) -> tuple[lir.Expr, ...]:
             | lir.Unreachable()
             | lir.RefFunc()
             | lir.NewData()
+            | lir.Break()
+            | lir.Continue()
         ):
             return ()
+        case lir.Loop(body=body):
+            return (body,)
         case lir.Let(value=value, body=body):
             return (value, body)
         case lir.Seq(first=first, then=then):

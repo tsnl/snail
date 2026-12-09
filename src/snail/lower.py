@@ -1294,7 +1294,8 @@ class Program:
                 return lir.Ref(self.layout_of(type_))
 
     def zero_size(self, type_: t.Type) -> bool:
-        """Unit, an array of none or of zero-size values, or a struct of them.
+        """Unit, Never, an array of none or of zero-size values, or a struct of
+        them.
 
         A struct that holds itself is not, though it is never built: it is
         taken to be sized while its own fields are asked.
@@ -1302,7 +1303,7 @@ class Program:
         type_ = t.erase(type_)
         match type_:
             case t.PrimitiveType(name=name):
-                return name == "Unit"
+                return name in ("Unit", "Never")
             case t.ArrayType(element=element, length=length):
                 return length == 0 or self.zero_size(element)
             case t.StructType() | t.RecordType():
@@ -1772,12 +1773,15 @@ class Body:
 
     `function` names the function being lowered; its closures are named after it.
     `module` is where the body is written, which decides the impls in scope.
+    `innermost_loop` labels the loop that `break` and `continue` leave or go
+    round; a closure's body starts outside every loop.
     """
 
     program: Program
     scope: Scope
     function: str
     module: t.Module
+    innermost_loop: str | None = None
 
     def check(self, node: ast.Expr, expected: t.Type) -> lir.Expr:
         return self.coerce(self.lower(node, expected), expected, node.loc)
@@ -1809,6 +1813,10 @@ class Body:
                 dropped = self.lower(first)
                 then = self.lower(rest, expected)
                 return Typed(lir.Seq(dropped.ir, then.ir), then.type)
+            case ast.WhileExpr() | ast.LoopExpr():
+                return self.loop(node)
+            case ast.BreakExpr() | ast.ContinueExpr():
+                return Typed(self.jump(node), NEVER)
             case ast.IfExpr():
                 return self.if_expr(node, expected)
             case ast.UnaryExpr():
@@ -1880,9 +1888,12 @@ class Body:
         return Typed(lir.Const(lir.Scalar(valtype), value), type_)
 
     def coerce(self, value: Typed, expected: t.Type, loc: Loc) -> lir.Expr:
-        """Pass a value where a type is expected; the two must be equal."""
+        """Pass a value where a type is expected; the two must be equal. Never
+        stands for any type: control does not go on from a value of it."""
         if value.type == expected:
             return value.ir
+        if value.type == NEVER:
+            return lir.Seq(value.ir, lir.Unreachable(self.program.ir_type(expected)))
         raise TypeCheckError(
             loc,
             "type-mismatch",
@@ -1944,13 +1955,45 @@ class Body:
             )
         then = self.lower(node.consequence)
         otherwise = self.lower(node.alternative)
-        if then.type != otherwise.type:
+        type_ = otherwise.type if then.type == NEVER else then.type
+        if otherwise.type not in (type_, NEVER):
             raise TypeCheckError(
                 node.loc,
                 "type-mismatch",
                 f"branches have types {t.describe(then.type)} and {t.describe(otherwise.type)}",
             )
-        return then, otherwise
+        return (
+            Typed(self.coerce(then, type_, node.consequence.loc), type_),
+            Typed(self.coerce(otherwise, type_, node.alternative.loc), type_),
+        )
+
+    #
+    # Loops
+    #
+
+    def loop(self, node: ast.WhileExpr | ast.LoopExpr) -> Typed:
+        """Run the body again and again. A `while` tests its condition at the
+        start of each round, so `continue` tests it again, and breaks once it
+        is false. A `loop` that no `break` leaves never ends, so it is Never."""
+        label = binding_site("loop", node.loc)
+        inside = replace(self, innermost_loop=label)
+        if isinstance(node, ast.LoopExpr):
+            type_ = UNIT if breaks(node.body) else NEVER
+            return Typed(lir.Loop(label, inside.check(node.body, UNIT)), type_)
+        condition = inside.check(node.condition, BOOL)
+        body = inside.check(node.body, UNIT)
+        return Typed(lir.Loop(label, lir.If(condition, body, lir.Break(label))), UNIT)
+
+    def jump(self, node: ast.BreakExpr | ast.ContinueExpr) -> lir.Expr:
+        """Leave the innermost loop, or go round it again."""
+        if self.innermost_loop is None:
+            word = "break" if isinstance(node, ast.BreakExpr) else "continue"
+            raise TypeCheckError(
+                node.loc, "outside-loop", f"`{word}` is outside any loop"
+            )
+        if isinstance(node, ast.BreakExpr):
+            return lir.Break(self.innermost_loop)
+        return lir.Continue(self.innermost_loop)
 
     #
     # Assignment
@@ -2501,16 +2544,21 @@ class Body:
                 f"this match does not cover every {t.describe(value.type)}",
             )
         result = expected
-        bodies: list[lir.Expr] = []
+        lowered: list[Typed] = []
         for arm, (_, bindings) in zip(node.arms, arms, strict=True):
             body = self.bind_all(bindings)
             if result is None:
-                lowered = body.lower(arm.body)
-                result, ir = lowered.type, lowered.ir
+                typed = body.lower(arm.body)
+                # An arm that never answers says nothing of the match's type.
+                result = None if typed.type == NEVER else typed.type
             else:
-                ir = body.check(arm.body, result)
-            bodies.append(self.with_bindings(bindings, ir))
-        assert result is not None
+                typed = Typed(body.check(arm.body, result), result)
+            lowered.append(typed)
+        result = NEVER if result is None else result
+        bodies = tuple(
+            self.with_bindings(bindings, self.coerce(typed, result, arm.body.loc))
+            for arm, (_, bindings), typed in zip(node.arms, arms, lowered, strict=True)
+        )
         chain: lir.Expr = lir.Unreachable(self.program.ir_type(result))
         for (condition, _), body in reversed(tuple(zip(arms, bodies, strict=True))):
             chain = body if condition is None else lir.If(condition, body, chain)
@@ -2886,7 +2934,7 @@ class Body:
 
 
 #
-# Free names
+# Walks of the syntax tree
 #
 
 
@@ -2905,6 +2953,20 @@ def free_names(node: ast.BaseNode) -> frozenset[str]:
             )
         case _:
             return frozenset[str]().union(*map(free_names, subexpressions(node)))
+
+
+def breaks(node: ast.BaseNode) -> bool:
+    """Whether a `break` in a loop's body leaves that loop: one in a loop of its
+    own, or in a closure, does not."""
+    match node:
+        case ast.BreakExpr():
+            return True
+        case ast.WhileExpr() | ast.LoopExpr() | ast.LambdaExpr():
+            return False
+        case ast.MatchExpr(value=value, arms=arms):
+            return breaks(value) or any(breaks(a.body) for a in arms)
+        case _:
+            return any(map(breaks, subexpressions(node)))
 
 
 def bound_names(pattern: ast.Pattern) -> frozenset[str]:
@@ -3198,7 +3260,7 @@ def bind_formals(
 
 SPECIALIZATION_LIMIT = 512
 
-BUILTIN_TYPE_NAMES = frozenset((*builtins.VALTYPES, "Text", "Fn", "Self"))
+BUILTIN_TYPE_NAMES = frozenset((*builtins.VALTYPES, "Text", "Never", "Fn", "Self"))
 
 # Where a pattern the checker makes up stands: it is never reported.
 ANYWHERE = Loc(
@@ -3215,6 +3277,7 @@ FLOAT32 = t.PrimitiveType("Float32")
 FLOAT64 = t.PrimitiveType("Float64")
 TEXT = t.PrimitiveType("Text")
 UNIT = t.PrimitiveType("Unit")
+NEVER = t.PrimitiveType("Never")
 UINT8 = t.PrimitiveType("UInt8")
 
 

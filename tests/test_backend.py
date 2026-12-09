@@ -465,9 +465,9 @@ class BackendTests(unittest.TestCase):
                 "struct Main impl Main = def main() -> Int32 = Int32(Int64(1) << Int64(40) >> Int64(38))",
                 "4",
             ),
-            # Tail calls keep a deep loop from exhausting the stack.
+            # A loop goes round in constant stack, however many times.
             (
-                "struct Main impl Main = def loop(n: Int32, acc: Int32) -> Int32 = if n == 0 then acc else Main.loop(n - 1, acc + 1) def main() -> Int32 = Main.loop(1000000, 0)",
+                "struct Main impl Main = def main() -> Int32 = var n = 0; while n < 1000000 do (n <- n + 1); n",
                 "1000000",
             ),
         )
@@ -607,6 +607,57 @@ class BackendTests(unittest.TestCase):
                 )
             )
         self.assertEqual(raised.exception.id, "not-assignable")
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_loops(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Spin
+            impl Spin =
+              def forever() -> Never = loop ()
+            """)
+        cases = {
+            # `while` tests its condition before each round, the first too.
+            "var n = 0; var i = 0; while i < 4 do (n <- n + i; i <- i + 1); show(n)": "6\n",
+            "var n = 1; while false do (n <- 2); show(n)": "1\n",
+            # `continue` goes round again, and a `while` tests its condition first.
+            "var n = 0; var i = 0; while i < 10 do (i <- i + 1; if i % 2 == 0 then continue else n <- n + i); show(n)": "25\n",
+            # `loop` goes round until a `break`, which leaves the innermost loop.
+            "var i = 0; loop (i <- i + 1; if i == 5 then break else ()); show(i)": "5\n",
+            "var pairs = 0; var i = 0; while i < 3 do (var j = 0; loop (if j == i then break else (pairs <- pairs + 1; j <- j + 1)); i <- i + 1); show(pairs)": "3\n",
+            # A loop answers Unit wherever a value may stand.
+            "var n = 0; var _ = if n == 0 then loop (n <- 1; break) else (); show(n)": "1\n",
+            "var n = 3; var _ = match n with | 3 -> while n > 0 do (n <- n - 1) | _ -> (); show(n)": "0\n",
+            # A closure made in a round copies that round's values, and a loop
+            # in a closure is the closure's own.
+            "var total = 0; var i = 0; while i < 3 do (var f = || i * 10; total <- total + f(); i <- i + 1); show(total)": "30\n",
+            "var f = |n: Int32| (var i = 0; while i < n do (i <- i + 2); i); show(f(5))": "6\n",
+            # `break` and `continue` are Never, which stands for any type.
+            "var total = 0; var i = 0; loop (var x = if i < 3 then i * 10 else break; total <- total + x; i <- i + 1); show(total)": "30\n",
+            "var xs = [1, 2, 3]; var i: USize = 0; var total = 0; loop (var v = match i with | 3 -> break | _ -> xs[i]; total <- total + v; i <- i + 1); show(total)": "6\n",
+            "var n = 0; var i = 0; while i < 5 do (i <- i + 1; var odd = if i % 2 == 0 then continue else i; n <- n + odd); show(n)": "9\n",
+            "var i = 0; loop (i <- i + 1; if i < 3 then continue else break); show(i)": "3\n",
+            # A `loop` that no `break` leaves is Never, and so is a call to a
+            # method that answers it.
+            "var x: Int32 = if false then Spin.forever() else 5; show(x)": "5\n",
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(run(main_program(body, declarations)), expected)
+        failures = {
+            "break": "outside-loop",
+            "continue": "outside-loop",
+            # A closure cannot leave a loop outside it.
+            "loop (var f = || break; f())": "outside-loop",
+            "while 1 do ()": "type-mismatch",
+            "loop (1)": "type-mismatch",
+            "var n: Never = 1; ()": "type-mismatch",
+            # A `loop` that a `break` leaves answers Unit.
+            "var n: Never = loop (break); ()": "type-mismatch",
+        }
+        for body, id_ in failures.items():
+            with self.subTest(body=body), self.assertRaises(UserError) as raised:
+                compile_text(main_program(body, declarations))
+            self.assertEqual(raised.exception.id, id_)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_equality_and_derive(self) -> None:

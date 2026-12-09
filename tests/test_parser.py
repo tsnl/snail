@@ -473,6 +473,27 @@ class ParserTests(unittest.TestCase):
         with self.assertRaises(ParseError):
             expression("var n <- 1; n", ast.Expr)
 
+    def test_loops(self) -> None:
+        # A loop is an expression, which a `;` may follow.
+        node = expression("while i < n do (i <- i + 1); i", ast.SequenceExpr)
+        while_ = expect(node.first, ast.WhileExpr)
+        self.assertIsInstance(while_.condition, ast.BinaryExpr)
+        body = expect(expect(while_.body, ast.ParenExpr).value, ast.BinaryExpr)
+        self.assertEqual(body.operator, "<-")
+        loop = expression("loop (if d then break else continue)", ast.LoopExpr)
+        if_ = expect(expect(loop.body, ast.ParenExpr).value, ast.IfExpr)
+        self.assertIsInstance(if_.consequence, ast.BreakExpr)
+        self.assertIsInstance(if_.alternative, ast.ContinueExpr)
+        # `Never`, the type of `break` and `continue`, is written as a type.
+        written = expression("var x: Never = y; x", ast.VarExpr).type
+        self.assertEqual(expect(written, ast.PrimitiveType).name, "Never")
+        # A loop's body is closed, so a loop ends a match arm as it ends a block.
+        match = expression("match x with | 1 -> loop (break) | _ -> ()", ast.MatchExpr)
+        self.assertIsInstance(match.arms[0].body, ast.LoopExpr)
+        for text in ("while c do i <- 1", "loop i <- 1", "break + 1"):
+            with self.subTest(text=text), self.assertRaises(ParseError):
+                expression(text, ast.Expr)
+
     def test_nested_matches_and_type_arguments(self) -> None:
         # A match in an arm, any arm, is written in parentheses.
         node = expression(

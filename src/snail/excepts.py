@@ -63,6 +63,7 @@ type DiagnosticId = Literal[
     "not-assignable",
     "not-derivable",
     "orphan-impl",
+    "outside-loop",
     "overlapping-impls",
     "override",
     "pattern-mismatch",

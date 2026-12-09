@@ -38,7 +38,7 @@ __all__ = [
 #
 
 
-# Every primitive but Text is a Wasm scalar.
+# Every primitive but Text and Never is a Wasm scalar.
 VALTYPES: Mapping[vocab.PrimitiveType, lir.ValType] = {
     "Int8": "i32",
     "Int16": "i32",
@@ -90,7 +90,7 @@ def binary(
 
     `and` and `or` are control flow, not instructions; lowering handles them.
     """
-    if name == "Text":
+    if name not in VALTYPES:
         return None
     v = VALTYPES[name]
     sign = "_u" if name in UNSIGNED else "_s" if name in SIGNED else ""
