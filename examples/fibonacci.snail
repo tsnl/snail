@@ -1,10 +1,22 @@
-# Fibonacci numbers by plain recursion.
+#! Fibonacci numbers by plain recursion.
 
-def main(): unit = {
-    let n: i64 = 40;
-    print(fmt("fibonacci({}) = {}\n", n, fibonacci(n)))
-};
+struct Fibonacci
 
-def fibonacci(n: i64): i64 = if (n <= 1) { n } else { fibonacci(n - 1) + fibonacci(n - 2) };
+impl Fibonacci =
+    def main() =
+        let f0 = Fibonacci.fn(42) in
+        let f1 = Fibonacci.fn(44) in
+        Print.print(fmt("{}\n", f0 + f1))
 
-extern def print(text: string) from "snail_runtime__print_utf8";
+    def fn(n: Int32) -> Int32 =
+        if n <= 1 then
+            n
+        else
+            let f0 = Fibonacci.fn(n - 1) in
+            let f1 = Fibonacci.fn(n - 2) in
+            f0 + f1
+
+struct Print
+
+impl Print =
+    extern def print(text: Text) from "snail_runtime__print_utf8"

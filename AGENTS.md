@@ -16,9 +16,9 @@ archived at `tsnl/bitwise`). `main-v1` of `tsnl/esker` is a good example of the 
 -   No switch for what can always be done. Every stage's output is always written: make it cheap, not optional.
 -   One owner for each piece of state, made in one place and passed explicitly: no global, no lazy singleton, no
     record that only wraps another.
--   One question to a pass. A pass builds a tree that states its answer, and the next pass reads it there:
-    `hir.py` has the types, `mir.py` the owners, `lir.py` the layout. Compute nothing to throw it away, and work
-    nothing out twice: a decision belongs in the earliest tree that has the facts for it.
+-   One question to a pass. A pass builds a tree that states its answer, and the next pass reads it there.
+    Compute nothing to throw it away, and work nothing out twice: a decision belongs in the earliest tree that has
+    the facts for it.
 
 -   Parse, don't validate. Do not write passes that only check.
     Most checks in a compiler come from what a later step needs, so make the check where that fact is worked out
@@ -92,26 +92,22 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
         per-line.
     -   (Python) Use `make format` to enforce formatting.
 
--   (Snail) Put a `for[...]` clause on its own line, just before the `impl` or `def` line:
+-   (Snail) Put an impl's `for<...>` clause on its own line, just before the `impl` line:
 
     ```snail
-    for[T: Named]
-    impl T: Shout {
-        def shout(self): string = self.greeting();
-    }
+    for<T: Named>
+    impl T: Shout =
+        def shout(self) -> Text = self.greeting()
     ```
 
--   (Snail) Run `uv run snail fmt` on Snail sources. A list goes one item per line, commas last, when it is
-    written with a trailing comma, and stays on one line when it is not:
+-   (Snail) Write a struct on one line when it fits: `struct Vec3f { x: Float32, y: Float32, z: Float32 }`,
+    and `struct Marker` with no fields. When it does not fit, put one field per line, commas first:
 
     ```snail
-    def Vec2f := struct { x: f32, y: f32 };
-
-    def Vec3f := struct {
-        x: f32,
-        y: f32,
-        z: f32,
-    };
+    struct Vec3f
+    { x: Float32
+    , y: Float32
+    , z: Float32 }
     ```
 
 -   (Python) Target Python 3.14, don't worry about backward compatibility:

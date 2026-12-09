@@ -3,10 +3,7 @@
 //
 
 /**
- * Instantiate a compiled program, supplying the one import the runtime has:
- * writing text out.
- *
- * A text reaches an import as the address of its span.
+ * Instantiate a compiled program, supplying the imports its externs name.
  *
  * @param {BufferSource} bytes
  * @param {(text: string) => void} write
@@ -15,38 +12,59 @@
 export async function instantiate(bytes, write) {
     const { instance } = await WebAssembly.instantiate(bytes, {
         snail_runtime: {
-            snail_runtime__print_utf8(text) {
-                write(readText(instance.exports, text));
+            snail_runtime__print_utf8(value) {
+                write(decodeUtf8(value, instance.exports));
+            },
+            snail_runtime__format_int64(value) {
+                return encodeUtf8(String(value), instance.exports);
+            },
+            snail_runtime__format_uint64(value) {
+                return encodeUtf8(String(BigInt.asUintN(64, value)), instance.exports);
+            },
+            snail_runtime__format_float32(value) {
+                return encodeUtf8(formatFloat32(value), instance.exports);
+            },
+            snail_runtime__format_float64(value) {
+                return encodeUtf8(String(value), instance.exports);
             },
         },
     });
     return instance;
 }
 
-//
-// Text in the program's memory
-//
-// A text is a span: the address of a boxed array of bytes, an offset into it,
-// and a count, each one word. The boxed array is a count word, a length word,
-// then the bytes. An address is a number on wasm32 and a BigInt on wasm64.
-//
-
-function wordBytes(address) {
-    return typeof address === "bigint" ? 8 : 4;
+// JavaScript numbers are Float64s, so String() would spell a Float32 widened:
+// 0.1 as 0.10000000149011612. Instead, take the fewest significant digits that
+// round back to the same Float32, at most 9, and spell that number.
+function formatFloat32(value) {
+    if (!Number.isFinite(value)) {
+        return String(value);
+    }
+    for (let digits = 1; digits < 9; digits += 1) {
+        const shorter = Number(value.toPrecision(digits));
+        if (Math.fround(shorter) === value) {
+            return String(shorter);
+        }
+    }
+    return String(Number(value.toPrecision(9)));
 }
 
-function readWord(exports, address, index) {
-    const view = new DataView(exports.memory.buffer);
-    const at = Number(address) + index * wordBytes(address);
-    return typeof address === "bigint"
-        ? Number(view.getBigUint64(at, true))
-        : view.getUint32(at, true);
-}
+//
+// UTF-8 access through the compiler's WasmGC bridge
+//
 
-function readText(exports, span) {
-    const box = readWord(exports, span, 0);
-    const start = box + 2 * wordBytes(span) + readWord(exports, span, 1);
-    const count = readWord(exports, span, 2);
-    const bytes = new Uint8Array(exports.memory.buffer, start, count);
+// A WasmGC byte array is opaque to JavaScript: only the program's exported
+// accessors can read it, or make one.
+function decodeUtf8(value, exports) {
+    const bytes = Uint8Array.from(
+        { length: exports.snail_bytes_length(value) },
+        (_, index) => exports.snail_bytes_get(value, index),
+    );
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+function encodeUtf8(text, exports) {
+    const bytes = new TextEncoder().encode(text);
+    const value = exports.snail_bytes_new(bytes.length);
+    bytes.forEach((byte, index) => exports.snail_bytes_set(value, index, byte));
+    return value;
 }

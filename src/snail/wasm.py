@@ -1,26 +1,20 @@
-"""Print the lowered program as Wasm text over one linear memory.
+"""Print the lowered program as WasmGC text.
 
-Every decision is already made in the IR, so printing cannot fail. Four things
-are settled here because they are properties of where an expression sits or of
-the executable as a whole:
+Every decision is already made in the IR, so printing cannot fail. Three things
+are settled here because they are properties of where an expression sits:
 
 - A call in tail position becomes `return_call`, so recursion runs in constant
-  stack. Recursion is the language's only loop, which makes this required. In
-  a function with a frame, it first gives the frame up, resetting the stack
-  pointer; lowering has already worked out what it passes, where that outlives
-  the frame.
+  stack. Recursion is the language's only loop, which makes this required.
 - A `let` or sequence in operand position is wrapped in a block; in a body or a
   branch, its instructions run in line.
 - A `let` gets a Wasm local of its own. A Wasm local belongs to its whole
   function, so a name that the function binds more than once is numbered.
-- Memory is laid out from address 0: a few bytes nothing is stored in, so no
-  address is 0, the executable's data, the allocator's lists, the stack, then the
-  heap. The allocator and the counting of owners are emitted here, as Wasm; no
-  host code allocates.
+
+All types share one recursion group, so types may refer to one another freely.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Iterator, Mapping
+from dataclasses import replace
 
 from . import lir
 
@@ -32,300 +26,132 @@ __all__ = ["emit"]
 #
 
 
-# The stack's size. A call that would pass its end traps.
-STACK_BYTES = 1 << 20
-
-
-def emit(executable: lir.Executable) -> str:
-    memory = Memory.of(executable)
-    functions = executable.functions
+def emit(module: lir.Module) -> str:
+    functions = module.functions
     sections = (
+        "(rec\n" + "\n".join(map(emit_layout, module.layouts)) + ")"
+        if module.layouts
+        else "",
         *(emit_import(f) for f in functions if f.link_name is not None),
-        *memory.fields(),
-        *table_fields(executable.table),
-        *data_fields(executable),
-        memory.runtime(),
-        *(emit_function(f, memory) for f in functions if f.link_name is None),
+        *(f"(data {ident(d.name)} {quote(d.content)})" for d in module.data),
+        declare_references(functions),
+        *(emit_function(f) for f in functions if f.link_name is None),
     )
-    return "(module\n" + "\n".join(sections) + ")\n"
-
-
-@dataclass(frozen=True)
-class Memory:
-    """Where memory keeps things, from address 0: the executable's data, the
-    allocator's lists of free blocks, the stack, then the heap."""
-
-    pointer: lir.ValType
-    lists: int
-    stack: int
-    heap: int
-
-    @staticmethod
-    def of(executable: lir.Executable) -> Memory:
-        """The allocator keeps a list of free blocks for each bit of an
-        address, a word each."""
-        lists = lir.round_up(lir.data_end(executable.data), 16)
-        word = lir.word_size(executable.pointer)
-        stack = lists + 8 * word * word
-        return Memory(executable.pointer, lists, stack, stack + STACK_BYTES)
-
-    def fields(self) -> tuple[str, ...]:
-        p = self.pointer
-        return (
-            f'(memory (export "memory") {p} {self.heap // PAGE + 1})',
-            f"(global {SP} (mut {p}) ({p}.const {self.stack}))",
-            f"(global {HEAP} (mut {p}) ({p}.const {self.heap}))",
-        )
-
-    def runtime(self) -> str:
-        word = lir.word_size(self.pointer)
-        return RUNTIME.format(
-            p=self.pointer,
-            word=word,
-            header=2 * word,
-            bits=8 * word,
-            shift=word.bit_length() - 1,
-            lists=self.lists,
-            stack=self.stack,
-        )
-
-
-def table_fields(table: tuple[str, ...]) -> tuple[str, ...]:
-    declared = f"(table {len(table)} funcref)"
-    if not table:
-        return (declared,)
-    return declared, f"(elem (i32.const 0) func {' '.join(map(identifier, table))})"
-
-
-def data_fields(executable: lir.Executable) -> tuple[str, ...]:
-    p = executable.pointer
-    return tuple(
-        f"(data ({p}.const {d.address}) {quoted(d.content)})" for d in executable.data
-    )
+    return "(module\n" + "\n".join(s for s in sections if s) + ")\n"
 
 
 #
-# Module fields
+# Types and module fields
 #
 
 
-PAGE = 65536
-SP = '$"@sp"'
-HEAP = '$"@heap"'
-BASE = '$"@base"'
-RESULT = '$"@result"'
-LEAVE_FRAME = f"(global.set {SP} (local.get {BASE}))"
-
-# The allocator and the counting of owners. `p` is the pointer type, `word`
-# its size in bytes, `bits` in bits, `shift` the log of `word`, `header` the
-# two words a boxed array starts with, `lists` the address of the lists of
-# free blocks, and `stack` where they end.
-#
-# A block's size is rounded up to a power of two, 16 at least, and each size
-# has a list of the blocks freed at it, linked through their first words. An
-# empty list takes a block from the end of the heap, growing the memory. A
-# size of more than half the addresses has no list, and traps, as does a
-# block past the last address. Whoever frees a block says its size, so a
-# block carries none.
-#
-# A counted block starts with its count of owners. A count of -1 marks data
-# the executable came with, which is never freed. `@last` gives up one owner and
-# says whether none is left; what the block held is then for the caller to
-# drop. `snail_alloc_bytes` makes a boxed array of bytes for the host to fill:
-# a count of 1, the length, then the bytes. `snail_live_blocks` is how many
-# blocks are allocated and not freed, which a program ends with at 0.
-RUNTIME = """\
-(global $"@live" (mut i32) (i32.const 0))
-(func $"@list" (param $size {p}) (result {p})
-  ({p}.add
-    ({p}.const {lists})
-    ({p}.shl
-      ({p}.sub
-        ({p}.const {bits})
-        ({p}.clz
-          ({p}.sub
-            (select
-              (local.get $size)
-              ({p}.const 16)
-              ({p}.gt_u (local.get $size) ({p}.const 16)))
-            ({p}.const 1))))
-      ({p}.const {shift}))))
-(func $"@alloc" (param $size {p}) (result {p})
-  (local $list {p})
-  (local $at {p})
-  (local $end {p})
-  (global.set $"@live" (i32.add (global.get $"@live") (i32.const 1)))
-  (local.set $list (call $"@list" (local.get $size)))
-  (if ({p}.ge_u (local.get $list) ({p}.const {stack})) (then (unreachable)))
-  (local.set $at ({p}.load (local.get $list)))
-  (if ({p}.ne (local.get $at) ({p}.const 0))
-    (then
-      ({p}.store (local.get $list) ({p}.load (local.get $at)))
-      (return (local.get $at))))
-  (local.set $at (global.get $"@heap"))
-  (local.set $end
-    ({p}.add
-      (local.get $at)
-      ({p}.shl
-        ({p}.const 1)
-        ({p}.shr_u ({p}.sub (local.get $list) ({p}.const {lists})) ({p}.const {shift})))))
-  (if ({p}.lt_u (local.get $end) (local.get $at)) (then (unreachable)))
-  (if ({p}.gt_u
-        ({p}.shr_u ({p}.add (local.get $end) ({p}.const 65535)) ({p}.const 16))
-        (memory.size))
-    (then
-      (if ({p}.eq
-            (memory.grow
-              ({p}.sub
-                ({p}.shr_u ({p}.add (local.get $end) ({p}.const 65535)) ({p}.const 16))
-                (memory.size)))
-            ({p}.const -1))
-        (then (unreachable)))))
-  (global.set $"@heap" (local.get $end))
-  (local.get $at))
-(func $"@free" (param $at {p}) (param $size {p})
-  (local $list {p})
-  (global.set $"@live" (i32.sub (global.get $"@live") (i32.const 1)))
-  (local.set $list (call $"@list" (local.get $size)))
-  ({p}.store (local.get $at) ({p}.load (local.get $list)))
-  ({p}.store (local.get $list) (local.get $at)))
-(func $"@retain" (param $at {p})
-  (if ({p}.eqz (local.get $at)) (then (return)))
-  (if ({p}.lt_s ({p}.load (local.get $at)) ({p}.const 0)) (then (return)))
-  ({p}.store (local.get $at) ({p}.add ({p}.load (local.get $at)) ({p}.const 1))))
-(func $"@last" (param $at {p}) (result i32)
-  (local $count {p})
-  (if ({p}.eqz (local.get $at)) (then (return (i32.const 0))))
-  (local.set $count ({p}.load (local.get $at)))
-  (if ({p}.lt_s (local.get $count) ({p}.const 0)) (then (return (i32.const 0))))
-  (if ({p}.eqz (local.get $count)) (then (unreachable)))
-  (local.set $count ({p}.sub (local.get $count) ({p}.const 1)))
-  ({p}.store (local.get $at) (local.get $count))
-  ({p}.eqz (local.get $count)))
-(func $"@release.env" (param $env {p})
-  (if (call $"@last" (local.get $env))
-    (then
-      (return_call_indirect (param {p})
-        (local.get $env)
-        (i32.load offset={word} (local.get $env))))))
-(func $"@alloc_bytes" (export "snail_alloc_bytes") (param $length {p}) (result {p})
-  (local $box {p})
-  (local.set $box
-    (call $"@alloc" ({p}.add (local.get $length) ({p}.const {header}))))
-  ({p}.store (local.get $box) ({p}.const 1))
-  ({p}.store offset={word} (local.get $box) (local.get $length))
-  (local.get $box))
-(func (export "snail_live_blocks") (result i32)
-  (global.get $"@live"))"""
+def emit_layout(layout: lir.Layout) -> str:
+    match layout:
+        case lir.Struct(name=name, fields=fields, parent=parent, open=open_):
+            spelled = f"(struct {' '.join(f'(field {value_type(f)})' for f in fields)})"
+            if parent is not None:
+                spelled = f"(sub final {ident(parent)} {spelled})"
+            elif open_:
+                spelled = f"(sub {spelled})"
+            return f"(type {ident(name)} {spelled})"
+        case lir.Array(name=name, element=element, packed=packed, writable=writable):
+            spelled = "i8" if packed else value_type(element)
+            if writable:
+                spelled = f"(mut {spelled})"
+            return f"(type {ident(name)} (array {spelled}))"
+        case lir.Signature(name=name, parameters=parameters, result=result_):
+            spelled = " ".join(
+                f"(param {value_type(p)})"
+                for p in parameters
+                if not isinstance(p, lir.Empty)
+            )
+            return f"(type {ident(name)} (func {spelled}{result(result_)}))"
 
 
 def emit_import(function: lir.Function) -> str:
-    """Import an extern by the name the runtime knows it by."""
+    """Import an extern. A Unit result is the i32 a JS `undefined` converts to: 0."""
     assert function.link_name is not None
     return (
-        f'(import "snail_runtime" {quoted(function.link_name)} '
-        f"(func {identifier(function.name)} {signature(function)}))"
+        f'(import "snail_runtime" {quote(function.link_name)} '
+        f"(func {ident(function.name)} {signature(function)}))"
     )
 
 
-@dataclass(frozen=True)
-class Context:
-    """What an expression's place in its function decides: the pointer type,
-    where the stack ends, and the function's frame."""
+def declare_references(functions: tuple[lir.Function, ...]) -> str:
+    """A function taken by `ref.func` must be declared as referenced."""
+    named = dict.fromkeys(
+        e.function
+        for f in functions
+        if f.body is not None
+        for e in walk(f.body)
+        if isinstance(e, lir.RefFunc)
+    )
+    return f"(elem declare func {' '.join(map(ident, named))})" if named else ""
 
-    pointer: lir.ValType
-    limit: int
-    frame: int
+
+def walk(expr: lir.Expr) -> Iterator[lir.Expr]:
+    yield expr
+    for child in children(expr):
+        yield from walk(child)
 
 
-def emit_function(function: lir.Function, memory: Memory) -> str:
+def emit_function(function: lir.Function) -> str:
     assert function.body is not None
-    context = Context(memory.pointer, memory.heap, function.frame)
-    renaming = Renaming({p.name for p in function.parameters})
-    body = instructions_for(renaming.rename(function.body, {}), True, context)
-    locals_ = {n: t for n, t in renaming.bound.items() if not isinstance(t, lir.Empty)}
-    if function.frame:
-        body, held = framed(body, function.result, context)
-        locals_ |= held
+    scoped = scope_lets(function.body, function.parameters)
+    locals_ = {n: t for n, t in lets(scoped) if not isinstance(t, lir.Empty)}
     spelled = "".join(
-        f"\n  (local {identifier(n)} {value_type(t)})" for n, t in locals_.items()
+        f"\n  (local {ident(n)} {value_type(t)})" for n, t in locals_.items()
     )
-    export = f" (export {quoted(function.export)})" if function.export else ""
+    body = indent(sequence(scoped, tail=True))
+    export = f" (export {quote(function.export)})" if function.export else ""
+    if function.signature is not None:
+        export += f" (type {ident(function.signature)})"
     return (
-        f"(func {identifier(function.name)}{export} {signature(function)}{spelled}\n"
-        f"{indented(body)})"
+        f"(func {ident(function.name)}{export} {signature(function)}{spelled}\n{body})"
     )
 
 
-def enter_frame(context: Context) -> tuple[str, ...]:
-    """Take a frame from the stack; a call that would pass its end traps."""
-    p = context.pointer
-    return (
-        f"(local.set {BASE} (global.get {SP}))",
-        f"(global.set {SP} ({p}.add (local.get {BASE}) ({p}.const {context.frame})))",
-        f"(if ({p}.gt_u (global.get {SP}) ({p}.const {context.limit}))"
-        " (then (unreachable)))",
-    )
-
-
-def framed(
-    body: tuple[str, ...],
-    result: lir.Type,
-    context: Context,
-) -> tuple[tuple[str, ...], dict[str, lir.Type]]:
-    """A body that takes a frame and gives it back, keeping the result that
-    is on Wasm's stack; and the locals that needs."""
-    base: dict[str, lir.Type] = {"@base": lir.Scalar(context.pointer)}
-    if isinstance(result, lir.Empty):
-        return (*enter_frame(context), *body, LEAVE_FRAME), base
-    kept = (f"(local.set {RESULT})", LEAVE_FRAME, f"(local.get {RESULT})")
-    return (*enter_frame(context), *body, *kept), {**base, "@result": result}
-
-
-@dataclass
-class Renaming:
+def scope_lets(body: lir.Expr, parameters: tuple[lir.Local, ...]) -> lir.Expr:
     """Name each `let` apart from every other binding in its function.
 
     A `let` binds its name in its body alone, so one function may bind a name
     twice, even at two types: `f(1)(2)` binds `closure@1:1` for each call. The
-    first binding of a name keeps it; a later one is numbered. `bound` is each
-    name bound, and its type.
+    first binding of a name keeps it; a later one is numbered.
     """
+    taken = {p.name for p in parameters}
 
-    taken: set[str]
-    bound: dict[str, lir.Type] = field(default_factory=dict[str, lir.Type])
-
-    def fresh(self, name: str) -> str:
+    def fresh(name: str) -> str:
         count, candidate = 1, name
-        while candidate in self.taken:
+        while candidate in taken:
             count += 1
             candidate = f"{name}#{count}"
-        self.taken.add(candidate)
+        taken.add(candidate)
         return candidate
 
-    def rename(self, expr: lir.Expr, names: Mapping[str, str]) -> lir.Expr:
+    def rename(expr: lir.Expr, names: Mapping[str, str]) -> lir.Expr:
         match expr:
             case lir.Local(name=name):
                 return replace(expr, name=names.get(name, name))
             case lir.Let(name=name, value=value, body=inner):
-                value = self.rename(value, names)
-                bound = self.fresh(name)
-                self.bound[bound] = value.type
-                inside = self.rename(inner, {**names, name: bound})
-                return lir.Let(bound, value, inside)
+                value = rename(value, names)
+                bound = fresh(name)
+                return lir.Let(bound, value, rename(inner, {**names, name: bound}))
             case _:
-                return lir.map_children(expr, lambda e: self.rename(e, names))
+                return lir.map_children(expr, lambda e: rename(e, names))
+
+    return rename(body, {})
 
 
 def signature(function: lir.Function) -> str:
     parameters = " ".join(
-        f"(param {identifier(p.name)} {value_type(p.type)})"
+        f"(param {ident(p.name)} {value_type(p.type)})"
         for p in function.parameters
+        if not isinstance(p.type, lir.Empty)
     )
-    return f"{parameters}{result_clause(function.result)}"
+    return f"{parameters}{result(function.result)}"
 
 
-def result_clause(type_: lir.Type) -> str:
+def result(type_: lir.Type) -> str:
     """A result clause; a type of size zero has none."""
     return "" if isinstance(type_, lir.Empty) else f" (result {value_type(type_)})"
 
@@ -335,88 +161,51 @@ def result_clause(type_: lir.Type) -> str:
 #
 
 
-def instructions_for(expr: lir.Expr, tail: bool, context: Context) -> tuple[str, ...]:
+def sequence(expr: lir.Expr, tail: bool) -> tuple[str, ...]:
     """Instructions that leave the expression's value on the stack.
 
     A value of size zero leaves nothing, but what computes it still runs.
     """
     match expr:
         case lir.Let(value=value, body=body) if isinstance(value.type, lir.Empty):
-            return (
-                *instructions_for(value, False, context),
-                *instructions_for(body, tail, context),
-            )
+            return (*sequence(value, tail=False), *sequence(body, tail))
         case lir.Let(name=name, value=value, body=body):
             return (
-                f"(local.set {identifier(name)} {operand(value, context)})",
-                *instructions_for(body, tail, context),
+                f"(local.set {ident(name)} {operand(value)})",
+                *sequence(body, tail),
             )
         case lir.Seq(first=first, then=then):
-            return (
-                *run_for_effects(first, context),
-                *instructions_for(then, tail, context),
-            )
-        case lir.Call(into=into) | lir.CallIndirect(into=into) if into is not None:
-            # The callee writes its result at `into`, which is the call's value.
-            made = call_instruction(expr, "call", context)
-            return (made, *instructions_for(into, False, context))
-        case lir.Call() | lir.CallIndirect() if tail and context.frame:
-            return framed_tail_call(expr, context)
+            return (*discard(first), *sequence(then, tail))
+        case lir.New(operands=values) if isinstance(expr.type, lir.Empty):
+            return tuple(i for v in values for i in discard(v))
+        case lir.NewArray(elements=values) if isinstance(expr.type, lir.Empty):
+            return tuple(i for v in values for i in discard(v))
+        case lir.Index(receiver=receiver, index=index) if isinstance(
+            expr.type, lir.Empty
+        ):
+            return (*discard(receiver), *discard(index))
         case _:
-            return (one_instruction(expr, tail, context),)
+            return (instruction(expr, tail),)
 
 
-def framed_tail_call(
-    expr: lir.Call | lir.CallIndirect,
-    context: Context,
-) -> tuple[str, ...]:
-    """Give the frame up, then call. Lowering has worked out every operand
-    before, so none reads the frame or calls what would take its place."""
-    index = (expr.index,) if isinstance(expr, lir.CallIndirect) else ()
-    assert all(
-        isinstance(o, lir.Local | lir.Const | lir.Frame | lir.Nothing)
-        for o in (*expr.arguments, *index)
-    )
-    return LEAVE_FRAME, one_instruction(expr, True, context)
-
-
-def call_instruction(
-    expr: lir.Call | lir.CallIndirect,
-    how: str,
-    context: Context,
-) -> str:
-    """A call instruction; a call through the table spells its type in line."""
-    arguments = expr.arguments if expr.into is None else (*expr.arguments, expr.into)
-    spelled = operands(arguments, context)
-    if isinstance(expr, lir.Call):
-        return f"({how} {identifier(expr.function)} {spelled})"
-    taken = " ".join(
-        f"(param {value_type(a.type)})"
-        for a in arguments
-        if not isinstance(a.type, lir.Empty)
-    )
-    returned = "" if expr.into is not None else result_clause(expr.type)
-    index = operand(expr.index, context)
-    return f"({how}_indirect {taken}{returned} {spelled} {index})"
-
-
-def run_for_effects(expr: lir.Expr, context: Context) -> tuple[str, ...]:
+def discard(expr: lir.Expr) -> tuple[str, ...]:
     """Run an expression for its effects alone."""
     if isinstance(expr.type, lir.Empty):
-        return instructions_for(expr, False, context)
-    return (f"(drop {operand(expr, context)})",)
+        return sequence(expr, tail=False)
+    return (f"(drop {operand(expr)})",)
 
 
-def operand(expr: lir.Expr, context: Context) -> str:
+def operand(expr: lir.Expr) -> str:
     """One folded instruction, as an operand must be."""
-    instructions = instructions_for(expr, False, context)
+    instructions = sequence(expr, tail=False)
     if len(instructions) == 1:
         return instructions[0]
-    return f"(block{result_clause(expr.type)}\n{indented(instructions)})"
+    if not instructions:
+        return "(nop)"
+    return f"(block{result(expr.type)}\n{indent(instructions)})"
 
 
-def one_instruction(expr: lir.Expr, tail: bool, context: Context) -> str:
-    p = context.pointer
+def instruction(expr: lir.Expr, tail: bool) -> str:
     match expr:
         case lir.Const(type=type_, value=value):
             return f"({type_.valtype}.const {value})"
@@ -425,69 +214,84 @@ def one_instruction(expr: lir.Expr, tail: bool, context: Context) -> str:
         case lir.Local(type=lir.Empty()):
             return "(nop)"
         case lir.Local(name=name):
-            return f"(local.get {identifier(name)})"
-        case lir.If():
-            return if_instruction(expr, tail, context)
-        case lir.Builtin(template=template, operands=values):
-            return template.format(*(operand(v, context) for v in values))
-        case lir.Call() | lir.CallIndirect():
-            how = "return_call" if tail else "call"
-            return call_instruction(expr, how, context)
-        case lir.FunctionIndex(index=index):
-            return f"(i32.const {index})"
-        case lir.Load(address=address, offset=offset):
-            return f"({load_opcode(expr)}{offset_clause(offset)} {operand(address, context)})"
-        case lir.Store():
-            return store_instruction(expr, context)
-        case lir.Copy(target=target, source=source, size=size):
-            to, from_ = operand(target, context), operand(source, context)
-            count = (
-                f"({p}.const {size})"
-                if isinstance(size, int)
-                else operand(size, context)
+            return f"(local.get {ident(name)})"
+        case lir.If(condition=condition, then=then, otherwise=otherwise):
+            return (
+                f"(if{result(expr.type)} {operand(condition)}\n"
+                f"  (then\n{indent(sequence(then, tail), 2)})\n"
+                f"  (else\n{indent(sequence(otherwise, tail), 2)}))"
             )
-            return f"(memory.copy {to} {from_} {count})"
-        case lir.Frame(offset=offset):
-            return address_plus(f"(local.get {BASE})", offset, p)
+        case lir.Builtin(template=template, operands=values):
+            return template.format(*map(operand, values))
+        case lir.Call(function=function, arguments=arguments):
+            call = "return_call" if tail else "call"
+            return f"({call} {ident(function)} {operands(arguments)})"
+        case lir.CallRef(signature=signature_, callee=callee, arguments=arguments):
+            call = "return_call_ref" if tail else "call_ref"
+            return f"({call} {ident(signature_)} {operands((*arguments, callee))})"
+        case lir.RefFunc(function=function):
+            return f"(ref.func {ident(function)})"
+        case lir.New(layout=layout, operands=values):
+            return f"(struct.new {ident(layout)} {operands(values)})"
+        case lir.NewArray(layout=layout, elements=elements):
+            return f"(array.new_fixed {ident(layout)} {len(elements)} {operands(elements)})"
+        case lir.NewData(layout=layout, data=data, length=length):
+            return (
+                f"(array.new_data {ident(layout)} {ident(data)}"
+                f" (i32.const 0) (i32.const {length}))"
+            )
+        case lir.Get(layout=layout, index=index, receiver=receiver):
+            return f"(struct.get {ident(layout)} {index} {operand(receiver)})"
+        case lir.Cast(layout=layout, value=value):
+            return f"(ref.cast (ref null {ident(layout)}) {operand(value)})"
         case lir.Unreachable():
             return "(unreachable)"
+        case lir.Index(layout=layout, receiver=receiver, index=index, packed=packed):
+            get = "array.get_u" if packed else "array.get"
+            return f"({get} {ident(layout)} {operand(receiver)} {operand(index)})"
         case lir.Let() | lir.Seq():
-            raise AssertionError("instructions_for runs these in line")
+            return operand(expr)
 
 
-def if_instruction(expr: lir.If, tail: bool, context: Context) -> str:
-    then = indented(instructions_for(expr.then, tail, context), 2)
-    otherwise = indented(instructions_for(expr.otherwise, tail, context), 2)
-    return (
-        f"(if{result_clause(expr.type)} {operand(expr.condition, context)}\n"
-        f"  (then\n{then})\n"
-        f"  (else\n{otherwise}))"
-    )
+def lets(expr: lir.Expr) -> Iterator[tuple[str, lir.Type]]:
+    """Every local a body binds, with its type."""
+    if isinstance(expr, lir.Let):
+        yield expr.name, expr.value.type
+    for child in children(expr):
+        yield from lets(child)
 
 
-def store_instruction(expr: lir.Store, context: Context) -> str:
-    assert isinstance(expr.value.type, lir.Scalar)
-    valtype = expr.value.type.valtype
-    narrow = str(expr.width) if valtype == "i32" and expr.width < 32 else ""
-    address, value = operand(expr.address, context), operand(expr.value, context)
-    return f"({valtype}.store{narrow}{offset_clause(expr.offset)} {address} {value})"
-
-
-def load_opcode(expr: lir.Load) -> str:
-    valtype = expr.type.valtype
-    if valtype == "i32" and expr.width < 32:
-        return f"i32.load{expr.width}_{'s' if expr.signed else 'u'}"
-    return f"{valtype}.load"
-
-
-def offset_clause(offset: int) -> str:
-    return f" offset={offset}" if offset else ""
-
-
-def address_plus(address: str, offset: int, pointer: lir.ValType) -> str:
-    return (
-        f"({pointer}.add {address} ({pointer}.const {offset}))" if offset else address
-    )
+def children(expr: lir.Expr) -> tuple[lir.Expr, ...]:
+    match expr:
+        case (
+            lir.Const()
+            | lir.Nothing()
+            | lir.Local()
+            | lir.Unreachable()
+            | lir.RefFunc()
+            | lir.NewData()
+        ):
+            return ()
+        case lir.Let(value=value, body=body):
+            return (value, body)
+        case lir.Seq(first=first, then=then):
+            return (first, then)
+        case lir.If(condition=condition, then=then, otherwise=otherwise):
+            return (condition, then, otherwise)
+        case lir.Builtin(operands=values) | lir.New(operands=values):
+            return values
+        case lir.Call(arguments=arguments):
+            return arguments
+        case lir.CallRef(callee=callee, arguments=arguments):
+            return (*arguments, callee)
+        case lir.NewArray(elements=elements):
+            return elements
+        case lir.Get(receiver=receiver):
+            return (receiver,)
+        case lir.Index(receiver=receiver, index=index):
+            return (receiver, index)
+        case lir.Cast(value=value):
+            return (value,)
 
 
 #
@@ -499,16 +303,20 @@ def value_type(type_: lir.Type) -> str:
     match type_:
         case lir.Scalar(valtype=valtype):
             return valtype
+        case lir.Ref(layout=layout):
+            return f"(ref null {ident(layout)})"
+        case lir.Func(signature=signature_):
+            return f"(ref {ident(signature_)})"
         case lir.Empty():
             raise AssertionError("a value of size zero has no Wasm type")
 
 
-def identifier(name: str) -> str:
+def ident(name: str) -> str:
     """A quoted identifier, so names can read as source spells them."""
     return f'$"{name}"'
 
 
-def quoted(text: str | bytes) -> str:
+def quote(text: str | bytes) -> str:
     # WAT strings use byte escapes, not JSON's Unicode escapes.
     content = text.encode() if isinstance(text, str) else text
     return (
@@ -521,10 +329,10 @@ def quoted(text: str | bytes) -> str:
     )
 
 
-def operands(exprs: tuple[lir.Expr, ...], context: Context) -> str:
-    return " ".join(operand(e, context) for e in exprs)
+def operands(exprs: tuple[lir.Expr, ...]) -> str:
+    return " ".join(map(operand, exprs))
 
 
-def indented(lines: tuple[str, ...], depth: int = 1) -> str:
+def indent(lines: tuple[str, ...], depth: int = 1) -> str:
     prefix = "  " * depth
     return "\n".join(prefix + line.replace("\n", "\n" + prefix) for line in lines)

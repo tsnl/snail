@@ -1,54 +1,52 @@
 """The lowered program: Wasm-shaped functions over expression trees.
 
-Every source construct is gone. A value is a Wasm scalar, or it is bytes in
-the one linear memory and the program handles its address, which is a scalar
-too. Generic methods are specialized, methods are functions, and operators are
-instructions. Control flow stays structured, as it was in source and as Wasm
-wants it, so a function body is one expression. A `let` binds a local in its
-body alone and names it by its binding site, which reads well but is not
-unique: `f(1)(2)` binds one name for each call.
-
-Memory a call keeps on the stack is its frame: `Frame(offset)` is an address
-in it. doc/linear-memory.md describes the layout and the calls.
+Every source construct is gone. Types are Wasm representations, generic methods
+are specialized, methods are functions, and operators are instructions. Control
+flow stays structured, as it was in source and as Wasm wants it, so a function
+body is one expression. A `let` binds a local in its body alone and names it by
+its binding site, which reads well but is not unique: `f(1)(2)` binds one name
+for each call.
 """
 
 import dataclasses
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, cast
 
 __all__ = [
-    "NULL_BYTES",
+    "Array",
     "Builtin",
     "Call",
-    "CallIndirect",
+    "CallRef",
+    "Cast",
     "Const",
-    "Copy",
     "Data",
     "Empty",
-    "Executable",
     "Expr",
-    "Frame",
+    "Func",
     "Function",
-    "FunctionIndex",
-    "Home",
+    "Get",
     "If",
+    "Index",
+    "Layout",
     "Let",
-    "Load",
     "Local",
+    "Module",
+    "New",
+    "NewArray",
+    "NewData",
     "Nothing",
+    "Ref",
+    "RefFunc",
     "Scalar",
     "Seq",
-    "Store",
+    "Signature",
+    "Struct",
     "Type",
     "Unreachable",
     "ValType",
-    "Width",
-    "data_end",
     "format_lir",
     "map_children",
-    "round_up",
-    "word_size",
 ]
 
 
@@ -57,10 +55,11 @@ __all__ = [
 #
 
 
-def format_lir(executable: Executable) -> str:
-    data = (f"data {d.address} = {d.content!r}" for d in executable.data)
-    functions = map(format_function, executable.functions)
-    return "\n\n".join((*data, *functions)) + "\n"
+def format_lir(module: Module) -> str:
+    layouts = map(format_layout, module.layouts)
+    data = (f"data {d.name} = {d.content!r}" for d in module.data)
+    functions = map(format_function, module.functions)
+    return "\n\n".join((*layouts, *data, *functions)) + "\n"
 
 
 def map_children(expr: Expr, change: Callable[[Expr], Expr]) -> Expr:
@@ -79,37 +78,17 @@ def map_children(expr: Expr, change: Callable[[Expr], Expr]) -> Expr:
 
 
 @dataclass(frozen=True)
-class Executable:
-    """What a program is lowered to: its functions, the bytes its memory starts
-    with, and the functions a closure can name by index, in index order.
-
-    `pointer` is the type of an address: i32 on wasm32, i64 on wasm64. The
-    allocator's lists, the stack and then the heap follow its data.
-    """
-
+class Module:
+    layouts: tuple[Layout, ...]
     functions: tuple[Function, ...]
-    data: tuple[Data, ...]
-    table: tuple[str, ...]
-    pointer: ValType
-
-
-def data_end(data: Iterable[Data]) -> int:
-    return max((d.address + len(d.content) for d in data), default=NULL_BYTES)
-
-
-# Nothing is stored in the first bytes of memory, so no address is 0.
-NULL_BYTES = 16
-
-
-def round_up(value: int, to: int) -> int:
-    return (value + to - 1) // to * to
+    data: tuple[Data, ...] = ()
 
 
 @dataclass(frozen=True)
 class Data:
-    """Bytes at an address the executable's memory starts with."""
+    """Bytes the module carries, for the text literals that copy them."""
 
-    address: int
+    name: str
     content: bytes
 
 
@@ -117,9 +96,8 @@ class Data:
 class Function:
     """A function with a body, or an import when it has a link name instead.
 
-    An exported function is visible to the host under its export name. `frame`
-    is how many bytes of stack a call keeps: room for its memory parameters,
-    which only a tail call to it moves there, then its own slots.
+    An exported function is visible to the host under its export name. A
+    closure's code declares its signature, so a reference to it has that type.
     """
 
     name: str
@@ -128,29 +106,27 @@ class Function:
     body: Expr | None
     link_name: str | None = None
     export: str | None = None
-    frame: int = 0
+    signature: str | None = None
 
 
 #
-# Types
+# Types and layouts
 #
 
 
 type ValType = Literal["i32", "i64", "f32", "f64"]
 
 
-def word_size(pointer: ValType) -> int:
-    return 8 if pointer == "i64" else 4
-
-
-# How many bits a value takes in memory, which for a narrow integer is fewer
-# than the i32 that holds it in a local.
-type Width = Literal[8, 16, 32, 64]
-
-
 @dataclass(frozen=True)
 class Scalar:
     valtype: ValType
+
+
+@dataclass(frozen=True)
+class Ref:
+    """A nullable reference to the named layout."""
+
+    layout: str
 
 
 @dataclass(frozen=True)
@@ -162,7 +138,50 @@ class Empty:
     """
 
 
-type Type = Scalar | Empty
+@dataclass(frozen=True)
+class Func:
+    """A reference to a function of the named signature."""
+
+    signature: str
+
+
+type Type = Scalar | Ref | Func | Empty
+
+
+@dataclass(frozen=True)
+class Struct:
+    """A struct, final unless open; a case of an enum names the enum as parent."""
+
+    name: str
+    fields: tuple[Type, ...]
+    parent: str | None = None
+    open: bool = False
+
+
+@dataclass(frozen=True)
+class Array:
+    """An array; UInt8 elements pack into bytes.
+
+    Source cannot write to an array. Only builtins write, and only to an array
+    they have just made, so only a writable array is spelled mutable.
+    """
+
+    name: str
+    element: Type
+    packed: bool = False
+    writable: bool = False
+
+
+@dataclass(frozen=True)
+class Signature:
+    """A function type, for the code a closure holds."""
+
+    name: str
+    parameters: tuple[Type, ...]
+    result: Type
+
+
+type Layout = Struct | Array | Signature
 
 
 #
@@ -236,111 +255,95 @@ class Builtin:
 
 @dataclass(frozen=True)
 class Call:
-    """Call a function by name.
-
-    With `into`, the function writes a memory result at that address, which it
-    takes as its last argument, and the call's value is that address. `homes`
-    says which arguments are the addresses of memory values, for lowering to
-    move those a tail call would pass out of the frame it gives up.
-    """
-
     function: str
     arguments: tuple[Expr, ...]
     type: Type
-    into: Frame | None = None
-    homes: tuple[Home, ...] = ()
 
 
 @dataclass(frozen=True)
-class CallIndirect:
-    """Call the function at an index of the table, as a closure's code is."""
+class CallRef:
+    """Call the function a reference holds, such as a closure's code."""
 
-    index: Expr
+    signature: str
+    callee: Expr
     arguments: tuple[Expr, ...]
     type: Type
-    into: Frame | None = None
-    homes: tuple[Home, ...] = ()
 
 
 @dataclass(frozen=True)
-class Home:
-    """A memory argument of a call: which argument is its address, and the
-    room the callee's frame keeps for a value of its size, at an offset from
-    the frame's start. A call passes the address of the value where it is. A
-    tail call cannot, for a value in the frame it gives up: the value is moved
-    into the room, whose address is passed. `kept` says the argument is the
-    caller's own parameter for the same room: it is in an older frame, or in
-    that very room, so it stays."""
-
-    argument: int
-    offset: int
-    size: int
-    kept: bool = False
-
-
-@dataclass(frozen=True)
-class FunctionIndex:
-    """A function's index in the table, which names it in memory."""
-
+class RefFunc:
     function: str
+    signature: str
+
+    @property
+    def type(self) -> Type:
+        return Func(self.signature)
+
+
+@dataclass(frozen=True)
+class New:
+    """Allocate a struct; an enum's case is typed as its enum."""
+
+    layout: str
+    operands: tuple[Expr, ...]
+    type: Type
+
+
+@dataclass(frozen=True)
+class NewArray:
+    layout: str
+    elements: tuple[Expr, ...]
+
+    @property
+    def type(self) -> Type:
+        return Ref(self.layout)
+
+
+@dataclass(frozen=True)
+class NewData:
+    """A new array of bytes, copied whole from the named data."""
+
+    layout: str
+    data: str
+    length: int
+
+    @property
+    def type(self) -> Type:
+        return Ref(self.layout)
+
+
+@dataclass(frozen=True)
+class Get:
+    layout: str
     index: int
-
-    @property
-    def type(self) -> Type:
-        return Scalar("i32")
+    receiver: Expr
+    type: Type
 
 
 @dataclass(frozen=True)
-class Load:
-    """Read a scalar at an address plus a constant offset."""
-
-    type: Scalar
-    address: Expr
-    offset: int
-    width: Width
-    signed: bool = False
+class Index:
+    layout: str
+    receiver: Expr
+    index: Expr
+    type: Type
+    packed: bool = False
 
 
 @dataclass(frozen=True)
-class Store:
-    """Write a scalar at an address plus a constant offset."""
+class Cast:
+    """Narrow an enum to the case its tag says it is."""
 
-    address: Expr
-    offset: int
+    layout: str
     value: Expr
-    width: Width
 
     @property
     def type(self) -> Type:
-        return Empty()
-
-
-@dataclass(frozen=True)
-class Copy:
-    """Copy `size` bytes from one address to another: a number of them, or
-    a count the program works out as it runs."""
-
-    target: Expr
-    source: Expr
-    size: int | Expr
-
-    @property
-    def type(self) -> Type:
-        return Empty()
-
-
-@dataclass(frozen=True)
-class Frame:
-    """An address in the current call's frame."""
-
-    offset: int
-    type: Scalar
+        return Ref(self.layout)
 
 
 @dataclass(frozen=True)
 class Unreachable:
-    """A trap: where checking proved control cannot arrive, or where a check
-    the program makes as it runs fails."""
+    """A trap, where checking proved control cannot arrive."""
 
     type: Type
 
@@ -354,12 +357,14 @@ type Expr = (
     | If
     | Builtin
     | Call
-    | CallIndirect
-    | FunctionIndex
-    | Load
-    | Store
-    | Copy
-    | Frame
+    | CallRef
+    | RefFunc
+    | New
+    | NewArray
+    | NewData
+    | Get
+    | Index
+    | Cast
     | Unreachable
 )
 
@@ -372,12 +377,14 @@ EXPRESSIONS = (
     If,
     Builtin,
     Call,
-    CallIndirect,
-    FunctionIndex,
-    Load,
-    Store,
-    Copy,
-    Frame,
+    CallRef,
+    RefFunc,
+    New,
+    NewArray,
+    NewData,
+    Get,
+    Index,
+    Cast,
     Unreachable,
 )
 
@@ -385,6 +392,19 @@ EXPRESSIONS = (
 #
 # Readable formatting
 #
+
+
+def format_layout(layout: Layout) -> str:
+    match layout:
+        case Struct(name=name, fields=fields, parent=parent):
+            extends = f" <: {parent}" if parent else ""
+            return f"struct {name}{extends} {{ {', '.join(map(format_type, fields))} }}"
+        case Array(name=name, element=element, packed=packed, writable=writable):
+            spelled = "i8" if packed else format_type(element)
+            return f"array {name} {{ {'mut ' if writable else ''}{spelled} }}"
+        case Signature(name=name, parameters=parameters, result=result):
+            spelled = ", ".join(map(format_type, parameters))
+            return f"signature {name} ({spelled}) -> {format_type(result)}"
 
 
 def format_function(function: Function) -> str:
@@ -395,16 +415,19 @@ def format_function(function: Function) -> str:
     if function.link_name is not None:
         return f"extern {signature} from {function.link_name!r}"
     assert function.body is not None
-    frame = f" frame {function.frame}" if function.frame else ""
-    return f"func {signature}{frame} =\n  {format_expr(function.body, '  ')}"
+    return f"func {signature} =\n  {format_expr(function.body, '  ')}"
 
 
 def format_type(type_: Type) -> str:
     match type_:
         case Scalar(valtype=valtype):
             return valtype
+        case Ref(layout=layout):
+            return f"%{layout}"
         case Empty():
             return "empty"
+        case Func(signature=signature):
+            return f"func %{signature}"
 
 
 def format_expr(expr: Expr, indent: str) -> str:
@@ -430,26 +453,25 @@ def format_expr(expr: Expr, indent: str) -> str:
             )
         case Builtin(template=template, operands=operands):
             return template.format(*(format_expr(o, inner) for o in operands))
-        case Call(function=function, arguments=arguments, into=into):
-            target = f" into {format_expr(into, inner)}" if into else ""
-            return f"(call {function} {format_list(arguments, inner)}{target})"
-        case CallIndirect(index=index, arguments=arguments, into=into):
-            target = f" into {format_expr(into, inner)}" if into else ""
-            index_ = format_expr(index, inner)
-            return f"(call_indirect {index_} {format_list(arguments, inner)}{target})"
-        case FunctionIndex(function=function):
-            return f"(index {function})"
-        case Load(address=address, offset=offset, width=width):
-            return f"(load{width} {format_expr(address, inner)} +{offset})"
-        case Store(address=address, offset=offset, value=value, width=width):
-            address_, value_ = format_expr(address, inner), format_expr(value, inner)
-            return f"(store{width} {address_} +{offset} {value_})"
-        case Copy(target=target, source=source, size=size):
-            target_, source_ = format_expr(target, inner), format_expr(source, inner)
-            size_ = size if isinstance(size, int) else format_expr(size, inner)
-            return f"(copy {target_} {source_} {size_})"
-        case Frame(offset=offset):
-            return f"frame+{offset}"
+        case Call(function=function, arguments=arguments):
+            return f"(call {function} {format_list(arguments, inner)})"
+        case CallRef(callee=callee, arguments=arguments):
+            callee_ = format_expr(callee, inner)
+            return f"(call_ref {callee_} {format_list(arguments, inner)})"
+        case RefFunc(function=function):
+            return f"(ref.func {function})"
+        case New(layout=layout, operands=operands):
+            return f"(new {layout} {format_list(operands, inner)})"
+        case NewArray(layout=layout, elements=elements):
+            return f"(new_array {layout} {format_list(elements, inner)})"
+        case NewData(layout=layout, data=data):
+            return f"(new_data {layout} {data})"
+        case Get(index=index, receiver=receiver):
+            return f"{format_expr(receiver, inner)}.{index}"
+        case Index(receiver=receiver, index=index):
+            return f"{format_expr(receiver, inner)}[{format_expr(index, inner)}]"
+        case Cast(layout=layout, value=value):
+            return f"(cast {layout} {format_expr(value, inner)})"
         case Unreachable():
             return "unreachable"
 

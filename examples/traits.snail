@@ -1,43 +1,41 @@
-# Traits, impl blocks, bounds, and a blanket impl.
+#! Traits, impl blocks, bounds, and a blanket impl.
 
-def main(): unit = {
-    let point = Point { x = 2, y = 3 };
-    let labelled = LabelledPoint { point = point, label = "origin-ish" };
-    print(fmt("{} {}\n", greet(labelled), labelled.point))
-};
+struct TraitDemo
 
-for[T: Shout]
-def greet(value: T): string = value.shout();
+impl TraitDemo =
+    def main() =
+        let point = Point { x = 2, y = 3 } in
+        let labelled = LabelledPoint { point = point, label = "origin-ish" } in
+        Print.print(fmt("{} {}\n", TraitDemo.greet(labelled), labelled.point))
 
-def Shout := trait {
-    def shout(self): string;
-};
+    def greet<T: Shout>(value: T) -> Text = value.shout()
 
-# Every Named type can shout its greeting.
-for[T: Named]
-impl T: Shout {
-    def shout(self): string = self.greeting();
-}
+trait Shout =
+    def shout(self) -> Text
 
-def Named := trait {
-    def name(self): string;
+## Every Named type can shout its greeting.
+for<T: Named>
+impl T: Shout =
+    def shout(self) -> Text = self.greeting()
 
-    # A method with a body serves every impl, which cannot replace it.
-    def greeting(self): string = self.name();
-};
+trait Named =
+    def name(self) -> Text
+    ## A method with a body serves every impl, which cannot replace it.
+    def greeting(self) -> Text = self.name()
 
-# Composition over inheritance: a labelled point holds a point.
-def LabelledPoint := struct { point: Point, label: string };
+## Composition over inheritance: a labelled point holds a point.
+struct LabelledPoint { point: Point, label: Text }
 
-impl LabelledPoint: Named {
-    def name(self): string = self.label;
-}
+impl LabelledPoint: Named =
+    def name(self) -> Text = label
 
-def Point := struct { x: i32, y: i32 };
+struct Point { x: Int32, y: Int32 }
 
-# A type displays itself through its parts.
-impl Point: Display {
-    def display(self): string = fmt("({}, {})", self.x, self.y);
-}
+## A type displays itself through its parts.
+impl Point: Display =
+    def display(self) -> Text = fmt("({}, {})", x, y)
 
-extern def print(text: string) from "snail_runtime__print_utf8";
+struct Print
+
+impl Print =
+    extern def print(text: Text) from "snail_runtime__print_utf8"

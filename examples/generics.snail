@@ -1,26 +1,31 @@
-# Polymorphic structs, methods, and named construction.
+#! Polymorphic structs, methods, and named construction.
 
-def main(): unit = {
-    let box = Box(i32) { value = 42 };
-    let nested: Box(Box(i32)) = Box { value = box };
-    let number = identity(nested.get().get());
-    let text = identity("hello\n");
-    print(fmt("{} {}", number, box.keep(text)))
-};
+struct GenericDemo
 
-# A value with its type preserved.
-def Box(T: Type) := struct { value: T };
+impl GenericDemo =
+    def main() =
+        let box = Box<Int32> { value = 42 } in
+        let nested: Box<Box<Int32>> = Box { value = box } in
+        let number = Identity.apply<Int32>(nested.get().get()) in
+        let text = Identity.apply("hello\n") in
+        Print.print(fmt("{} {}", number, box.keep::<Text>(text)))
 
-for[T: Type]
-impl Box(T) {
-    def get(self): T = self.value;
+## A value with its type preserved.
+struct Box<T: Any> { value: T }
 
-    # A method with its own type parameter.
-    for[U: Type]
-    def keep(self, other: U): U = other;
-}
+for<T: Any>
+impl Box<T> =
+    def get(self) -> T = self.value
 
-for[T: Type]
-def identity(value: T): T = value;
+    ## A method with its own type parameter.
+    def keep<U: Any>(self, other: U) -> U = other
 
-extern def print(text: string) from "snail_runtime__print_utf8";
+struct Identity
+
+impl Identity =
+    def apply<T: Any>(value: T) -> T = value
+
+struct Print
+
+impl Print =
+    extern def print(text: Text) from "snail_runtime__print_utf8"

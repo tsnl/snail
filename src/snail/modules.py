@@ -1,19 +1,19 @@
-"""How a module's name and its path correspond.
+"""Find a program's modules: each file is one, named by its path from the root.
 
-A module is one file, named by its path from a root. The entry's directory is
-a program's root, so `import { geo.points { Point } }` reads `geo/points.snail`
-beside the entry. The common library is the modules in `src/common`, which come
-with the compiler: `import { common.utf8 { valid } }` reads one of them,
-whatever is beside the entry. `common.prelude` is the one every module imports
-whole without saying so.
+The entry file's directory is the root, so `import { geo.points { Point } }`
+reads `geo/points.snail` beside it. The prelude is a module too, which every
+module imports whole without saying so.
 """
 
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
-from . import ast
-from .feedback import UserError
+from . import ast, source
+from .excepts import UserError
+from .parser import Parser
 
-__all__ = ["PRELUDE", "in_library", "module_name", "module_path"]
+__all__ = ["Source", "load", "prelude"]
 
 
 #
@@ -21,45 +21,49 @@ __all__ = ["PRELUDE", "in_library", "module_name", "module_path"]
 #
 
 
-def module_path(name: str, root: Path) -> Path:
-    """Where a module is read from: under the root, or one of the library's
-    where the library is."""
-    base = LIBRARY.parent if in_library(name) else root
-    return base.joinpath(*name.split(".")).with_suffix(".snail")
+@dataclass(frozen=True)
+class Source:
+    """A parsed module and its name."""
+
+    name: str
+    file: ast.File
 
 
-def module_name(module: ast.Module, root: Path) -> str:
-    """The name that `module_path` gives a module's path for."""
-    path = module.loc.module.path
-    if path.is_relative_to(LIBRARY):
-        return dotted(path.relative_to(LIBRARY.parent))
-    name = dotted(path.relative_to(root))
-    if in_library(name):
-        raise UserError(
-            module.loc,
-            "duplicate-name",
-            f"a module cannot be named {name}: `common` and the names under it"
-            " are the common library's",
+def load(entry: Path, parser: Parser) -> tuple[Source, ...]:
+    """The entry's module first, then every module its imports reach."""
+    root = entry.parent
+    sources: dict[str, Source] = {}
+    pending: list[tuple[str, Path, ast.Import | None]] = [(entry.stem, entry, None)]
+    while pending:
+        name, path, cause = pending.pop(0)
+        if name in sources:
+            continue
+        sources[name] = Source(name, parse(path, parser, cause))
+        pending.extend(
+            (i.module, root.joinpath(*i.module.split(".")).with_suffix(".snail"), i)
+            for i in sources[name].file.imports
         )
-    return name
+    return tuple(sources.values())
 
 
-def in_library(name: str) -> bool:
-    """Whether a module's name is one of the library's to give: `common` and
-    every name under it."""
-    return name.split(".")[0] == LIBRARY.name
+@cache
+def prelude() -> Source:
+    path = Path(__file__).with_name("prelude.snail")
+    return Source("prelude", parse(path, Parser(), None))
 
 
 #
-# Names and paths
+# Reading a module
 #
 
 
-LIBRARY = Path(__file__).parent.with_name("common")
-
-# The library module that every module imports whole.
-PRELUDE = f"{LIBRARY.name}.prelude"
-
-
-def dotted(path: Path) -> str:
-    return ".".join(path.with_suffix("").parts)
+def parse(path: Path, parser: Parser, cause: ast.Import | None) -> ast.File:
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        if cause is None:
+            raise
+        raise UserError(
+            cause.loc, "missing-module", f"no module {cause.module} at {path}"
+        ) from None
+    return parser.parse(source.File(path, text))

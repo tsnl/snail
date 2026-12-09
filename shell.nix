@@ -12,8 +12,7 @@ let
 in
 # What `make` and the tests run: uv with Python for the compiler, tree-sitter
 # to generate the parser, Binaryen to assemble and optimize the Wasm, and Node
-# to run it. `editors/zed/pin-grammar.sh` runs toml-cli and moreutils' sponge.
-# CI enters this same shell.
+# to run it. CI enters this same shell.
 pkgs.mkShell (
   {
     packages =
@@ -28,8 +27,6 @@ pkgs.mkShell (
         python3
         uv
         tree-sitter
-        toml-cli
-        moreutils
         binaryen
       ]
       ++ lib.optionals withGraphics [

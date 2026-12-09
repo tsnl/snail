@@ -1,30 +1,24 @@
-"""Packaging a program's Wasm text into a bundle that NodeJS or a browser runs,
-and running it."""
+"""Effectful tool invocation and browser/Node bundle packaging."""
 
 import html
 import json
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import webbrowser
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Literal, cast, get_args
 from urllib.parse import quote
 
-from . import feedback
+from . import vocab
+from .excepts import UserError
+from .source import Loc
 
-__all__ = [
-    "FEATURES",
-    "Target",
-    "ToolFailed",
-    "build",
-    "entry",
-    "execute",
-    "output_file",
-]
+__all__ = ["FEATURES", "Bundle", "build", "execute"]
 
 
 #
@@ -32,50 +26,89 @@ __all__ = [
 #
 
 
-# A plain assignment, not a `type` statement, so that the command line can read
-# its values.
-Target = Literal["nodejs", "browser"]
+def build(
+    wat: str,
+    output: Path,
+    target: vocab.Target,
+    loc: Loc,
+) -> Bundle:
+    """Write <output>.wasm, the target's runtime modules, and an entry beside them.
+
+    The entry is main.mjs for NodeJS and <output>.html for the browser.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
+    wasm_path = output.with_suffix(".wasm")
+    with tempfile.TemporaryDirectory(prefix="snail-") as directory:
+        source = Path(directory) / "input.wat"
+        binary = Path(directory) / "input.wasm"
+        source.write_text(wat)
+        run(
+            (
+                "wasm-as",
+                str(source),
+                "-o",
+                str(binary),
+                *FEATURES,
+            ),
+            loc,
+        )
+        run(
+            (
+                "wasm-opt",
+                str(binary),
+                "-o",
+                str(wasm_path),
+                "-O1",
+                *FEATURES,
+            ),
+            loc,
+        )
+    for module in ("common", target):
+        name = f"snail_runtime_{module}.mjs"
+        shutil.copyfile(Path(__file__).with_name(name), output.with_name(name))
+    start = START.format(target=target, wasm=json.dumps("./" + wasm_path.name))
+    if target == "nodejs":
+        entry = output.with_name("main.mjs")
+        entry.write_text(start, encoding="utf-8")
+    else:
+        entry = output.with_suffix(".html")
+        entry.write_text(
+            PAGE.format(title=html.escape(output.name), start=start), encoding="utf-8"
+        )
+    return Bundle(wasm_path, entry)
 
 
-def build(output: Path) -> None:
-    """Assemble <output>.wat into <output>.wasm, and write beside it the runtime
-    modules and an entry for each target."""
-    assemble(output)
-    copy_runtime(output)
-    write_entries(output)
+def execute(bundle: Bundle, loc: Loc) -> int:
+    if bundle.entry.suffix == ".mjs":
+        try:
+            return subprocess.run(
+                ("node", str(bundle.entry.resolve())),
+                check=False,
+            ).returncode
+        except OSError as error:
+            raise UserError(loc, "tool-failed", f"cannot run node: {error}") from error
+        except KeyboardInterrupt:
+            return 130
+    handler = partial(
+        SimpleHTTPRequestHandler, directory=str(bundle.entry.parent.resolve())
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
+        print(f"Serving {url} (Ctrl-C to stop)", flush=True)
+        webbrowser.open(url)
+        with suppress(KeyboardInterrupt):
+            server.serve_forever()
+    return 0
 
 
-def output_file(output: Path, suffix: str) -> Path:
-    """One of a program's files: its name and the suffix, so that a name
-    with a dot in it, `example.part`, keeps all of it."""
-    return output.with_name(output.name + suffix)
-
-
-def execute(output: Path, target: Target) -> int:
-    """Start the program on the target, and answer the status it exits with."""
-    match target:
-        case "nodejs":
-            return run_with_node(entry(output, target))
-        case "browser":
-            serve_page(entry(output, target))
-            return 0
-
-
-def entry(output: Path, target: Target) -> Path:
-    """The file that starts the program on the target."""
-    match target:
-        case "nodejs":
-            return output.with_name("main.mjs")
-        case "browser":
-            return output_file(output, ".html")
-
-
-class ToolFailed(Exception):
-    """A tool that a build or a run needs failed, or could not start."""
+@dataclass(frozen=True)
+class Bundle:
+    wasm: Path
+    entry: Path
 
 
 #
-# Bundle
+# Tool invocation
 #
 
 
@@ -88,37 +121,26 @@ FEATURES = (
 )
 
 
-def assemble(output: Path) -> None:
-    wat, wasm = output_file(output, ".wat"), output_file(output, ".wasm")
-    run_tool(("wasm-opt", str(wat), "-o", str(wasm), "-O1", *FEATURES))
-
-
-def copy_runtime(output: Path) -> None:
-    for module in ("common", *get_args(Target)):
-        name = f"snail_runtime_{module}.mjs"
-        shutil.copyfile(Path(__file__).with_name(name), output.with_name(name))
-
-
-def write_entries(output: Path) -> None:
-    for target in cast(tuple[Target, ...], get_args(Target)):
-        entry(output, target).write_text(entry_text(output, target), encoding="utf-8")
+def run(command: tuple[str, ...], loc: Loc) -> None:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise UserError(
+            loc, "tool-failed", f"cannot run {command[0]}: {error}"
+        ) from error
+    if result.returncode:
+        raise UserError(
+            loc,
+            "tool-failed",
+            f"{command[0]} failed:\n{result.stderr.strip() or result.stdout.strip()}",
+        )
 
 
 #
 # Entry points
 #
 
-
-def entry_text(output: Path, target: Target) -> str:
-    wasm = json.dumps("./" + output_file(output, ".wasm").name)
-    start = START.format(target=target, wasm=wasm)
-    match target:
-        case "nodejs":
-            return start
-        case "browser":
-            return PAGE.format(title=html.escape(output.name), start=start)
-
-
+# Instantiate the program with the target's runtime and start it.
 START = textwrap.dedent(
     """\
     import {{ instantiate }} from "./snail_runtime_{target}.mjs";
@@ -127,7 +149,6 @@ START = textwrap.dedent(
     instance.exports.main();
     """
 )
-
 
 PAGE = textwrap.dedent(
     """\
@@ -139,44 +160,3 @@ PAGE = textwrap.dedent(
     {start}</script>
     """
 )
-
-
-#
-# Running
-#
-
-
-def run_with_node(script: Path) -> int:
-    command = ("node", str(script.resolve()))
-    try:
-        return subprocess.run(command, check=False).returncode
-    except OSError as error:
-        raise ToolFailed(f"cannot run node: {error}") from error
-    except KeyboardInterrupt:
-        return 130
-
-
-def serve_page(page: Path) -> None:
-    directory = str(page.parent.resolve())
-    handler = partial(SimpleHTTPRequestHandler, directory=directory)
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        url = f"http://127.0.0.1:{server.server_port}/{quote(page.name)}"
-        feedback.print(f"Serving {url} (Ctrl-C to stop)", id="serving-page")
-        webbrowser.open(url)
-        with suppress(KeyboardInterrupt):
-            server.serve_forever()
-
-
-#
-# Tools
-#
-
-
-def run_tool(command: tuple[str, ...]) -> None:
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-    except OSError as error:
-        raise ToolFailed(f"cannot run {command[0]}: {error}") from error
-    if result.returncode:
-        output = result.stderr.strip() or result.stdout.strip()
-        raise ToolFailed(f"{command[0]} failed:\n{output}")

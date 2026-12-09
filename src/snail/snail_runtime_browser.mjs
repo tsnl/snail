@@ -21,5 +21,7 @@ export async function instantiate(url) {
 //
 
 function write(text) {
-    document.getElementById("output").append(document.createTextNode(text));
+    const output = document.getElementById("output");
+    if (output) output.append(document.createTextNode(text));
+    else console.log(text);
 }

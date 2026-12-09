@@ -10,11 +10,11 @@
 export default grammar({
     name: "snail",
 
-    // A comment is an extra, so it never decides a parse; the AST builder
-    // gives each to the line it is written above.
-    extras: $ => [/\s/, $.comment],
+    // Doc comments are extras like any comment, so they never decide a parse;
+    // the AST builder gives each run of them to the node that follows it.
+    extras: $ => [/\s/, $._comment, $.module_doc, $.definition_doc],
 
-    word: $ => $.identifier,
+    word: $ => $.lid,
 
     // A def's `params` is the self or the plain list itself.
     inline: $ => [$.param_list],
@@ -23,23 +23,28 @@ export default grammar({
     // precedence. The shape of the rules settles every choice.
     conflicts: _ => [],
 
-    // A keyword is never an identifier.
+    // Formers delimit definitions and expressions even without newlines.
     reserved: {
         global: _ => [
-            "struct", "enum", "trait", "impl", "for", "def", "let", "self",
-            "export", "import", "fmt", "match", "and", "or",
-            "if", "else", "true", "false", "extern", "from", "Fn",
+            "struct", "enum", "self", "trait", "impl", "for", "def", "let",
+            "export", "import", "derive", "fmt",
+            "match", "with", "and", "or",
+            "if", "then", "else", "in", "true", "false", "extern", "from",
         ],
     },
 
+    supertypes: $ => [
+        $.type,
+    ],
+
     rules: {
-        // A module: what it exports, what it imports, then its definitions.
-        // A module that exports or imports nothing leaves that clause out;
-        // when both are written, the export comes first.
-        module: $ => seq(
+        // A file is one module: what it exports, what it imports, then its
+        // definitions. A file that exports or imports nothing leaves that
+        // clause out; when both are written, the export comes first.
+        file: $ => seq(
             optional(field("export", $.export)),
             optional(field("import", $.import)),
-            repeat(field("definition", choice($.def, $.extern_def, $.impl))),
+            repeat(field("definition", choice($.struct, $.enum, $.trait, $.impl))),
         ),
 
         //
@@ -47,77 +52,113 @@ export default grammar({
         //
 
         // Each file is a module. `export { Point }` exports Point's bundle:
-        // the declaration and its impls. A function or a const is exported
-        // alone.
-        export: $ => seq("export", "{", comma(field("name", $.identifier)), "}"),
+        // the declaration and its impls.
+        export: $ => seq("export", "{", comma(field("name", $.tid)), "}"),
 
         // `import { geo.points { Point } }` reads geo/points.snail.
         import: $ => seq("import", "{", repeat(field("group", $.import_group)), "}"),
         import_group: $ => seq(
             field("module", $.module_path),
             "{",
-            comma(field("name", $.identifier)),
+            comma(field("name", $.tid)),
             "}",
         ),
-        module_path: $ => sep1($.identifier, "."),
+        module_path: $ => sep1($.lid, "."),
 
         //
         // Definitions
         //
 
-        // `for[T: Display, n: usize]`: the parameters a call or an impl's
-        // receiver says, written before the def or impl they belong to.
-        binders: $ => seq("for", "[", comma1(field("binder", $.binder)), "]"),
-
-        // `T: Eq + Display`: each bound is a trait T implements. `n: usize`
-        // is a number the program is compiled for, as a type parameter is a
-        // type.
-        binder: $ => seq(
-            field("name", $.identifier),
-            ":",
-            sep1(field("bound", $._type), "+"),
+        // `derive(PartialEq, Eq)` asks for the impls a trait can write
+        // itself, from the fields or cases. `derive` is reserved, so it can
+        // never continue an expression.
+        attribute: $ => seq(
+            "derive",
+            "(",
+            comma(field("trait", $.tid)),
+            ")",
         ),
 
-        // `def f(n: i64): i64 = e;`, `def Box(T: Type) := struct { .. };`
-        // with the type left out, `def tau: f64 = e;` with no parameters, and
-        // in a trait `def eq(self, other: Self): bool;` with no body. Every
-        // def ends at its `;`.
-        def: $ => seq(
-            optional(field("binders", $.binders)),
+        // A struct is its fields, in braces like a record type:
+        // `struct Vec2 { x: Float32, y: Float32 }`. One with no fields has no
+        // braces either: `struct Marker`. Its methods are in impl blocks.
+        struct: $ => seq(
+            repeat(field("attribute", $.attribute)),
+            "struct",
+            field("name", $.tid),
+            optional(field("formals", $.formal_list)),
+            optional(seq("{", comma1(field("field", $.field_decl)), "}")),
+        ),
+
+        // `enum Color = Red | Green | Rgb { r: UInt8, g: UInt8, b: UInt8 }`,
+        // the first bar optional, so each case may start a line.
+        enum: $ => seq(
+            repeat(field("attribute", $.attribute)),
+            "enum",
+            field("name", $.tid),
+            optional(field("formals", $.formal_list)),
+            "=",
+            optional("|"),
+            sep1(field("case", $.enum_case), "|"),
+        ),
+
+        // A case holds its values as named fields, like a struct, and one
+        // with none has no braces.
+        enum_case: $ => seq(
+            field("name", $.tid),
+            optional(seq("{", comma1(field("field", $.field_decl)), "}")),
+        ),
+
+        // `trait Eq: PartialEq =`: a type that implements Eq implements
+        // PartialEq too, and a bound of Eq gives PartialEq's methods.
+        // A method without a body is required of each impl; one with a body
+        // serves every impl, which cannot replace it. A trait with no
+        // methods has no `=` either: `trait Any`.
+        trait: $ => seq(
+            "trait",
+            field("name", $.tid),
+            optional(seq(":", sep1(field("super", $.type), "+"))),
+            optional(seq("=", repeat1(field("body", choice($.def, $.abstract_def))))),
+        ),
+
+        // `impl T =` gives T methods of its own; `impl T: Trait =` implements
+        // a trait for it. Type parameters come first: `for<T: Show> impl ...`.
+        // An impl with no methods has no `=` either: `impl Int8: Eq`. A method
+        // is defined here or, as an `extern def`, imported from the host.
+        impl: $ => seq(
+            optional(seq("for", field("formals", $.formal_list))),
+            "impl",
+            field("type", $.type),
+            optional(seq(":", field("trait", $.type))),
+            optional(seq("=", field("def_list", repeat1(choice($.def, $.extern_def))))),
+        ),
+
+        field_decl: $ => seq(
+            field("declaration", $.param),
+        ),
+
+        // A def, an abstract def and an extern def share their signature.
+        // An omitted return type is Unit.
+        _signature: $ => seq(
             "def",
-            field("name", $.identifier),
-            optional(field("params", $.param_list)),
-            choice(
-                seq(":", field("type", $._type), optional(seq("=", field("body", $._expr)))),
-                seq(":=", field("body", $._expr)),
-            ),
-            ";",
+            field("name", $.lid),
+            optional(field("formals", $.formal_list)),
+            field("params", $.param_list),
+            optional(seq("->", field("return_type", $.type))),
         ),
 
-        // A function the host supplies, imported under its link name. It
-        // takes no type parameters, and answers unit when it states nothing.
+        def: $ => seq($._signature, "=", field("body", $._expr)),
+
+        // Required of each impl of the trait that declares it.
+        abstract_def: $ => $._signature,
+
+        // A method the host supplies, imported under its link name. It takes
+        // no type parameters.
         extern_def: $ => seq(
             "extern",
-            "def",
-            field("name", $.identifier),
-            field("params", $.param_list),
-            optional(seq(":", field("type", $._type))),
+            $._signature,
             "from",
             field("link_name", $.string_literal),
-            ";",
-        ),
-
-        // `impl T { .. }` gives T methods of its own; `impl T: Trait { .. }`
-        // implements a trait for it. A method is defined here or, as an
-        // `extern def`, imported from the host.
-        impl: $ => seq(
-            optional(field("binders", $.binders)),
-            "impl",
-            field("type", $._head),
-            optional(seq(":", field("trait", $._head))),
-            "{",
-            repeat(field("member", choice($.def, $.extern_def))),
-            "}",
         ),
 
         //
@@ -126,131 +167,164 @@ export default grammar({
         // As in the yacc grammar for C (doc/c-grammar/c.y), precedence is the
         // shape of the rules: a ladder of tiers, each an expression of the
         // tier just tighter or one of its own forms. `tier` writes a binary
-        // tier. A type is an expression, written where its tier allows. A
-        // closure runs as far right as it can, so it is no operand of an
-        // operator.
+        // tier. `let`, `if`, `match` and closures run as far right as they
+        // can, so none is an operand of an operator: an expression may end in
+        // one, after a `;` if anything comes first.
         //
 
-        _type: $ => $._unary_expr,
+        _expr: $ => choice(
+            $._sequence_expr,
+            alias($._sequence_then_open, $.sequence_expr),
+            $._open_expr,
+        ),
 
-        _expr: $ => choice($._or_expr, $.lambda_expr),
+        _sequence_then_open: $ => binary($._sequence_expr, ";", $._open_expr),
+
+        _open_expr: $ => choice($.let_expr, $.if_expr, $.match_expr, $.lambda_expr),
 
         // `&` and `^` bind tighter than a comparison, so `x & 1 == 0` tests
-        // a bit.
+        // a bit. `|` cannot join them: a bar also starts a match arm, so it
+        // binds loosest and an arm's body leaves it out.
+        ...tier("sequence", ";", "bit_or", "sequence_expr"),
+        ...tier("bit_or", "|", "or"),
         ...tier("or", "or", "and"),
         ...tier("and", "and", "equality"),
         ...tier("equality", choice("==", "!="), "relational"),
-        ...tier("relational", choice("<", "<=", ">", ">="), "bit_or"),
-        ...tier("bit_or", "|", "bit_xor"),
+        ...tier("relational", choice("<", "<=", ">", ">="), "bit_xor"),
         ...tier("bit_xor", "^", "bit_and"),
         ...tier("bit_and", "&", "shift"),
         ...tier("shift", choice("<<", ">>"), "additive"),
         ...tier("additive", choice("+", "-"), "multiplicative"),
         ...tier("multiplicative", choice("*", "/", "%"), "unary"),
 
-        // `&e` puts the value of `e` in a new box, and `&T` is the type of
-        // such a box.
-        _unary_expr: $ => choice($._closed_expr, $.unary_expr, $.fn_type),
+        _unary_expr: $ => choice($._closed_expr, $.unary_expr),
         unary_expr: $ => seq(
-            field("operator", choice("+", "-", "!", "~", "&")),
+            field("operator", choice("+", "-", "!", "~")),
             field("operand", $._unary_expr),
         ),
 
-        // `|x: i32| x + 1`, or `|| e` taking nothing. A closure copies what
+        // A match arm's body: no bare bar, since a bar starts the next arm, and
+        // no match outside parentheses, since its arms would take the rest.
+        _arm_expr: $ => choice(
+            $._arm_sequence_expr,
+            alias($._arm_sequence_then_open, $.sequence_expr),
+            $._arm_open_expr,
+        ),
+
+        _arm_sequence_then_open: $ => binary($._arm_sequence_expr, ";", $._arm_open_expr),
+
+        _arm_open_expr: $ => choice(
+            alias($._arm_let, $.let_expr),
+            alias($._arm_if, $.if_expr),
+            alias($._arm_lambda, $.lambda_expr),
+        ),
+
+        ...tier("arm_sequence", ";", "or", "sequence_expr"),
+
+        // `let Point { x, y } = p in x + y`: a let binds by a pattern that
+        // matches every value of its type.
+        let_expr: $ => seq(
+            "let",
+            field("pattern", $.pattern),
+            optional(seq(":", field("type", $.type))),
+            "=",
+            field("init", $._expr),
+            "in",
+            field("body", $._expr),
+        ),
+
+        _arm_let: $ => seq(
+            "let",
+            field("pattern", $.pattern),
+            optional(seq(":", field("type", $.type))),
+            "=",
+            field("init", $._expr),
+            "in",
+            field("body", $._arm_expr),
+        ),
+
+        if_expr: $ => seq(
+            "if",
+            field("condition", $._expr),
+            "then",
+            field("consequence", $._expr),
+            "else",
+            field("alternative", $._expr),
+        ),
+
+        _arm_if: $ => seq(
+            "if",
+            field("condition", $._expr),
+            "then",
+            field("consequence", $._expr),
+            "else",
+            field("alternative", $._arm_expr),
+        ),
+
+        // `|x: Int32| x + 1`, or `|| e` taking nothing. A closure copies what
         // it mentions; it cannot name itself, so it is never recursive.
         lambda_expr: $ => seq(
             choice("||", seq("|", comma(field("param", $.lambda_param)), "|")),
             field("body", $._expr),
         ),
-        lambda_param: $ => seq(
-            field("name", $.identifier),
-            optional(seq(":", field("type", $._type))),
+
+        _arm_lambda: $ => seq(
+            choice("||", seq("|", comma(field("param", $.lambda_param)), "|")),
+            field("body", $._arm_expr),
         ),
 
-        // What a postfix operator applies to.
+        // What a postfix operator applies to: every form but the open ones,
+        // which need parentheses here.
         _closed_expr: $ => choice(
             $.int_expr,
             $.float_expr,
             $.string_expr,
             $.bool_expr,
             $.record_expr,
-            $.record_type,
             $.array_expr,
-            $.name_expr,
+            $.lid_expr,
             $.paren_expr,
-            $.block,
-            $.if_expr,
-            $.match_expr,
+            $.conversion_expr,
             $.fmt_expr,
-            $.struct_expr,
-            $.enum_expr,
-            $.trait_expr,
             $.construction_expr,
-            $.expected_case_expr,
+            $.case_expr,
             $.call_expr,
             $.index_expr,
             $.method_call_expr,
+            $.static_method_call_expr,
             $.dot_expr,
-            $.deref_expr,
         ),
 
-        // `{ let a = f(); a + 1 }`: statements, then the value, which is
-        // unit when there is none. Every statement ends at its `;`, one
-        // that ends in a brace too.
-        block: $ => seq(
-            "{",
-            repeat(field("statement", choice($.let_statement, $.expr_statement))),
-            optional(field("value", $._expr)),
-            "}",
-        ),
-
-        // `let Point { x, y } = p;`: a let binds by a pattern that matches
-        // every value of its type.
-        let_statement: $ => seq(
-            "let",
-            field("pattern", $.pattern),
-            optional(seq(":", field("type", $._type))),
-            "=",
-            field("init", $._expr),
-            ";",
-        ),
-
-        // A value is dropped only when it is unit; `let _ = e;` drops any.
-        expr_statement: $ => seq(field("expr", $._expr), ";"),
-
-        // Without `else`, the block is unit.
-        if_expr: $ => seq(
-            "if",
-            "(",
-            field("condition", $._expr),
-            ")",
-            field("consequence", $.block),
-            optional(seq("else", field("alternative", choice($.block, $.if_expr)))),
-        ),
-
+        // A match in an arm is written in parentheses, or its arms would take
+        // the arms after it.
         match_expr: $ => seq(
             "match",
-            "(",
             field("value", $._expr),
-            ")",
-            "{",
-            comma(field("arm", $.match_arm)),
-            "}",
-        ),
-        match_arm: $ => seq(
-            field("pattern", $.pattern),
-            "=>",
-            field("body", $._expr),
+            "with",
+            optional("|"),
+            sep1(field("arm", $.match_arm), "|"),
         ),
 
-        // A bare name binds. A case is written with a dot, `List.Cons`, or
-        // `.Cons` for the enum the value is; a struct with its braces.
+        match_arm: $ => seq(
+            field("pattern", $.pattern),
+            "->",
+            field("body", $._arm_expr),
+        ),
+
+        lambda_param: $ => seq(
+            field("name", $.lid),
+            optional(seq(":", field("type", $.type))),
+        ),
+
+        // A case is always written with its enum: `List.Cons { head, tail }`.
+        // A bare name binds.
         pattern: $ => choice(
             $.hole,
-            $.identifier,
+            $.lid,
             $.literal_pattern,
             $.case_pattern,
             $.struct_pattern,
+            $.record_pattern,
         ),
 
         literal_pattern: $ => choice(
@@ -262,76 +336,59 @@ export default grammar({
         // `Color.Rgb { r, g = 0 }` tests the case and the fields it names; a
         // case alone, `Color.Rgb`, matches whatever its fields hold.
         case_pattern: $ => seq(
-            optional(field("type", $.identifier)),
+            field("type", $.tid),
             ".",
-            field("case", $.identifier),
+            field("case", $.tid),
             optional(seq("{", comma1(field("field", $.field_pattern)), "}")),
         ),
 
-        // `Point { x, y = 0 }`, or `{ x, y = 0 }` for a record's fields: `x`
-        // alone binds the field to its own name.
+        // `Point { x, y = 0 }`: `x` alone binds the field to its own name.
         struct_pattern: $ => seq(
-            optional(field("type", $.identifier)),
+            field("type", $.tid),
             "{",
             comma(field("field", $.field_pattern)),
             "}",
         ),
 
+        // `{ a, b = 0 }` matches a record's fields.
+        record_pattern: $ => seq("{", comma(field("field", $.field_pattern)), "}"),
+
         field_pattern: $ => seq(
-            field("name", $.identifier),
+            field("name", $.lid),
             optional(seq("=", field("pattern", $.pattern))),
-        ),
-
-        // `struct { x: f32, y: f32 }` is a new type each time it is
-        // written: a def names it, `def Vec2 := struct { .. };`.
-        struct_expr: $ => seq("struct", "{", comma(field("field", $.param)), "}"),
-
-        // `enum { Red, Rgb { r: u8, g: u8, b: u8 } }`: a case holds its
-        // values as named fields, like a struct, and one with none has no
-        // braces.
-        enum_expr: $ => seq("enum", "{", comma1(field("case", $.enum_case)), "}"),
-        enum_case: $ => seq(
-            field("name", $.identifier),
-            optional(seq("{", comma1(field("field", $.param)), "}")),
-        ),
-
-        // `trait: PartialEq { .. }`: a type that implements it implements
-        // PartialEq too, and a bound of it gives PartialEq's methods. A
-        // method without a body is required of each impl; one with a body
-        // serves every impl, which cannot replace it.
-        trait_expr: $ => seq(
-            "trait",
-            optional(seq(":", sep1(field("super", $._head), "+"))),
-            "{",
-            repeat(field("member", $.def)),
-            "}",
         ),
 
         bool_expr: _ => field("value", choice("true", "false")),
 
         array_expr: $ => seq("[", comma(field("element", $._expr)), "]"),
 
-        record_expr: $ => seq("{", comma1(field("field", $.record_field)), "}"),
+        record_expr: $ => seq("{", comma($.record_field), "}"),
         record_field: $ => seq(
-            field("name", $.identifier),
+            field("name", $.lid),
             "=",
             field("value", $._expr),
         ),
 
-        record_type: $ => seq("{", comma1(field("field", $.param)), "}"),
-
         int_expr: $ => field("value", $.int_literal),
         float_expr: $ => field("value", $.float_literal),
         string_expr: $ => field("value", $.string_literal),
-        name_expr: $ => field("name", choice($.identifier, "self")),
+        lid_expr: $ => field("name", choice($.lid, "self")),
 
-        // An empty pair of parentheses is the unit value.
+        // An empty pair of parentheses is the unit expression.
         paren_expr: $ => seq("(", optional(field("value", $._expr)), ")"),
+
+        // A primitive type applied to a value converts it.
+        conversion_expr: $ => seq(
+            field("type", $.primitive_type),
+            "(",
+            field("value", $._expr),
+            ")",
+        ),
 
         // `fmt("first {}, total {}\n", first, total)`: the format's text with
         // each value in place of its `{}`. The format is a literal, so its
         // holes are counted when the program is compiled. `fmt` is reserved,
-        // so this is never the call of a function.
+        // so this is never the call of a closure.
         fmt_expr: $ => seq(
             "fmt",
             "(",
@@ -341,34 +398,32 @@ export default grammar({
             ")",
         ),
 
-        // Calling a function or a closure, `f(x)`, converting, `i64(x)`, or
-        // a type with its arguments, `Span(i32)`: what the callee names says
-        // which. `x.f(y)` is a method, so a closure held in a field is
-        // called as `(x.f)(y)`.
+        // Calling a closure: `f(x)`. `x.f(y)` is a method, so a closure held
+        // in a field is called as `(x.f)(y)`.
         call_expr: $ => seq(
             field("callee", $._callee),
             field("arguments", $.argument_list),
         ),
 
         _callee: $ => choice(
-            $.name_expr,
+            $.lid_expr,
             $.paren_expr,
             $.call_expr,
             $.index_expr,
             $.method_call_expr,
+            $.static_method_call_expr,
         ),
 
-        // `.Some { value = 4 }`: a case of the enum the place expects.
-        expected_case_expr: $ => seq(
+        // `Color.Red`, or with its fields `Color.Rgb { r = 1, g = 2, b = 3 }`.
+        case_expr: $ => seq(
+            field("type", $.id_type),
             ".",
-            field("case", $.identifier),
+            field("case", $.tid),
             optional(seq("{", comma1(field("field", $.record_field)), "}")),
         ),
 
-        // `Box(i32) { value = 42 }`, or a case with its fields,
-        // `Color.Rgb { r = 1, g = 2, b = 3 }`.
         construction_expr: $ => seq(
-            field("type", choice($.name_expr, $.call_expr, $.dot_expr)),
+            field("type", $.id_type),
             "{",
             comma(field("field", $.record_field)),
             "}",
@@ -381,61 +436,77 @@ export default grammar({
             "]",
         ),
 
-        // A method of a value, `p.area()`; of a type, `Point.origin()`; or a
-        // trait's method on a value, `Display.display(p)`: the receiver says
-        // which.
+        // Explicit type arguments follow `::`, since `x.f < y` compares.
         method_call_expr: $ => seq(
             field("receiver", $._closed_expr),
             ".",
-            field("method", $.identifier),
+            field("method", $.lid),
+            optional(seq("::", field("type_arguments", $.type_argument_list))),
             field("arguments", $.argument_list),
         ),
 
-        // A field of a value, or a case of an enum: the receiver says which.
+        static_method_call_expr: $ => seq(
+            field("receiver", $.id_type),
+            ".",
+            field("method", $.lid),
+            optional(field("type_arguments", $.type_argument_list)),
+            field("arguments", $.argument_list),
+        ),
+
         dot_expr: $ => seq(
             field("receiver", $._closed_expr),
             ".",
-            field("member", $.identifier),
+            field("member", $.lid),
         ),
 
-        // `p.*` copies the value out of a box. A field, a method or an index
-        // reaches through a box without it.
-        deref_expr: $ => seq(field("receiver", $._closed_expr), ".", "*"),
+        //
+        // Type specifiers
+        //
 
-        // A closure's type: `Fn(i32, i32) -> bool`.
+        type: $ => choice(
+            $.id_type, $.primitive_type, $.record_type, $.array_type, $.fn_type,
+        ),
+
+        // A closure's type: `Fn(Int32, Int32) -> Bool`.
         fn_type: $ => seq(
             "Fn",
             "(",
-            comma(field("param", $._expr)),
+            comma(field("param", $.type)),
             ")",
             "->",
-            field("result", $._unary_expr),
+            field("result", $.type),
+        ),
+        record_type: $ => seq("{", comma($.param), "}"),
+        id_type: $ => seq(
+            field("name", $.tid),
+            optional(field("arguments", $.type_argument_list)),
         ),
 
-        // A type where an open brace follows: an impl's type and trait, a
-        // trait's supertraits. `Box(T) {` there opens the body, so nothing
-        // in this class is built with braces after a name.
-        _head: $ => choice(
-            $.name_expr,
-            $.paren_expr,
-            $.record_type,
-            alias($._head_call, $.call_expr),
-            alias($._head_box, $.unary_expr),
+        primitive_type: _ => choice(
+            "Int8", "Int16", "Int32", "Int64",
+            "UInt8", "UInt16", "UInt32", "UInt64", "USize",
+            "Float32", "Float64", "Text", "Bool", "Unit",
         ),
-        _head_call: $ => seq(
-            field("callee", $.name_expr),
-            field("arguments", $.argument_list),
+
+        // `[3]Int32` holds three; `[]Int32` is a span, a view of any count.
+        array_type: $ => seq(
+            "[",
+            optional(field("length", $.const)),
+            "]",
+            field("element", $.type),
         ),
-        _head_box: $ => seq(field("operator", "&"), field("operand", $._head)),
+
+        // A constant known when the program is compiled. Only Int64 for now.
+        const: $ => field("value", $.int_literal),
 
         //
         // Terminals
         //
 
-        // An identifier has a letter, and starts with it or with an
-        // underscore; an underscore followed by nothing but digits and
-        // underscores is a hole.
-        identifier: _ => /(_[0-9_]*)?[A-Za-z][a-zA-Z0-9_]*/,
+        // Identifiers start with a letter or underscore, as in the skeleton.
+        // The first actual letter determines the category, even in _12Name.
+        tid: _ => /(_[0-9_]*)?[A-Z][a-zA-Z0-9_]*/,
+        lid: _ => /(_[0-9_]*)?[a-z][a-zA-Z0-9_]*/,
         hole: _ => /_[0-9_]*/,
 
         int_literal: _ => /[0-9]+/,
@@ -450,28 +521,32 @@ export default grammar({
             '"',
         )),
 
-        // A block of `#` lines, one right after another: a blank line or a
-        // line of code ends it.
-        comment: _ => token(seq(
-            "#",
-            /[^\r\n]*/,
-            repeat(seq(/\r?\n[ \t]*#/, /[^\r\n]*/)),
-        )),
+        module_doc: _ => token(seq("#!", /[^\r\n]*/)),
+        definition_doc: _ => token(seq("##", /[^\r\n]*/)),
+        _comment: _ => token(seq("#", optional(seq(/[^!#\r\n]/, /[^\r\n]*/)))),
 
         //
         // Helpers
         //
 
+        formal_list: $ => seq("<", comma1(field("formal", $.formal)), ">"),
+        // `T: Show + Eq`: each bound is a trait T implements.
+        formal: $ => seq(
+            field("name", $.tid),
+            optional(seq(":", sep1(field("bound", $.type), "+"))),
+        ),
+        type_argument_list: $ => seq("<", comma1(field("type", $.type)), ">"),
+
         param_list: $ => choice($.self_param_list, $.plain_param_list),
         self_param_list: $ => seq("(", field("self", "self"), optional(choice(
             field("trailing_comma", ","),
-            seq(",", comma1(field("param", $.param))),
+            seq(",", comma1($.param)),
         )), ")"),
-        plain_param_list: $ => seq("(", comma(field("param", $.param)), ")"),
+        plain_param_list: $ => seq("(", comma($.param), ")"),
         param: $ => seq(
-            field("name", $.identifier),
+            field("name", $.lid),
             ":",
-            field("type", $._type),
+            field("type", $.type),
         ),
 
         argument_list: $ => seq("(", comma(field("argument", $._expr)), ")"),
@@ -486,25 +561,41 @@ function comma(rule) {
 /**
  * A binary tier of the expression ladder, as LALRPOP would write the macro
  * `Tier<Op, Tighter>`: `_<name>_expr` is an expression of the tier `tighter`
- * or the operation `_<name>_operation`, shown as a `binary_expr`. The
- * operation's left operand is the tier itself, so it is left-associative.
+ * or the operation `_<name>_operation`, shown as a `node`. The operation's
+ * left operand is the tier itself, so it is left-associative.
  *
  * @param {string} name
  * @param {RuleOrLiteral} operator
  * @param {string} tighter
+ * @param {string} node
  */
-function tier(name, operator, tighter) {
+function tier(name, operator, tighter, node = "binary_expr") {
     return {
         [`_${name}_expr`]: (/** @type {any} */ $) => choice(
             $[`_${tighter}_expr`],
-            alias($[`_${name}_operation`], $.binary_expr),
+            alias($[`_${name}_operation`], $[node]),
         ),
-        [`_${name}_operation`]: (/** @type {any} */ $) => seq(
-            field("left", $[`_${name}_expr`]),
-            field("operator", operator),
-            field("right", $[`_${tighter}_expr`]),
+        [`_${name}_operation`]: (/** @type {any} */ $) => binary(
+            $[`_${name}_expr`],
+            operator,
+            $[`_${tighter}_expr`],
         ),
     };
+}
+
+/**
+ * `left operator right`.
+ *
+ * @param {RuleOrLiteral} left
+ * @param {RuleOrLiteral} operator
+ * @param {RuleOrLiteral} right
+ */
+function binary(left, operator, right) {
+    return seq(
+        field("left", left),
+        field("operator", operator),
+        field("right", right),
+    );
 }
 
 /**
