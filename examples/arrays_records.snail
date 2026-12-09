@@ -3,25 +3,25 @@
 struct CollectionDemo
 
 impl CollectionDemo =
-    def main() =
-        let { first, total } = ArrayMath.summarize([10, 20, 30].span()) in
-        Print.print(fmt("first {}, total {}\n", first, total))
+  def main() =
+    var { first, total } = ArrayMath.summarize([10, 20, 30].span());
+    Print.print(fmt("first {}, total {}\n", first, total))
 
 struct ArrayMath
 
 impl ArrayMath =
-    ## `[10, 20, 30].span()` passes a span over all three.
-    def summarize(values: []Int32) -> {first: Int32, total: Int32} =
-        { first = values[0], total = ArrayMath.sum(values, 0) }
+  ## `[10, 20, 30].span()` passes a span over all three.
+  def summarize(values: []Int32) -> {first: Int32, total: Int32} =
+    { first = values[0], total = ArrayMath.sum(values, 0) }
 
-    ## A loop is a tail call, which does not grow the stack: add the first
-    ## value to the total so far, then go on with the rest, a subspan of the
-    ## same array.
-    def sum(values: []Int32, total: Int32) -> Int32 =
-        if values.len() == 0 then total else
-            ArrayMath.sum(values.subspan(1, values.len() - 1), total + values[0])
+  ## A loop is a tail call, which does not grow the stack: add the first
+  ## value to the total so far, then go on with the rest, a subspan of the
+  ## same array.
+  def sum(values: []Int32, total: Int32) -> Int32 =
+    if values.len() == 0 then total else
+      ArrayMath.sum(values.subspan(1, values.len() - 1), total + values[0])
 
 struct Print
 
 impl Print =
-    extern def print(text: Text) from "snail_runtime__print_utf8"
+  extern def print(text: Text) from "snail_runtime__print_utf8"

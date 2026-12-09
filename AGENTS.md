@@ -92,12 +92,23 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
         per-line.
     -   (Python) Use `make format` to enforce formatting.
 
+-   (Snail) Indent by two spaces. A block in parentheses opens with `( ` where its line starts, puts each
+    statement on a line of its own after it, and closes with ` )` after its value:
+
+    ```snail
+    var big_value =
+    ( var x = 42;
+      var y = 44;
+      x + y );
+    big_value
+    ```
+
 -   (Snail) Put an impl's `for<...>` clause on its own line, just before the `impl` line:
 
     ```snail
     for<T: Named>
     impl T: Shout =
-        def shout(self) -> Text = self.greeting()
+      def shout(self) -> Text = self.greeting()
     ```
 
 -   (Snail) Write a struct on one line when it fits: `struct Vec3f { x: Float32, y: Float32, z: Float32 }`,

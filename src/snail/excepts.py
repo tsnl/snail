@@ -78,5 +78,4 @@ type DiagnosticId = Literal[
     "undefined-operator",
     "unreachable-arm",
     "unsatisfied-bound",
-    "unused-value",
 ]

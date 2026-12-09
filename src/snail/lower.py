@@ -1791,19 +1791,12 @@ class Body:
                 return Typed(lir.Nothing(), UNIT)
             case ast.ParenExpr(value=value) if value is not None:
                 return self.lower(value, expected)
-            case ast.LetExpr():
-                return self.let(node, expected)
-            case ast.SequenceExpr(left=left, right=right):
-                first = self.lower(left, UNIT)
-                if first.type != UNIT:
-                    raise TypeCheckError(
-                        left.loc,
-                        "unused-value",
-                        f"this {t.describe(first.type)} is dropped by the `;`"
-                        " after it; write `let _ = ... in` to drop a value",
-                    )
-                then = self.lower(right, expected)
-                return Typed(lir.Seq(first.ir, then.ir), then.type)
+            case ast.VarExpr():
+                return self.var(node, expected)
+            case ast.SequenceExpr(first=first, rest=rest):
+                dropped = self.lower(first)
+                then = self.lower(rest, expected)
+                return Typed(lir.Seq(dropped.ir, then.ir), then.type)
             case ast.IfExpr():
                 return self.if_expr(node, expected)
             case ast.UnaryExpr():
@@ -1893,7 +1886,7 @@ class Body:
     # Bindings and conditionals
     #
 
-    def let(self, node: ast.LetExpr, expected: t.Type | None) -> Typed:
+    def var(self, node: ast.VarExpr, expected: t.Type | None) -> Typed:
         """Bind by a pattern, which must match every value of the init's type."""
         if node.type is None:
             value = self.lower(node.init)
@@ -1901,14 +1894,14 @@ class Body:
             type_ = self.type_of(node.type)
             value = Typed(self.check(node.init, type_), type_)
         pattern = node.pattern
-        name = pattern.name if isinstance(pattern, ast.BindPattern) else "let"
+        name = pattern.name if isinstance(pattern, ast.BindPattern) else "var"
         local = lir.Local(
             binding_site(name, pattern.loc), self.program.ir_type(value.type)
         )
         subject = Typed(local, value.type)
         if isinstance(pattern, ast.BindPattern):
-            body = self.bind(pattern.name, subject).lower(node.body, expected)
-            return Typed(lir.Let(local.name, value.ir, body.ir), body.type)
+            rest = self.bind(pattern.name, subject).lower(node.rest, expected)
+            return Typed(lir.Let(local.name, value.ir, rest.ir), rest.type)
         _, bindings = self.test(pattern, subject)
         if not self.program.exhaustive(((pattern,),), (value.type,)):
             raise TypeCheckError(
@@ -1916,9 +1909,9 @@ class Body:
                 "refutable-pattern",
                 f"this pattern does not match every {t.describe(value.type)}",
             )
-        body = self.bind_all(bindings).lower(node.body, expected)
-        ir = self.with_bindings(bindings, body.ir)
-        return Typed(lir.Let(local.name, value.ir, ir), body.type)
+        rest = self.bind_all(bindings).lower(node.rest, expected)
+        ir = self.with_bindings(bindings, rest.ir)
+        return Typed(lir.Let(local.name, value.ir, ir), rest.type)
 
     def if_expr(self, node: ast.IfExpr, expected: t.Type | None) -> Typed:
         condition = self.check(node.condition, BOOL)
@@ -2827,8 +2820,8 @@ def free_names(node: ast.BaseNode) -> frozenset[str]:
     match node:
         case ast.LidExpr(name=name):
             return frozenset((name,))
-        case ast.LetExpr(pattern=pattern, init=init, body=body):
-            return free_names(init) | (free_names(body) - bound_names(pattern))
+        case ast.VarExpr(pattern=pattern, init=init, rest=rest):
+            return free_names(init) | (free_names(rest) - bound_names(pattern))
         case ast.LambdaExpr(params=params, body=body):
             return free_names(body) - {p.name for p in params}
         case ast.MatchExpr(value=value, arms=arms):

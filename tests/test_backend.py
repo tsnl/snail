@@ -81,17 +81,17 @@ class BackendTests(unittest.TestCase):
         # It may take `self`, sit beside defined methods, and satisfy a trait.
         declarations = textwrap.dedent("""\
             trait Sink =
-                def write(self, text: Text)
-                def line(self, text: Text) = self.write(fmt("{}\\n", text))
+              def write(self, text: Text)
+              def line(self, text: Text) = self.write(fmt("{}\\n", text))
             struct Console { tag: Int32 }
             impl Console: Sink =
-                extern def write(self, text: Text) from "snail_runtime__write_to"
+              extern def write(self, text: Text) from "snail_runtime__write_to"
             struct Null
             impl Null: Sink =
-                extern def write(self, text: Text) from "snail_runtime__print_utf8"
+              extern def write(self, text: Text) from "snail_runtime__print_utf8"
             struct G
             impl G =
-                def twice<S: Sink>(sink: S, text: Text) = sink.line(text); sink.line(text)
+              def twice<S: Sink>(sink: S, text: Text) = sink.line(text); sink.line(text)
             """)
         text = main_program('G.twice(Null {}, "to a trait")', declarations)
         self.assertEqual(run(text), "to a trait\nto a trait\n")
@@ -119,11 +119,11 @@ class BackendTests(unittest.TestCase):
             textwrap.dedent("""\
             struct Main
             impl Main =
-                def main() -> Int32 = Identity.id(1) + Identity.id(2)
-                def unused() -> Text = Identity.id("never lowered")
+              def main() -> Int32 = Identity.id(1) + Identity.id(2)
+              def unused() -> Text = Identity.id("never lowered")
             struct Identity
             impl Identity =
-                def id<T: Any>(value: T) -> T = value
+              def id<T: Any>(value: T) -> T = value
             """)
         )
         self.assertEqual(
@@ -165,11 +165,11 @@ class BackendTests(unittest.TestCase):
                 "invalid-conversion",
             ),
             (
-                "struct Main impl Main = def main() = let x: UInt8 = 256 in ()",
+                "struct Main impl Main = def main() = var x: UInt8 = 256; ()",
                 "literal-out-of-range",
             ),
             (
-                "struct Main impl Main = def main() = let x = [1].span() in let y = x[Int32(0)] in ()",
+                "struct Main impl Main = def main() = var x = [1].span(); var y = x[Int32(0)]; ()",
                 "type-mismatch",
             ),
             (
@@ -177,7 +177,7 @@ class BackendTests(unittest.TestCase):
                 "missing-annotation",
             ),
             (
-                "struct Main impl Main = def main() = let x = if true then 1 else false in ()",
+                "struct Main impl Main = def main() = var x = if true then 1 else false; ()",
                 "type-mismatch",
             ),
             (
@@ -195,11 +195,11 @@ class BackendTests(unittest.TestCase):
             ),
             ("struct S impl S: Int32", "not-a-trait"),
             (
-                "struct Main impl Main = def main() = let a: []Int32 = [1, 2] in ()",
+                "struct Main impl Main = def main() = var a: []Int32 = [1, 2]; ()",
                 "type-mismatch",
             ),
             (
-                "struct Main impl Main = def main() = let b = [1] == [1] in ()",
+                "struct Main impl Main = def main() = var b = [1] == [1]; ()",
                 "undefined-operator",
             ),
             (
@@ -229,20 +229,20 @@ class BackendTests(unittest.TestCase):
             ),
             ("derive(Show) struct S", "not-derivable"),
             (
-                "struct S struct Main impl Main = def main() = let b = S {} == S {} in ()",
+                "struct S struct Main impl Main = def main() = var b = S {} == S {}; ()",
                 "undefined-operator",
             ),
             (
-                "struct Main impl Main = def main() = let r = {a = 1} == {a = 1} in ()",
+                "struct Main impl Main = def main() = var r = {a = 1} == {a = 1}; ()",
                 "undefined-operator",
             ),
             (
                 "struct Main impl Main = def same<T: Any>(a: T, b: T) -> Bool = a == b "
-                "def main() = let b = Main.same(1, 1) in ()",
+                "def main() = var b = Main.same(1, 1); ()",
                 "undefined-operator",
             ),
             (
-                "derive(Eq) struct S struct Main impl Main = def main() = let b = S {} == S {} in ()",
+                "derive(Eq) struct S struct Main impl Main = def main() = var b = S {} == S {}; ()",
                 "unsatisfied-bound",
             ),
             ("trait E: Missing", "missing-symbol"),
@@ -252,15 +252,15 @@ class BackendTests(unittest.TestCase):
                 "unsatisfied-bound",
             ),
             (
-                "trait A = def a(self) -> Int32 trait B = def b(self) -> Int32 for<T: B> impl T: A = def a(self) -> Int32 = self.b() for<T: A> impl T: B = def b(self) -> Int32 = self.a() struct Main impl Main = def main() = let x = 1.a() in ()",
+                "trait A = def a(self) -> Int32 trait B = def b(self) -> Int32 for<T: B> impl T: A = def a(self) -> Int32 = self.b() for<T: A> impl T: B = def b(self) -> Int32 = self.a() struct Main impl Main = def main() = var x = 1.a(); ()",
                 "bound-cycle",
             ),
             (
-                "struct Main impl Main = def main() = let a: [2]Int32 = [1, 2, 3] in ()",
+                "struct Main impl Main = def main() = var a: [2]Int32 = [1, 2, 3]; ()",
                 "type-mismatch",
             ),
             (
-                "struct Main impl Main = def main() = let a = [1].span() in let b: [1]Int32 = a in ()",
+                "struct Main impl Main = def main() = var a = [1].span(); var b: [1]Int32 = a; ()",
                 "type-mismatch",
             ),
             (
@@ -270,13 +270,13 @@ class BackendTests(unittest.TestCase):
             ("struct S<T: Int32> { x: T }", "not-a-trait"),
             (
                 "trait I = def f(self) -> Int32 struct S impl S: I = def f(self) = () "
-                "struct Main impl Main = def main() = let x = S {}.f() in ()",
+                "struct Main impl Main = def main() = var x = S {}.f(); ()",
                 "signature-mismatch",
             ),
             (
                 "trait I = def f(self) -> Int32 struct S "
                 "impl S: I = def f(self) -> Int32 = 1 for<T: Any> impl T: I = def f(self) -> Int32 = 2 "
-                "struct Main impl Main = def main() = let x = S {}.f() in ()",
+                "struct Main impl Main = def main() = var x = S {}.f(); ()",
                 "overlapping-impls",
             ),
             (
@@ -284,7 +284,7 @@ class BackendTests(unittest.TestCase):
                 "trait A trait B trait I = def f(self) -> Int32 struct S "
                 "impl S: A impl S: B "
                 "for<T: A> impl T: I = def f(self) -> Int32 = 1 for<T: B> impl T: I = def f(self) -> Int32 = 2 "
-                "struct Main impl Main = def main() = let x = S {}.f() in ()",
+                "struct Main impl Main = def main() = var x = S {}.f(); ()",
                 "ambiguous-method",
             ),
             (
@@ -294,34 +294,34 @@ class BackendTests(unittest.TestCase):
             ),
             (
                 "trait I = def f(self) -> Int32 struct S struct B<T: I> { x: T } "
-                "struct Main impl Main = def main() = let b = B { x = S {} } in ()",
+                "struct Main impl Main = def main() = var b = B { x = S {} }; ()",
                 "unsatisfied-bound",
             ),
             (
                 "trait I = def f(self) -> Int32 struct S "
-                "struct Main impl Main = def main() = let i: I = S {} in ()",
+                "struct Main impl Main = def main() = var i: I = S {}; ()",
                 "trait-as-type",
             ),
             (
                 "enum C = A | B { value: Int32 } struct Main impl Main = def f(c: C) -> Int32 = match c with | C.A -> 1 "
-                "def main() = let x = Main.f(C.A) in ()",
+                "def main() = var x = Main.f(C.A); ()",
                 "non-exhaustive-match",
             ),
             (
                 "enum C = A | B { value: Int32 } struct Main impl Main = def f(c: C) -> Int32 = match c with | C.A -> 1 | C.B { value = 0 } -> 2 "
-                "def main() = let x = Main.f(C.A) in ()",
+                "def main() = var x = Main.f(C.A); ()",
                 "non-exhaustive-match",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let x = C.D in ()",
+                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = var x = C.D; ()",
                 "missing-case",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let x = C.B in ()",
+                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = var x = C.B; ()",
                 "field-mismatch",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let x = C.A == C.A in ()",
+                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = var x = C.A == C.A; ()",
                 "undefined-operator",
             ),
             (
@@ -329,60 +329,60 @@ class BackendTests(unittest.TestCase):
                 "pattern-mismatch",
             ),
             (
-                "enum L<T: Any> = E | N { value: T } struct Main impl Main = def main() = let x = L.E in ()",
+                "enum L<T: Any> = E | N { value: T } struct Main impl Main = def main() = var x = L.E; ()",
                 "cannot-infer",
             ),
             (
-                "struct Main impl Main = def main() = let f = |x| x in ()",
+                "struct Main impl Main = def main() = var f = |x| x; ()",
                 "missing-annotation",
             ),
             (
-                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = let C.A = C.A in ()",
+                "enum C = A | B { value: Int32 } struct Main impl Main = def main() = var C.A = C.A; ()",
                 "refutable-pattern",
             ),
             (
-                "struct Main impl Main = def main() = let { a = 1 } = { a = 2 } in ()",
+                "struct Main impl Main = def main() = var { a = 1 } = { a = 2 }; ()",
                 "refutable-pattern",
             ),
             (
-                "struct Main impl Main = def main() = let { a } = 1 in ()",
+                "struct Main impl Main = def main() = var { a } = 1; ()",
                 "pattern-mismatch",
             ),
             (
-                "struct Main impl Main = def main() = let { z } = { a = 1 } in ()",
+                "struct Main impl Main = def main() = var { z } = { a = 1 }; ()",
                 "missing-field",
             ),
             (
-                "struct Main impl Main = def main() = let x = 1 in let y = x(2) in ()",
+                "struct Main impl Main = def main() = var x = 1; var y = x(2); ()",
                 "not-a-closure",
             ),
             (
-                "struct Main impl Main = def main() = let f = |x: Int32| x in let y = f() in ()",
+                "struct Main impl Main = def main() = var f = |x: Int32| x; var y = f(); ()",
                 "argument-count",
             ),
             (
-                "struct Main impl Main = def main() = let f: Fn(Int32) -> Bool = |x| x in ()",
+                "struct Main impl Main = def main() = var f: Fn(Int32) -> Bool = |x| x; ()",
                 "type-mismatch",
             ),
             # A type parameter is opaque: it has its bounds' methods alone.
             (
                 "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = x struct Main impl Main = "
-                "def g<T: I>(v: T) -> Int32 = v.x def main() = let y = Main.g(S { x = 1 }) in ()",
+                "def g<T: I>(v: T) -> Int32 = v.x def main() = var y = Main.g(S { x = 1 }); ()",
                 "missing-field",
             ),
             (
                 "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = x struct Main impl Main = "
-                "def g<T: I>(v: T) -> Int32 = v def main() = let y = Main.g(S { x = 1 }) in ()",
+                "def g<T: I>(v: T) -> Int32 = v def main() = var y = Main.g(S { x = 1 }); ()",
                 "type-mismatch",
             ),
             (
                 "trait I = def f(self) -> Int32 struct S { x: Int32 } impl S: I = def f(self) -> Int32 = x struct Main impl Main = "
-                "def g<T: Any>(v: T) -> Int32 = v.f() def main() = let y = Main.g(S { x = 1 }) in ()",
+                "def g<T: Any>(v: T) -> Int32 = v.f() def main() = var y = Main.g(S { x = 1 }); ()",
                 "missing-method",
             ),
             (
                 "struct Box<T: Any> { value: T } for<T: Any> impl Box<T> = def make<U: Any>() -> Int32 = 1 "
-                "struct Main impl Main = def main() = let b = Box<Int32>.make() in ()",
+                "struct Main impl Main = def main() = var b = Box<Int32>.make(); ()",
                 "cannot-infer",
             ),
             (
@@ -406,11 +406,11 @@ class BackendTests(unittest.TestCase):
                 "14",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x = 1 in (let x = 2 in x) + x",
+                "struct Main impl Main = def main() -> Int32 = var x = 1; (var x = 2; x) + x",
                 "3",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x = 1 in (if false then let x = 2 in x else x) + x",
+                "struct Main impl Main = def main() -> Int32 = var x = 1; (if false then (var x = 2; x) else x) + x",
                 "2",
             ),
             (
@@ -434,7 +434,7 @@ class BackendTests(unittest.TestCase):
                 "55",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x = if true then 4 else 5 in x * 2",
+                "struct Main impl Main = def main() -> Int32 = var x = if true then 4 else 5; x * 2",
                 "8",
             ),
             (
@@ -442,11 +442,11 @@ class BackendTests(unittest.TestCase):
                 "44",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let x: USize = 3 in Int32(x * 2 - 1)",
+                "struct Main impl Main = def main() -> Int32 = var x: USize = 3; Int32(x * 2 - 1)",
                 "5",
             ),
             (
-                "struct Main impl Main = def main() -> Int32 = let b: UInt8 = 200 in Int32(b + 100)",
+                "struct Main impl Main = def main() -> Int32 = var b: UInt8 = 200; Int32(b + 100)",
                 "44",
             ),
             (
@@ -483,22 +483,22 @@ class BackendTests(unittest.TestCase):
             struct Mixed { a: Unit, b: Int32, c: Marker, d: Int32 }
             enum Maybe<T: Any> = None | Some { value: T }
             impl Mixed =
-                def sum(self) -> Int32 = b + d
+              def sum(self) -> Int32 = b + d
             struct Main
             impl Main =
-                def id<T: Any>(x: T) -> T = x
-                def count(xs: []Unit) -> Int32 = Int32(xs.len())
-                def payload(m: Maybe<Unit>) -> Int32 =
-                    match m with
-                    | Maybe.Some { value = () } -> 7
-                    | Maybe.None -> 0
-                def main() -> Int32 =
-                    let u = () in
-                    let w = Wrapped { marker = Marker {}, nothing = Main.id(u) } in
-                    let m = Mixed { d = 4, c = w.marker, b = 3, a = w.nothing } in
-                    let units: [3]Unit = [(), (), ()] in
-                    let none: [0]Int32 = [] in
-                    m.sum() * 1000 + Main.count(units.span()) * 100 + Main.payload(Maybe.Some { value = () }) * 10 + Int32(none.len())
+              def id<T: Any>(x: T) -> T = x
+              def count(xs: []Unit) -> Int32 = Int32(xs.len())
+              def payload(m: Maybe<Unit>) -> Int32 =
+                match m with
+                | Maybe.Some { value = () } -> 7
+                | Maybe.None -> 0
+              def main() -> Int32 =
+                var u = ();
+                var w = Wrapped { marker = Marker {}, nothing = Main.id(u) };
+                var m = Mixed { d = 4, c = w.marker, b = 3, a = w.nothing };
+                var units: [3]Unit = [(), (), ()];
+                var none: [0]Int32 = [];
+                m.sum() * 1000 + Main.count(units.span()) * 100 + Main.payload(Maybe.Some { value = () }) * 10 + Int32(none.len())
             """)
         module = compile_text(program)
         self.assertEqual(execute(module), "7370")
@@ -512,21 +512,21 @@ class BackendTests(unittest.TestCase):
         program = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
             impl Point =
-                def scaler(self) -> Fn(Int32) -> Int32 = |k| k * x + y
+              def scaler(self) -> Fn(Int32) -> Int32 = |k| k * x + y
             struct Main
             impl Main =
-                def apply(f: Fn(Int32) -> Int32, x: Int32) -> Int32 = f(x)
-                def twice<T: Any>(f: Fn(T) -> T, x: T) -> T = f(f(x))
-                def compose(f: Fn(Int32) -> Int32, g: Fn(Int32) -> Int32) -> Fn(Int32) -> Int32 = |x| g(f(x))
-                def count(n: Int32, step: Fn(Int32) -> Int32) -> Int32 = if n == 0 then 0 else step(Main.count(n - 1, step))
-                def main() -> Int32 =
-                    let k = 3 in
-                    let add = |x: Int32| x + k in
-                    let unit = || () in
-                    let u = unit() in
-                    let both = Main.compose(add, |x| x * 10) in
-                    Main.apply(|y| y * 2, 5) * 100000 + add(1) * 10000 + both(1) * 100
-                        + Main.twice(add, 1) + Point { x = 2, y = 1 }.scaler()(4) * 1000000
+              def apply(f: Fn(Int32) -> Int32, x: Int32) -> Int32 = f(x)
+              def twice<T: Any>(f: Fn(T) -> T, x: T) -> T = f(f(x))
+              def compose(f: Fn(Int32) -> Int32, g: Fn(Int32) -> Int32) -> Fn(Int32) -> Int32 = |x| g(f(x))
+              def count(n: Int32, step: Fn(Int32) -> Int32) -> Int32 = if n == 0 then 0 else step(Main.count(n - 1, step))
+              def main() -> Int32 =
+                var k = 3;
+                var add = |x: Int32| x + k;
+                var unit = || ();
+                var u = unit();
+                var both = Main.compose(add, |x| x * 10);
+                Main.apply(|y| y * 2, 5) * 100000 + add(1) * 10000 + both(1) * 100
+                  + Main.twice(add, 1) + Point { x = 2, y = 1 }.scaler()(4) * 1000000
             """)
         self.assertEqual(execute(compile_text(program)), "10044007")
 
@@ -555,23 +555,23 @@ class BackendTests(unittest.TestCase):
             struct Main
 
             impl Main =
-                def same<T: PartialEq>(a: T, b: T) -> Bool = a == b
-                def bit(b: Bool, place: Int32) -> Int32 = if b then place else 0
-                def main() -> Int32 =
-                    let p = Point { x = 1, y = 2 } in
-                    let l = List.Cons { head = 1, tail = List.Cons { head = 2, tail = List<Int32>.Nil } } in
-                    Main.bit(p == Point { y = 2, x = 1 }, 1)
-                        + Main.bit(p != Point { x = 1, y = 3 }, 2)
-                        + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Circle { radius = 1.5, center = p }, 4)
-                        + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Square { corner = p, side = 1 }, 8)
-                        + Main.bit(l == List.Cons { head = 1, tail = List.Cons { head = 2, tail = List.Nil } }, 16)
-                        + Main.bit(l == List.Cons { head = 1, tail = List.Nil }, 32)
-                        + Main.bit("héllo" == "héllo", 64)
-                        + Main.bit("a" != "b", 128)
-                        + Main.bit([1, 2, 3].span() == [1, 2, 3].span(), 256)
-                        + Main.bit(Main.same(Pair { left = p, right = "x" }, Pair { left = p, right = "x" }), 512)
-                        + Main.bit(() == (), 1024)
-                        + Main.bit(Shape.Empty == Shape.Empty, 2048)
+              def same<T: PartialEq>(a: T, b: T) -> Bool = a == b
+              def bit(b: Bool, place: Int32) -> Int32 = if b then place else 0
+              def main() -> Int32 =
+                var p = Point { x = 1, y = 2 };
+                var l = List.Cons { head = 1, tail = List.Cons { head = 2, tail = List<Int32>.Nil } };
+                Main.bit(p == Point { y = 2, x = 1 }, 1)
+                  + Main.bit(p != Point { x = 1, y = 3 }, 2)
+                  + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Circle { radius = 1.5, center = p }, 4)
+                  + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Square { corner = p, side = 1 }, 8)
+                  + Main.bit(l == List.Cons { head = 1, tail = List.Cons { head = 2, tail = List.Nil } }, 16)
+                  + Main.bit(l == List.Cons { head = 1, tail = List.Nil }, 32)
+                  + Main.bit("héllo" == "héllo", 64)
+                  + Main.bit("a" != "b", 128)
+                  + Main.bit([1, 2, 3].span() == [1, 2, 3].span(), 256)
+                  + Main.bit(Main.same(Pair { left = p, right = "x" }, Pair { left = p, right = "x" }), 512)
+                  + Main.bit(() == (), 1024)
+                  + Main.bit(Shape.Empty == Shape.Empty, 2048)
             """)
         # Each comparison that holds sets its bit; the 8 and 32 ones must not.
         self.assertEqual(execute(compile_text(program)), "4055")
@@ -579,22 +579,22 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_span_index_is_checked(self) -> None:
         program = (
-            "struct Main impl Main = def main() -> Int32 = let a = [1].span() in a[1]"
+            "struct Main impl Main = def main() -> Int32 = var a = [1].span(); a[1]"
         )
         with self.assertRaises(subprocess.CalledProcessError):
             execute(compile_text(program))
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_subspans(self) -> None:
-        prefix = "struct Main impl Main = def main() -> Int32 = let a = [1, 2, 3, 4, 5].span() in "
+        prefix = "struct Main impl Main = def main() -> Int32 = var a = [1, 2, 3, 4, 5].span(); "
         cases = (
             (
-                "let b = a.subspan(1, 3) in b[0] * 100 + b[2] * 10 + Int32(b.len())",
+                "var b = a.subspan(1, 3); b[0] * 100 + b[2] * 10 + Int32(b.len())",
                 "243",
             ),
-            ("let b = a.subspan(1, 3).subspan(2, 1) in b[0]", "4"),
+            ("var b = a.subspan(1, 3).subspan(2, 1); b[0]", "4"),
             ("Int32(a.subspan(5, 0).len())", "0"),
-            ("let b = a.subspan(0, 5) in if b == a then 1 else 0", "1"),
+            ("var b = a.subspan(0, 5); if b == a then 1 else 0", "1"),
         )
         for main, expected in cases:
             with self.subTest(main=main):
@@ -614,7 +614,7 @@ class BackendTests(unittest.TestCase):
                 "8",
             ),
             (
-                "struct Main impl Main = def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = let a = [4, 8, 15].span() in a[2] + Int32(a.len())",
+                "struct Main impl Main = def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = var a = [4, 8, 15].span(); a[2] + Int32(a.len())",
                 "18",
             ),
             (
@@ -626,7 +626,7 @@ class BackendTests(unittest.TestCase):
                 "7",
             ),
             (
-                "struct Main impl Main = def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = let a: [0]Int32 = [] in Int32(a.len())",
+                "struct Main impl Main = def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = var a: [0]Int32 = []; Int32(a.len())",
                 "0",
             ),
             (
@@ -642,7 +642,7 @@ class BackendTests(unittest.TestCase):
                 "2",
             ),
             (
-                "struct Identity impl Identity = def id<T: Any>(x: T) -> T = x struct Main impl Main = def main() -> Int32 = let first = Identity.id(4) in if Identity.id(true) then first else 0",
+                "struct Identity impl Identity = def id<T: Any>(x: T) -> T = x struct Main impl Main = def main() -> Int32 = var first = Identity.id(4); if Identity.id(true) then first else 0",
                 "4",
             ),
             (
@@ -658,34 +658,34 @@ class BackendTests(unittest.TestCase):
     def test_traits_and_impls(self) -> None:
         shapes = textwrap.dedent("""\
             trait Shape =
-                def area(self) -> Int32
-                def twice(self) -> Int32 = self.area() * 2
+              def area(self) -> Int32
+              def twice(self) -> Int32 = self.area() * 2
             trait Describe =
-                def size(self) -> Int32
+              def size(self) -> Int32
             struct Square { side: Int32 }
             struct Rect { w: Int32, h: Int32 }
             struct Box<T: Shape> { value: T }
             impl Square: Shape =
-                def area(self) -> Int32 = side * side
+              def area(self) -> Int32 = side * side
             impl Rect: Shape =
-                def area(self) -> Int32 = w * h
+              def area(self) -> Int32 = w * h
             impl Rect =
-                def square(side: Int32) -> Rect = Rect { w = side, h = side }
-                ## The type's own method wins over the trait's.
-                def twice(self) -> Int32 = 7
+              def square(side: Int32) -> Rect = Rect { w = side, h = side }
+              ## The type's own method wins over the trait's.
+              def twice(self) -> Int32 = 7
             ## A blanket impl: every Shape describes itself.
             for<T: Shape>
             impl T: Describe =
-                def size(self) -> Int32 = self.area() + 1
+              def size(self) -> Int32 = self.area() + 1
             for<T: Shape>
             impl Box<T> =
-                def area(self) -> Int32 = value.area()
+              def area(self) -> Int32 = value.area()
             trait Sized: Shape
             impl Square: Sized
             struct Main
             impl Main =
-                def total<S: Shape>(shape: S) -> Int32 = shape.twice()
-                def sized<S: Sized>(shape: S) -> Int32 = shape.area() + 1
+              def total<S: Shape>(shape: S) -> Int32 = shape.twice()
+              def sized<S: Sized>(shape: S) -> Int32 = shape.area() + 1
             """)
         cases = (
             # A bound of a trait gives its supertraits' methods too.
@@ -716,31 +716,31 @@ class BackendTests(unittest.TestCase):
             struct Point { x: Int32, y: Int32 }
             for<T: Any>
             impl List<T> =
-                def length(self) -> Int32 =
-                    match self with
-                    | List.Empty -> 0
-                    | List.Cons { tail } -> 1 + tail.length()
+              def length(self) -> Int32 =
+                match self with
+                | List.Empty -> 0
+                | List.Cons { tail } -> 1 + tail.length()
             impl Color =
-                def score(self) -> Int32 =
-                    match self with
-                    | Color.Red -> 1
-                    | Color.Green -> (2 | 8)
-                    | Color.Rgb { r, g = 0, b } -> r + b
-                    | Color.Rgb { r, g } -> r * g
+              def score(self) -> Int32 =
+                match self with
+                | Color.Red -> 1
+                | Color.Green -> (2 | 8)
+                | Color.Rgb { r, g = 0, b } -> r + b
+                | Color.Rgb { r, g } -> r * g
             struct Main
             impl Main =
-                def at(p: Point) -> Int32 =
-                    match p with
-                    | Point { x = 0, y } -> y
-                    | Point { x, y = 1 } -> x * 10
-                    | _ -> -1
+              def at(p: Point) -> Int32 =
+                match p with
+                | Point { x = 0, y } -> y
+                | Point { x, y = 1 } -> x * 10
+                | _ -> -1
             """)
         cases = (
             (
                 "List.Cons { head = 1, tail = List.Cons { head = 2, tail = List<Int32>.Empty } }.length()",
                 "2",
             ),
-            ("let empty: List<Bool> = List.Empty in empty.length()", "0"),
+            ("var empty: List<Bool> = List.Empty; empty.length()", "0"),
             ("Color.Red.score()", "1"),
             ("Color.Green.score()", "10"),
             ("Color.Rgb { r = 2, g = 0, b = 5 }.score()", "7"),
@@ -750,13 +750,13 @@ class BackendTests(unittest.TestCase):
             ("Main.at(Point { x = 3, y = 2 })", "-1"),
             ("match true with | true -> 1 | false -> 0", "1"),
             ("match 5 with | 4 -> 0 | n -> n * 2", "10"),
-            ("let Point { x, y = b } = Point { x = 4, y = 5 } in x * 10 + b", "45"),
-            ("let { a, b = { c } } = { a = 1, b = { c = 2 } } in a * 10 + c", "12"),
+            ("var Point { x, y = b } = Point { x = 4, y = 5 }; x * 10 + b", "45"),
+            ("var { a, b = { c } } = { a = 1, b = { c = 2 } }; a * 10 + c", "12"),
             (
                 "match { a = 0, b = 7 } with | { a = 0, b } -> b | { a, b = _ } -> a",
                 "7",
             ),
-            ("let _ = 3 in let () = () in 8", "8"),
+            ("var _ = 3; var () = (); 8", "8"),
         )
         for main, expected in cases:
             with self.subTest(main=main):
@@ -771,11 +771,11 @@ class BackendTests(unittest.TestCase):
                 struct Point { x: Int32, y: Int32 }
                 struct Hidden
                 trait Area =
-                    def area(self) -> Int32
+                  def area(self) -> Int32
                 impl Point =
-                    def sum(self) -> Int32 = x + y
+                  def sum(self) -> Int32 = x + y
                 impl Point: Area =
-                    def area(self) -> Int32 = x * y
+                  def area(self) -> Int32 = x * y
                 """,
             "other.snail": """\
                 export { Point, Maker }
@@ -783,20 +783,20 @@ class BackendTests(unittest.TestCase):
                 struct Point { z: Int64 }
                 struct Maker
                 impl Maker =
-                    def make() -> Point = Point { z = 7 }
-                    def z(p: Point) -> Int32 = Int32(p.z)
+                  def make() -> Point = Point { z = 7 }
+                  def z(p: Point) -> Int32 = Int32(p.z)
                 """,
             "main.snail": """\
                 import {
-                    geo.points { Point, Area }
-                    other { Maker }
+                  geo.points { Point, Area }
+                  other { Maker }
                 }
                 struct Main
                 impl Main =
-                    def total<T: Area>(shape: T) -> Int32 = shape.area()
-                    def main() -> Int32 =
-                        let p = Point { x = 2, y = 3 } in
-                        p.sum() * 1000 + Main.total(p) * 10 + Maker.z(Maker.make())
+                  def total<T: Area>(shape: T) -> Int32 = shape.area()
+                  def main() -> Int32 =
+                    var p = Point { x = 2, y = 3 };
+                    p.sum() * 1000 + Main.total(p) * 10 + Maker.z(Maker.make())
                 """,
         }
         self.assertEqual(execute(load_program(files)), "5067")
@@ -809,7 +809,7 @@ class BackendTests(unittest.TestCase):
             "struct Main impl Text = def f() = ()": "orphan-impl",
             # A trait's methods are in scope only where the trait is.
             "import { geo.points { Point } } struct Main "
-            "impl Main = def main() = let s = Point { x = 1, y = 2 }.area() in ()": "missing-method",
+            "impl Main = def main() = var s = Point { x = 1, y = 2 }.area(); ()": "missing-method",
         }
         for main, id_ in failures.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
@@ -823,16 +823,16 @@ class BackendTests(unittest.TestCase):
                 struct Hidden { n: Int64 }
                 struct Lib { n: Int64 }
                 impl Lib =
-                    def hidden() -> Hidden = Hidden { n = 4 }
-                    def sum<U: Any>(self, h: Hidden, other: Self, keep: U) -> Int64 =
-                        n + h.n + other.n
+                  def hidden() -> Hidden = Hidden { n = 4 }
+                  def sum<U: Any>(self, h: Hidden, other: Self, keep: U) -> Int64 =
+                    n + h.n + other.n
                 """,
             "main.snail": """\
                 import { lib { Lib } }
                 struct Main
                 impl Main =
-                    def main() -> Int32 =
-                        Int32(Lib { n = 1 }.sum(Lib.hidden(), Lib { n = 2 }, true))
+                  def main() -> Int32 =
+                    Int32(Lib { n = 1 }.sum(Lib.hidden(), Lib { n = 2 }, true))
                 """,
         }
         self.assertEqual(execute(load_program(hints)), "7")
@@ -868,27 +868,27 @@ class BackendTests(unittest.TestCase):
         program = textwrap.dedent("""\
             struct P { x: Int32, y: Int32 }
             impl P: Display =
-                def display(self) -> Text = fmt("({}, {})", x, y)
+              def display(self) -> Text = fmt("({}, {})", x, y)
             struct Print impl Print = extern def print(text: Text) from "snail_runtime__print_utf8"
             struct Main
             impl Main =
-                def main() =
-                    let small: UInt8 = 255 in
-                    let big: UInt64 = 18446744073709551615 in
-                    let point = fmt("{}", P { x = 1, y = -2 }) in
-                    Print.print(
-                        fmt(
-                            "n={} {} {} {} {} {} {}{{}}\\n",
-                            -7, small, big, 1 << 4, true, 2.5, point,
-                        )
-                    );
-                    Print.print(fmt("{}{}{}", "é".concat(""), "".concat("ü"), point.concat("!\\n")));
-                    let tenth: Float32 = 0.1 in
-                    let large: Float32 = 16777217.0 in
-                    let third = Float32(1.0 / 3.0) in
-                    Print.print(
-                        fmt("{} {} {} {} {}\\n", tenth, large, third, -tenth / 0.0, Float64(tenth))
-                    )
+              def main() =
+                var small: UInt8 = 255;
+                var big: UInt64 = 18446744073709551615;
+                var point = fmt("{}", P { x = 1, y = -2 });
+                Print.print(
+                  fmt(
+                    "n={} {} {} {} {} {} {}{{}}\\n",
+                    -7, small, big, 1 << 4, true, 2.5, point,
+                  )
+                );
+                Print.print(fmt("{}{}{}", "é".concat(""), "".concat("ü"), point.concat("!\\n")));
+                var tenth: Float32 = 0.1;
+                var large: Float32 = 16777217.0;
+                var third = Float32(1.0 / 3.0);
+                Print.print(
+                  fmt("{} {} {} {} {}\\n", tenth, large, third, -tenth / 0.0, Float64(tenth))
+                )
             """)
         self.assertEqual(
             run(program),
@@ -902,7 +902,7 @@ class BackendTests(unittest.TestCase):
             'Print.print(fmt("{}", "alone\\n"))': "alone\n",
             'show(fmt("a{}", 12).utf8().len())': "3\n",
             # Values are evaluated once each, left to right.
-            'let one = fmt("{}", 1) in show(fmt("{}{}{}", one, fmt("<{}>", one), one))': "1<1>1\n",
+            'var one = fmt("{}", 1); show(fmt("{}{}{}", one, fmt("<{}>", one), one))': "1<1>1\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
@@ -927,7 +927,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(execute(compile_text(shift)), "16")
         with self.assertRaises(UserError) as raised:
             compile_text(
-                "struct S struct Main impl Main = def main() = let x = S {} << 1 in ()"
+                "struct S struct Main impl Main = def main() = var x = S {} << 1; ()"
             )
         self.assertEqual(raised.exception.id, "undefined-operator")
 
@@ -935,35 +935,29 @@ class BackendTests(unittest.TestCase):
     def test_bindings_stay_apart(self) -> None:
         # Expressions that start at one place bind locals of one name.
         cases = {
-            "let add = |a: Int32| |b: Int32| a + b in show(add(1)(2))": "3\n",
-            "let s = [[1, 2].span(), [3, 4].span()].span() in show(s[1][0])": "3\n",
-            "let s = [1, 2, 3, 4].span() in show(s.subspan(1, 3).subspan(1, 2)[0])": "3\n",
+            "var add = |a: Int32| |b: Int32| a + b; show(add(1)(2))": "3\n",
+            "var s = [[1, 2].span(), [3, 4].span()].span(); show(s[1][0])": "3\n",
+            "var s = [1, 2, 3, 4].span(); show(s.subspan(1, 3).subspan(1, 2)[0])": "3\n",
             'Print.print("a".concat("b").concat("c\\n"))': "abc\n",
             # A closure's own names are not ones a parameter can take.
-            "let k = 2 in let f = |env: Int32, closure: Int32| env + closure + k in show(f(1, 3))": "6\n",
+            "var k = 2; var f = |env: Int32, closure: Int32| env + closure + k; show(f(1, 3))": "6\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
         with self.assertRaises(UserError) as raised:
-            compile_text(
-                main_program("let f = |x: Int32, x: Int32| x in show(f(1, 2))")
-            )
+            compile_text(main_program("var f = |x: Int32, x: Int32| x; show(f(1, 2))"))
         self.assertEqual(raised.exception.id, "duplicate-name")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_arrays_that_are_not_stored_check_their_index(self) -> None:
         self.assertEqual(
-            run(
-                main_program(
-                    'let xs = [(), ()] in let u = xs[1] in Print.print("in\\n")'
-                )
-            ),
+            run(main_program('var xs = [(), ()]; var u = xs[1]; Print.print("in\\n")')),
             "in\n",
         )
         for body in (
-            'let xs = [(), ()] in let u = xs[2] in Print.print("out\\n")',
-            "let xs: [0]Int32 = [] in show(xs[0])",
+            'var xs = [(), ()]; var u = xs[2]; Print.print("out\\n")',
+            "var xs: [0]Int32 = []; show(xs[0])",
         ):
             with (
                 self.subTest(body=body),
@@ -999,31 +993,31 @@ class BackendTests(unittest.TestCase):
     def test_number_rules(self) -> None:
         cases = {
             # A sign written on a literal is part of the literal.
-            "let x: Int64 = -1 in show(x)": "-1\n",
-            "let x: Int8 = -128 in show(x)": "-128\n",
-            "let x: Int32 = -2147483648 in show(x)": "-2147483648\n",
-            "let n: Int64 = 5 in show(n == -1); show(-1 + n)": "false\n4\n",
-            "let f: Float32 = -0.5 in show(f); show(f * +3.0)": "-0.5\n-1.5\n",
+            "var x: Int64 = -1; show(x)": "-1\n",
+            "var x: Int8 = -128; show(x)": "-128\n",
+            "var x: Int32 = -2147483648; show(x)": "-2147483648\n",
+            "var n: Int64 = 5; show(n == -1); show(-1 + n)": "false\n4\n",
+            "var f: Float32 = -0.5; show(f); show(f * +3.0)": "-0.5\n-1.5\n",
             # A float saturates at a narrow integer's limits, as at a wide one's.
             "show(Int8(300.0)); show(Int8(-300.0)); show(UInt8(300.0)); show(UInt8(-1.0))": "127\n-128\n255\n0\n",
             "show(Int16(1.0e9)); show(Int32(3.0e10)); show(Int8(0.0 / 0.0))": "32767\n2147483647\n0\n",
             # Integers wrap around, and a shift count is taken modulo the width.
-            "let x: Int32 = 2147483647 in show(x + 1)": "-2147483648\n",
-            "let x: Int8 = -128 in show(x - 1); show(x % -1); show(x / 2)": "127\n0\n-64\n",
-            "let b: Int8 = 1 in show(b << 9); show(b << 7 >> 15)": "2\n-1\n",
-            "let u: UInt16 = 1 in show(u << 17); show(1 << 33)": "2\n2\n",
+            "var x: Int32 = 2147483647; show(x + 1)": "-2147483648\n",
+            "var x: Int8 = -128; show(x - 1); show(x % -1); show(x / 2)": "127\n0\n-64\n",
+            "var b: Int8 = 1; show(b << 9); show(b << 7 >> 15)": "2\n-1\n",
+            "var u: UInt16 = 1; show(u << 17); show(1 << 33)": "2\n2\n",
             # `&` and `^` bind tighter than a comparison.
-            "let x: Int32 = 6 in show(x & 1 == 0); show(x ^ 3 == 5)": "true\ntrue\n",
+            "var x: Int32 = 6; show(x & 1 == 0); show(x ^ 3 == 5)": "true\ntrue\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
         # The least value divided by -1 traps at every width, as a zero divisor does.
         for body in (
-            "let x: Int8 = -128 in show(x / -1)",
-            "let x: Int16 = -32768 in show(x / -1)",
-            "let x: Int32 = -2147483648 in show(x / -1)",
-            "let x: UInt8 = 1 in show(x / 0)",
+            "var x: Int8 = -128; show(x / -1)",
+            "var x: Int16 = -32768; show(x / -1)",
+            "var x: Int32 = -2147483648; show(x / -1)",
+            "var x: UInt8 = 1; show(x / 0)",
         ):
             with (
                 self.subTest(body=body),
@@ -1031,15 +1025,15 @@ class BackendTests(unittest.TestCase):
             ):
                 run(main_program(body))
         failures = {
-            "let x: UInt8 = -1 in ()": "literal-out-of-range",
-            "let x: Int8 = 128 in ()": "literal-out-of-range",
+            "var x: UInt8 = -1; ()": "literal-out-of-range",
+            "var x: Int8 = 128; ()": "literal-out-of-range",
             "show(1e999)": "literal-out-of-range",
-            "let f: Float32 = 1e39 in ()": "literal-out-of-range",
-            "let x: UInt32 = 5 in show(-x)": "undefined-operator",
+            "var f: Float32 = 1e39; ()": "literal-out-of-range",
+            "var x: UInt32 = 5; show(-x)": "undefined-operator",
             # Nothing infers a literal's type through an expression.
-            "let y: Float32 = 1.0 / 3.0 in ()": "type-mismatch",
-            "let n: Int64 = 1 + 2 in ()": "type-mismatch",
-            "let n: Int64 = -(1) in ()": "type-mismatch",
+            "var y: Float32 = 1.0 / 3.0; ()": "type-mismatch",
+            "var n: Int64 = 1 + 2; ()": "type-mismatch",
+            "var n: Int64 = -(1); ()": "type-mismatch",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
@@ -1075,50 +1069,51 @@ class BackendTests(unittest.TestCase):
             "show(match P { x = true, y = true } with | P { x = true } -> 1 | P { x = false } -> 2 | P { y = true } -> 3)": "unreachable-arm",
             'show(match "a" with | "a" -> 1)': "non-exhaustive-match",
             # A case is built from exactly its fields, and tested by their names.
-            "let e = E.A in ()": "field-mismatch",
-            "let e = E.A { other = 1 } in ()": "field-mismatch",
-            "let e = E.A { value = 1, value = 2 } in ()": "duplicate-name",
+            "var e = E.A; ()": "field-mismatch",
+            "var e = E.A { other = 1 }; ()": "field-mismatch",
+            "var e = E.A { value = 1, value = 2 }; ()": "duplicate-name",
             "show(match E.B with | E.A { other } -> 1 | _ -> 2)": "missing-field",
             "show(match E.B with | E.A { value, value } -> 1 | _ -> 2)": "duplicate-name",
             # A pattern names its type as an expression does: through the scope.
             "show(match E.B with | F.B -> 1 | _ -> 2)": "missing-symbol",
             "show(match E.B with | One.Only { value = _ } -> 1 | _ -> 2)": "pattern-mismatch",
             "show(match P { x = true, y = true } with | E { x } -> 1)": "pattern-mismatch",
-            # The value before `;` is dropped, so it must be Unit.
-            "1 + 2; show(3)": "unused-value",
-            'Print.print("a") == (); show(3)': "unused-value",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
-        # `let _ =` drops a value on purpose, and earlier arms may leave a rest.
+        # `var _ =` drops a value on purpose, and earlier arms may leave a rest.
         self.assertEqual(
             run(
                 main_program(
-                    "let _ = 1 + 2 in show(match E.A { value = 3 } with | E.A { value = 3 } -> 1 | E.A { value = _ } -> 2 | E.B -> 3)",
+                    "var _ = 1 + 2; show(match E.A { value = 3 } with | E.A { value = 3 } -> 1 | E.A { value = _ } -> 2 | E.B -> 3)",
                     declarations,
                 )
             ),
             "1\n",
+        )
+        # So does `;`, whatever the type of what it drops.
+        self.assertEqual(
+            run(main_program("1 + 2; E.A { value = 3 }; show(4)", declarations)), "4\n"
         )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_a_trait_names_its_method(self) -> None:
         declarations = textwrap.dedent("""\
             trait A =
-                def name(self) -> Text
-                def twice<T: Any>(self, value: T) -> T = value
+              def name(self) -> Text
+              def twice<T: Any>(self, value: T) -> T = value
             trait B =
-                def name(self) -> Text
+              def name(self) -> Text
             struct S
             impl S: A =
-                def name(self) -> Text = "a"
+              def name(self) -> Text = "a"
             impl S: B =
-                def name(self) -> Text = "b"
+              def name(self) -> Text = "b"
             struct G
             impl G =
-                def both<T: A + B>(value: T) -> Text = A.name(value).concat(B.name(value))
+              def both<T: A + B>(value: T) -> Text = A.name(value).concat(B.name(value))
             """)
         body = 'show(fmt("{}{}{}", A.name(S {}), B.name(S {}), G.both(S {}))); show(A.twice<Int32>(S {}, 7)); show(A.twice(S {}, 8))'
         self.assertEqual(run(main_program(body, declarations)), "abab\n7\n8\n")
@@ -1161,20 +1156,20 @@ class BackendTests(unittest.TestCase):
         # sees what `Self` must implement.
         declarations = textwrap.dedent("""\
             trait Named =
-                def name(self) -> Text
+              def name(self) -> Text
             trait Loud: Named =
-                def shout(self) -> Text = fmt("{}!", self.name())
+              def shout(self) -> Text = fmt("{}!", self.name())
             trait Map =
-                def map<U: Any>(self, f: Fn(Int32) -> U) -> U
+              def map<U: Any>(self, f: Fn(Int32) -> U) -> U
             struct S { n: Int32 }
             impl S: Named =
-                def name(self) -> Text = "s"
+              def name(self) -> Text = "s"
             impl S: Loud
             impl S: Map =
-                def map<V: Any>(self, f: Fn(Int32) -> V) -> V = f(n)
+              def map<V: Any>(self, f: Fn(Int32) -> V) -> V = f(n)
             struct G
             impl G =
-                def twice<T: Loud>(x: T) -> Text = fmt("{}{}", x.shout(), x.name())
+              def twice<T: Loud>(x: T) -> Text = fmt("{}{}", x.shout(), x.name())
             """)
         body = "show(G.twice(S { n = 2 })); show(S { n = 2 }.map(|x: Int32| x + 1))"
         self.assertEqual(run(main_program(body, declarations)), "s!s\n3\n")
@@ -1271,7 +1266,7 @@ class BackendTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "hello")
-            path.write_text("struct Main impl Main = def main() = let x = 1 / 0 in ()")
+            path.write_text("struct Main impl Main = def main() = var x = 1 / 0; ()")
             result = subprocess.run(
                 command, cwd=directory, capture_output=True, text=True
             )
@@ -1333,9 +1328,9 @@ def main_program(body: str, declarations: str = "") -> str:
             'struct Print impl Print = extern def print(text: Text) from "snail_runtime__print_utf8"',
             "struct Main",
             "impl Main =",
-            '    def show<T: Display>(value: T) = Print.print(fmt("{}\\n", value))',
-            "    def main() =",
-            textwrap.indent(body.replace("show(", "Main.show("), "        "),
+            '  def show<T: Display>(value: T) = Print.print(fmt("{}\\n", value))',
+            "  def main() =",
+            textwrap.indent(body.replace("show(", "Main.show("), "    "),
         )
     )
 
