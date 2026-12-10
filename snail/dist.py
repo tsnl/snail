@@ -170,7 +170,7 @@ def shared_node_modules() -> Path | None:
         candidate = Path(env_path)
         if candidate.is_dir():
             return candidate.resolve()
-    repo_runtime = Path(__file__).resolve().parents[2] / "runtime" / "node_modules"
+    repo_runtime = Path(__file__).resolve().parents[1] / "runtime" / "node_modules"
     if (repo_runtime / "webgpu").is_dir():
         return repo_runtime
     return None

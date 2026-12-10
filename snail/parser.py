@@ -48,25 +48,20 @@ class Parser:
         assert isinstance(result, ast.File)
         return result
 
-    def parse_program(self, entry: Path) -> ast.Program:
+    def parse_program(self, entry: Path, src_root: Path | None = None) -> ast.Program:
         """Parse the entry module, every module its imports reach, and the prelude."""
-        if entry.stem == "__lib__":
-            entry_name, root = entry.parent.name, entry.parent.parent
-        else:
-            entry_name, root = entry.stem, entry.parent
-        loaded = dict(prelude())
-        loaded.update(load_graph(self, root, entry_name, entry, allow_prelude=False))
+        root = Path.cwd() / "src" if src_root is None else src_root
+        entry_name = entry_module_name(entry, root)
+        if is_stdlib_module(entry_name):
+            loc = self.read_file(entry, None).loc
+            raise reserved_namespace_error(loc, entry_name)
+        loaded = load_graph(self, root, entry_name, entry, initial=prelude())
         return ast.Program(entry_name, loaded)
 
     def program_from_file(self, name: str, file: ast.File) -> ast.Program:
         """Wrap an already-parsed entry file with the prelude."""
-        if name == "prelude" or name.startswith("prelude."):
-            raise UserError(
-                file.loc,
-                "duplicate-name",
-                "a module cannot be named prelude: that names what every"
-                " module imports without saying so",
-            )
+        if is_stdlib_module(name):
+            raise reserved_namespace_error(file.loc, name)
         return ast.Program(name, {**prelude(), name: file})
 
     def read_file(self, path: Path, cause: ast.Import | None) -> ast.File:
@@ -81,58 +76,67 @@ class Parser:
         return self.parse(source.File(path, text))
 
 
+STDLIB_ROOT = Path(__file__).parent / "lib"
+STDLIB_NAMESPACES = frozenset(("prelude", "std"))
+
+
 def load_graph(
     parser: Parser,
-    root: Path,
+    src_root: Path,
     entry_name: str,
     entry_path: Path,
-    *,
-    allow_prelude: bool,
+    initial: Mapping[str, ast.File] | None = None,
 ) -> dict[str, ast.File]:
-    loaded: dict[str, ast.File] = {}
+    loaded: dict[str, ast.File] = dict(initial) if initial is not None else {}
     pending: deque[tuple[str, Path, ast.Import | None]] = deque(
         [(entry_name, entry_path, None)]
     )
     while pending:
         name, path, cause = pending.popleft()
-        if not allow_prelude and (name == "prelude" or name.startswith("prelude.")):
-            loc = cause.loc if cause is not None else parser.read_file(path, None).loc
-            raise UserError(
-                loc,
-                "duplicate-name",
-                "a module cannot be named prelude: that names what every"
-                " module imports without saying so",
-            )
         if name in loaded:
             continue
         parsed = parser.read_file(path, cause)
         loaded[name] = parsed
         for imp in parsed.imports:
-            target = resolve_module_path(root, imp.module)
+            target = resolve_module_path(imp.module, src_root)
             pending.append((imp.module, target, imp))
     return loaded
 
 
-def resolve_module_path(root: Path, name: str) -> Path:
-    parts = name.split(".")
-    file_path = root.joinpath(*parts).with_suffix(".snail")
-    if file_path.exists():
-        return file_path
-    lib_path = root.joinpath(*parts, "__lib__.snail")
-    if lib_path.exists():
-        return lib_path
-    return file_path
+def entry_module_name(entry: Path, src_root: Path) -> str:
+    try:
+        relative = entry.resolve().relative_to(src_root.resolve())
+    except ValueError:
+        return "<entry>"
+    return ".".join(relative.with_suffix("").parts)
+
+
+def is_stdlib_module(name: str) -> bool:
+    return name.split(".", 1)[0] in STDLIB_NAMESPACES
+
+
+def reserved_namespace_error(loc: source.Loc, name: str) -> UserError:
+    namespace = name.split(".", 1)[0]
+    return UserError(
+        loc,
+        "duplicate-name",
+        f"a module cannot be named {namespace}: that namespace is reserved"
+        " for the standard library",
+    )
+
+
+def resolve_module_path(name: str, src_root: Path) -> Path:
+    root = STDLIB_ROOT if is_stdlib_module(name) else src_root
+    return root.joinpath(*name.split(".")).with_suffix(".snail")
 
 
 @cache
 def prelude() -> Mapping[str, ast.File]:
-    root = Path(__file__).parent
     return load_graph(
         Parser(),
-        root,
+        STDLIB_ROOT,
         "prelude",
-        resolve_module_path(root, "prelude"),
-        allow_prelude=True,
+        resolve_module_path("prelude", STDLIB_ROOT),
     )
 
 

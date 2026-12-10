@@ -19,6 +19,9 @@ dev = ["pytest"]
 requires = ["uv_build>=0.13.4,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+module-root = ""
+
 [tool.uv.workspace]
 members = ["tree-sitter-snail", "."]
 
@@ -55,7 +58,7 @@ indent-style = "space"
 docstring-code-format = true
 
 [tool.basedpyright]
-include = ["src", "tests"]
+include = ["snail", "tests"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.14"

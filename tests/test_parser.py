@@ -759,6 +759,30 @@ class ParserTests(unittest.TestCase):
                 )
                 self.assertEqual(removed.returncode, 2)
 
+    def test_cli_resolves_cwd_src(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src/math").mkdir(parents=True)
+            (root / "app").mkdir()
+            (root / "src/math/add.snail").write_text(
+                "export { Add } struct Add def one(x: Int32) -> Int32 = x + 1\n"
+            )
+            (root / "src/math.snail").write_text(
+                "export { Add } import { math.add { Add } }\n"
+            )
+            entry = root / "app/math.snail"
+            entry.write_text(
+                "import { math { Add } } struct Main def main() -> Int32 = Add.one(41)\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "snail.cli", "build", "app/math.snail", "Main"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / result.stdout.strip()).is_file())
+
     def test_example_and_cli(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
         self.assertEqual(
