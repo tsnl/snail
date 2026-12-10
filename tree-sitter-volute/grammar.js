@@ -239,13 +239,13 @@ export default grammar({
         // `a <- b <- c` sets `a <- b`, which is none. `<-` binds loosest, and
         // what it sets may end in an open form: `best <- if a > b then a else b`.
         _assign_expr: $ => choice(
-            $._bit_or_expr,
+            $._or_expr,
             alias($._assign_operation, $.assign_expr),
         ),
         _assign_operation: $ => seq(
             field("target", $._assign_expr),
             "<-",
-            field("value", $._bit_or_expr),
+            field("value", $._or_expr),
         ),
         _assign_then_open: $ => seq(
             field("target", $._assign_expr),
@@ -253,14 +253,13 @@ export default grammar({
             field("value", $._open_expr),
         ),
 
-        // `&` and `^` bind tighter than a comparison, so `x & 1 == 0` tests
-        // a bit. `|` cannot join them: a bar also starts a match arm, so it
-        // binds loosest but for `<-`, and an arm's body leaves it out.
-        ...tier("bit_or", "|", "or"),
+        // `&`, `^`, and `|` bind tighter than comparisons, so `x & 1 == 0` and
+        // `a | b == c` group the bitwise operation first.
         ...tier("or", "or", "and"),
         ...tier("and", "and", "equality"),
         ...tier("equality", choice("==", "!="), "relational"),
-        ...tier("relational", choice("<", "<=", ">", ">="), "bit_xor"),
+        ...tier("relational", choice("<", "<=", ">", ">="), "bit_or"),
+        ...tier("bit_or", "|", "bit_xor"),
         ...tier("bit_xor", "^", "bit_and"),
         ...tier("bit_and", "&", "shift"),
         ...tier("shift", choice("<<", ">>"), "additive"),
@@ -273,8 +272,14 @@ export default grammar({
             field("operand", $._unary_expr),
         ),
 
-        // A match arm's body: no bare bar, since a bar starts the next arm, and
-        // no match outside parentheses, since its arms would take the rest.
+        // A match arm's body: no bare bar, since a bar starts the next arm
+        // (write `(a | b)` for bitwise or), and no match outside parentheses,
+        // since its arms would take the rest.
+        ...tier("arm_or", "or", "arm_and"),
+        ...tier("arm_and", "and", "arm_equality"),
+        ...tier("arm_equality", choice("==", "!="), "arm_relational"),
+        ...tier("arm_relational", choice("<", "<=", ">", ">="), "bit_xor"),
+
         _arm_expr: $ => choice(
             $._arm_assign_expr,
             alias($._arm_assign_then_open, $.assign_expr),
@@ -282,13 +287,13 @@ export default grammar({
         ),
 
         _arm_assign_expr: $ => choice(
-            $._or_expr,
+            $._arm_or_expr,
             alias($._arm_assign_operation, $.assign_expr),
         ),
         _arm_assign_operation: $ => seq(
             field("target", $._arm_assign_expr),
             "<-",
-            field("value", $._or_expr),
+            field("value", $._arm_or_expr),
         ),
         _arm_assign_then_open: $ => seq(
             field("target", $._arm_assign_expr),

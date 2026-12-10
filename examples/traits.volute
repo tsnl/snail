@@ -25,13 +25,13 @@ trait Named =
 struct LabelledPoint { point: Point, label: Text }
 
 impl LabelledPoint: Named =
-  def name(self) -> Text = label
+  def name(self) -> Text = self.label
 
 struct Point { x: Int32, y: Int32 }
 
 ## A type displays itself through its parts.
 impl Point: Display =
-  def display(self) -> Text = fmt("({}, {})", x, y)
+  def display(self) -> Text = fmt("({}, {})", self.x, self.y)
 
 struct Print
   extern def print(text: Text) noa from "volute_runtime__print_utf8"
