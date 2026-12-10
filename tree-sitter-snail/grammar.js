@@ -12,7 +12,7 @@ export default grammar({
 
     // Doc comments are extras like any comment, so they never decide a parse;
     // the AST builder gives each run of them to the node that follows it.
-    extras: $ => [/\s/, $._comment, $.module_doc, $.definition_doc],
+    extras: $ => [/\s/, $.comment, $.module_doc, $.definition_doc],
 
     word: $ => $.lid,
 
@@ -552,7 +552,7 @@ export default grammar({
 
         module_doc: _ => token(seq("#!", /[^\r\n]*/)),
         definition_doc: _ => token(seq("##", /[^\r\n]*/)),
-        _comment: _ => token(seq("#", optional(seq(/[^!#\r\n]/, /[^\r\n]*/)))),
+        comment: _ => token(seq("#", optional(seq(/[^!#\r\n]/, /[^\r\n]*/)))),
 
         //
         // Helpers

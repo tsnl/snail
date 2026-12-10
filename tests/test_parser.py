@@ -547,6 +547,19 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([d.name for d in struct.derives], ["Eq"])
         self.assertEqual(struct.field_list[0].docs, ("The count.",))
 
+    def test_a_comment_in_a_list_is_not_an_item(self) -> None:
+        record = expression("{ a = 1, # one\n b = 2 }", ast.RecordExpr)
+        self.assertEqual([f.name for f in record.fields], ["a", "b"])
+        call = expression("f(1, # one\n 2)", ast.CallExpr)
+        self.assertEqual(len(call.arguments), 2)
+        module = parse_text(
+            "impl A = def f(x: Int32, # one\n r: { a: Int32, ## the a\n b: Int32 }) = r"
+        )
+        def_ = expect(module.definitions[0], ast.Impl).def_list[0]
+        self.assertEqual([p.name for p in def_.params], ["x", "r"])
+        record_type = expect(def_.params[1].type, ast.RecordType)
+        self.assertEqual([f.name for f in record_type.fields], ["a", "b"])
+
     def test_trait_members(self) -> None:
         file = parse_text("trait I = def f(self) -> Int32 def g(self, x: Int32) = x")
         trait = expect(file.definitions[0], ast.Trait)

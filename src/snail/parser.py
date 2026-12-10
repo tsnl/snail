@@ -545,7 +545,11 @@ class Builder:
         cls: type[T],
     ) -> tuple[T, ...]:
         return (
-            tuple(self.build_as(child, cls) for child in node.named_children)
+            tuple(
+                self.build_as(child, cls)
+                for child in node.named_children
+                if not child.is_extra
+            )
             if node
             else ()
         )
