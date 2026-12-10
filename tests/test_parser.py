@@ -46,23 +46,21 @@ class ParserTests(unittest.TestCase):
     def test_bare_fields_docs_and_definition_boundaries(self) -> None:
         file = parse_text(
             textwrap.dedent("""\
-            #! Module
-            #! More
-            # ordinary
-            ## First struct
+            # Unattached header
+
+            # First struct
             struct A
-            ## Field
+            # Field
             { value: Int32
             , other: Text }
-            ## Its methods
+            # Its methods
             impl A =
-            ## Method
+            # Method
             def f() = 1
-            ## Second struct
+            # Second struct
             struct B
             """)
         )
-        self.assertEqual(file.docs, ("Module", "More"))
         a, impl, b = file.definitions
         a, b = expect(a, ast.Struct), expect(b, ast.Struct)
         self.assertEqual(a.docs, ("First struct",))
@@ -73,8 +71,13 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(len(a.field_list), 2)
         with self.assertRaises(ParseError):
             parse_text("struct A impl A = def f() = 1 late: Int32")
-        # The previous doc marker is now an ordinary comment.
-        self.assertEqual(parse_text("#| ignored\nstruct A").docs, ())
+        # A blank line detaches a preceding comment from a definition.
+        self.assertEqual(
+            expect(
+                parse_text("# detached\n\nstruct A").definitions[0], ast.Struct
+            ).docs,
+            (),
+        )
 
     def test_literal_values_and_locations(self) -> None:
         node = expression('[001, 2.5e2, true, false, "é\\n", ()]', ast.ArrayExpr)
@@ -196,13 +199,13 @@ class ParserTests(unittest.TestCase):
     def test_polymorphic_declarations_and_nested_arguments(self) -> None:
         file = parse_text(
             textwrap.dedent("""\
-            ## Box docs
+            # Box docs
             struct Box<
               T: Any,
             > { value: T }
             for<T: Any>
             impl Box<T> =
-            ## Method docs
+            # Method docs
             def convert<
               U: Any,
             >(
@@ -450,39 +453,41 @@ class ParserTests(unittest.TestCase):
                 expression(text, ast.Expr)
 
     def test_assignment(self) -> None:
-        # `<-` is the loosest operator, and its target is any operand.
+        # `<-` is the loosest form, and its target is any operand.
         node = expression("p.x[i] <- a | b; p", ast.SequenceExpr)
-        assign = expect(node.first, ast.BinaryExpr)
-        self.assertEqual(assign.operator, "<-")
-        target = expect(assign.left, ast.IndexExpr)
+        assign = expect(node.first, ast.AssignExpr)
+        target = expect(assign.target, ast.IndexExpr)
         self.assertEqual(expect(target.receiver, ast.DotExpr).member, "x")
-        self.assertEqual(expect(assign.right, ast.BinaryExpr).operator, "|")
-        sum_ = expect(expression("1 + n <- 2", ast.BinaryExpr).left, ast.BinaryExpr)
+        self.assertEqual(expect(assign.value, ast.BinaryExpr).operator, "|")
+        sum_ = expect(expression("1 + n <- 2", ast.AssignExpr).target, ast.BinaryExpr)
         self.assertEqual(sum_.operator, "+")
         # What it sets may end in an open form; in a match arm, `<-` leaves the
         # bar out, as an arm's body does.
-        assign = expression("best <- if a > b then a else b", ast.BinaryExpr)
-        self.assertIsInstance(assign.right, ast.IfExpr)
+        assign = expression("best <- if a > b then a else b", ast.AssignExpr)
+        self.assertIsInstance(assign.value, ast.IfExpr)
         if_ = expression("if c then n <- 1 else n <- 2", ast.IfExpr)
-        self.assertEqual(expect(if_.alternative, ast.BinaryExpr).operator, "<-")
+        self.assertIsInstance(if_.alternative, ast.AssignExpr)
         match = expression("match x with | 1 -> n <- 1 | _ -> ()", ast.MatchExpr)
-        self.assertEqual(expect(match.arms[0].body, ast.BinaryExpr).operator, "<-")
+        self.assertIsInstance(match.arms[0].body, ast.AssignExpr)
         # `<-` is one token, so `<` then `-` is written with a space.
-        self.assertEqual(expression("n<-1", ast.BinaryExpr).operator, "<-")
+        self.assertIsInstance(expression("n<-1", ast.AssignExpr), ast.AssignExpr)
         self.assertEqual(expression("n < -1", ast.BinaryExpr).operator, "<")
         # Like every tier, `<-` is left-associative: `a <- b` is the target here.
-        chained = expression("a <- b <- c", ast.BinaryExpr)
-        self.assertEqual(expect(chained.left, ast.BinaryExpr).operator, "<-")
+        chained = expression("a <- b <- c", ast.AssignExpr)
+        self.assertIsInstance(chained.target, ast.AssignExpr)
         with self.assertRaises(ParseError):
             expression("var n <- 1; n", ast.Expr)
 
     def test_loops(self) -> None:
-        # A loop is an expression, which a `;` may follow.
+        # `while` desugars in the parser into `loop (if cond then body else break)`.
         node = expression("while i < n do (i <- i + 1); i", ast.SequenceExpr)
-        while_ = expect(node.first, ast.WhileExpr)
-        self.assertIsInstance(while_.condition, ast.BinaryExpr)
-        body = expect(expect(while_.body, ast.ParenExpr).value, ast.BinaryExpr)
-        self.assertEqual(body.operator, "<-")
+        while_ = expect(node.first, ast.LoopExpr)
+        step = expect(while_.body, ast.IfExpr)
+        self.assertIsInstance(step.condition, ast.BinaryExpr)
+        self.assertIsInstance(
+            expect(step.consequence, ast.ParenExpr).value, ast.AssignExpr
+        )
+        self.assertIsInstance(step.alternative, ast.BreakExpr)
         loop = expression("loop (if d then break else continue)", ast.LoopExpr)
         if_ = expect(expect(loop.body, ast.ParenExpr).value, ast.IfExpr)
         self.assertIsInstance(if_.consequence, ast.BreakExpr)
@@ -528,13 +533,13 @@ class ParserTests(unittest.TestCase):
         file = parse_text(
             textwrap.dedent("""\
             impl A =
-              ## Doubled.
+              # Doubled.
               def f() = x
-            ## Not f's: a blank line or code would end the run.
-            ## Equal by value.
+            # Not f's: a blank line or code would end the run.
+            # Equal by value.
             derive(Eq)
             struct S {
-              ## The count.
+              # The count.
               n: Int32
             }
             """)
@@ -674,20 +679,24 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(file.loc.source.text.encode(), path.read_bytes())
             self.assertEqual(parser.parse(source.File(path, "")).definitions, ())
 
-    def test_cli_requires_entry_and_uses_explicit_emit(self) -> None:
+    def test_cli_requires_entry_and_writes_all_stages(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
         command = [sys.executable, "-m", "snail.cli", "build", str(path)]
-        missing = subprocess.run(
-            [*command, "--emit", "ast"], capture_output=True, text=True
-        )
+        missing = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(missing.returncode, 2)
         self.assertIn("entry", missing.stderr)
         old_target = subprocess.run(
-            [*command, "Fibonacci", "--target", "node", "--emit", "ast"],
+            [*command, "Fibonacci", "--target", "node"],
             capture_output=True,
             text=True,
         )
         self.assertEqual(old_target.returncode, 2)
+        removed_emit = subprocess.run(
+            [*command, "Fibonacci", "--emit", "ast"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(removed_emit.returncode, 2)
         removed_runtime = subprocess.run(
             [*command, "Fibonacci", "--runtime-wasm", "runtime.wasm"],
             capture_output=True,
@@ -700,31 +709,30 @@ class ParserTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(no_command.returncode, 2)
-        intermediate = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "snail.cli",
-                "run",
-                str(path),
-                "Fibonacci",
-                "--emit",
-                "ast",
-            ],
+        bad_opt = subprocess.run(
+            [*command, "Fibonacci", "-O9"],
             capture_output=True,
             text=True,
         )
-        self.assertEqual(intermediate.returncode, 0, intermediate.stderr)
-        self.assertTrue(Path(intermediate.stdout.strip()).is_file())
+        self.assertEqual(bad_opt.returncode, 2)
         for target in ("nodejs", "browser"):
             with self.subTest(target=target):
                 result = subprocess.run(
-                    [*command, "Fibonacci", "--target", target, "--emit", "ast"],
+                    [*command, "Fibonacci", "--target", target, "-O0"],
                     capture_output=True,
                     text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("File(", Path(result.stdout.strip()).read_text())
+                entry_path = Path(result.stdout.strip())
+                self.assertTrue(entry_path.is_file())
+                self.assertIn(
+                    "File(", entry_path.with_name("Fibonacci.ast").read_text()
+                )
+                self.assertTrue(
+                    entry_path.with_name("Fibonacci.wasm")
+                    .read_bytes()
+                    .startswith(b"\x00asm")
+                )
 
     def test_cli_output_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -737,28 +745,22 @@ class ParserTests(unittest.TestCase):
                 )
                 digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
                 for entry in ("Main", "Other"):
-                    for mode in ("ast", "lir", "wat"):
-                        command = [
-                            sys.executable,
-                            "-m",
-                            "snail.cli",
-                            "build",
-                            str(path),
-                            entry,
-                            "--emit",
-                            mode,
-                        ]
-                        result = subprocess.run(
-                            command, cwd=root, capture_output=True, text=True
-                        )
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        expected = (
-                            Path("build/snail")
-                            / f"example.part-{digest}-{entry}"
-                            / f"{entry}.{mode}"
-                        )
-                        self.assertEqual(result.stdout.strip(), str(expected))
-                        self.assertTrue((root / expected).is_file())
+                    command = [
+                        sys.executable,
+                        "-m",
+                        "snail.cli",
+                        "build",
+                        str(path),
+                        entry,
+                    ]
+                    result = subprocess.run(
+                        command, cwd=root, capture_output=True, text=True
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    out_dir = Path("build/snail") / f"example.part-{digest}-{entry}"
+                    self.assertEqual(result.stdout.strip(), str(out_dir / "main.mjs"))
+                    for suffix in (".ast", ".wasm"):
+                        self.assertTrue((root / out_dir / f"{entry}{suffix}").is_file())
                 removed = subprocess.run(
                     [*command, "-o", "elsewhere"],
                     cwd=root,
@@ -785,14 +787,13 @@ class ParserTests(unittest.TestCase):
                 "build",
                 str(path),
                 "Fibonacci",
-                "--emit",
-                "ast",
             ],
             capture_output=True,
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("File(", Path(result.stdout.strip()).read_text())
+        entry_path = Path(result.stdout.strip())
+        self.assertIn("File(", entry_path.with_name("Fibonacci.ast").read_text())
         with tempfile.TemporaryDirectory() as directory:
             bad = Path(directory) / "bad.snail"
             bad.write_text("struct A impl A = def f() = [")
@@ -804,8 +805,6 @@ class ParserTests(unittest.TestCase):
                     "build",
                     str(bad),
                     "A",
-                    "--emit",
-                    "ast",
                 ],
                 capture_output=True,
                 text=True,

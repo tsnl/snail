@@ -3,9 +3,9 @@
 Grammar list wrappers become tuples, identifiers become strings, and literal
 values are decoded. Parentheses are retained; an empty pair represents unit.
 All nodes carry their own source location. No parsing or type checking lives here.
-Precedence levels of the grammar are not classes here: an operand is any Expr.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from . import vocab
@@ -14,6 +14,7 @@ from .source import Loc
 __all__ = [
     "ArrayExpr",
     "ArrayType",
+    "AssignExpr",
     "BaseNode",
     "BinaryExpr",
     "BindPattern",
@@ -27,11 +28,13 @@ __all__ = [
     "ContinueExpr",
     "ConversionExpr",
     "Def",
+    "Definition",
     "DotExpr",
     "Enum",
     "EnumCase",
     "Export",
     "Expr",
+    "ExprNode",
     "Field",
     "FieldPattern",
     "File",
@@ -56,7 +59,9 @@ __all__ = [
     "Param",
     "ParenExpr",
     "Pattern",
+    "PatternNode",
     "PrimitiveType",
+    "Program",
     "RecordExpr",
     "RecordField",
     "RecordType",
@@ -67,9 +72,9 @@ __all__ = [
     "StructPattern",
     "Trait",
     "Type",
+    "TypeNode",
     "UnaryExpr",
     "VarExpr",
-    "WhileExpr",
     "WildcardPattern",
 ]
 
@@ -77,6 +82,14 @@ __all__ = [
 #
 # Public API
 #
+
+
+@dataclass(frozen=True)
+class Program:
+    """An entire parsed project: prelude, entry module, and transitive imports."""
+
+    entry: str
+    modules: Mapping[str, File]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -91,10 +104,7 @@ class BaseNode:
 
 @dataclass(frozen=True, kw_only=True)
 class File(BaseNode):
-    """A module: what it exports, what it imports, and what it declares."""
-
-    definitions: tuple[Struct | Enum | Trait | Impl, ...] = ()
-    docs: tuple[str, ...] = ()
+    definitions: tuple[Definition, ...] = ()
     exports: tuple[Export, ...] = ()
     imports: tuple[Import, ...] = ()
 
@@ -106,8 +116,6 @@ class Export(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Import(BaseNode):
-    """Names from one module: `geo.points { Point }`."""
-
     module: str
     names: tuple[str, ...] = ()
 
@@ -119,8 +127,6 @@ class Import(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Struct(BaseNode):
-    """A record type, named. Its methods are in impl blocks."""
-
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     docs: tuple[str, ...] = ()
@@ -131,8 +137,6 @@ class Struct(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Enum(BaseNode):
-    """A value that is one of its cases, each with fields of its own."""
-
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     docs: tuple[str, ...] = ()
@@ -143,43 +147,32 @@ class Enum(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class EnumCase(BaseNode):
-    """`Rgb { r: UInt8, g: UInt8, b: UInt8 }`, or `Red` with no fields."""
-
     name: str
     fields: tuple[Field, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class Trait(BaseNode):
-    """Methods; those without a body are required of each impl.
-
-    A trait's supertraits must be implemented by every type that implements it.
-    """
-
     docs: tuple[str, ...] = ()
     name: str
-    supers: tuple[Type, ...] = ()
+    supers: tuple[TypeNode, ...] = ()
     body: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class Impl(BaseNode):
-    """Methods for a type: its own, or with `trait`, a trait's for it."""
-
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     docs: tuple[str, ...] = ()
-    trait: Type | None = None
-    type: Type
+    trait: TypeNode | None = None
+    type: TypeNode
     def_list: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class Formal(BaseNode):
-    """A type parameter and the traits its argument must implement."""
-
     name: str
-    bounds: tuple[Type, ...] = ()
+    bounds: tuple[TypeNode, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -190,8 +183,6 @@ class Field(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Def(BaseNode):
-    """A method, an extern (with a link name), or an abstract method (neither)."""
-
     link_name: str | None = None
     has_self: bool = False
     formals: tuple[Formal, ...] = ()
@@ -200,8 +191,11 @@ class Def(BaseNode):
     docs: tuple[str, ...] = ()
     name: str
     params: tuple[Param, ...] = ()
-    return_type: Type | None = None
-    body: Expr | None = None
+    return_type: TypeNode | None = None
+    body: ExprNode | None = None
+
+
+type Definition = Struct | Enum | Trait | Impl
 
 
 #
@@ -217,24 +211,6 @@ class Expr(BaseNode):
 @dataclass(frozen=True, kw_only=True)
 class BoolExpr(Expr):
     value: bool
-
-
-@dataclass(frozen=True, kw_only=True)
-class ArrayExpr(Expr):
-    trailing_comma: bool = False
-    elements: tuple[Expr, ...] = ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class RecordExpr(Expr):
-    trailing_comma: bool = False
-    fields: tuple[RecordField, ...] = ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class RecordField(BaseNode):
-    name: str
-    value: Expr
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -259,77 +235,83 @@ class LidExpr(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class ParenExpr(Expr):
-    value: Expr | None = None
+    value: ExprNode | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ArrayExpr(Expr):
+    trailing_comma: bool = False
+    elements: tuple[ExprNode, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class RecordExpr(Expr):
+    trailing_comma: bool = False
+    fields: tuple[RecordField, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class RecordField(BaseNode):
+    name: str
+    value: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class VarExpr(Expr):
-    """`var pattern = init; rest`: the pattern matches every value, and its
-    names are bound in the rest of the block."""
-
-    pattern: Pattern
-    type: Type | None = None
-    init: Expr
-    rest: Expr
+    pattern: PatternNode
+    type: TypeNode | None = None
+    init: ExprNode
+    rest: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class SequenceExpr(Expr):
-    """`first; rest`: `first` runs and what it answers is dropped, then the
-    rest of the block runs."""
-
-    first: Expr
-    rest: Expr
+    first: ExprNode
+    rest: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class WhileExpr(Expr):
-    """`while condition do body`: the body, again while the condition holds."""
-
-    condition: Expr
-    body: Expr
+class AssignExpr(Expr):
+    target: ExprNode
+    value: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class LoopExpr(Expr):
-    """`loop body`: the body, again until a `break`."""
-
-    body: Expr
+    body: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class BreakExpr(Expr):
-    """Leave the innermost loop."""
+    pass
 
 
 @dataclass(frozen=True, kw_only=True)
 class ContinueExpr(Expr):
-    """Start the innermost loop's next round; a `while` tests its condition first."""
+    pass
 
 
 @dataclass(frozen=True, kw_only=True)
 class IfExpr(Expr):
-    condition: Expr
-    consequence: Expr
-    alternative: Expr
+    condition: ExprNode
+    consequence: ExprNode
+    alternative: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class MatchExpr(Expr):
-    value: Expr
+    value: ExprNode
     arms: tuple[MatchArm, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
 class MatchArm(BaseNode):
-    pattern: Pattern
-    body: Expr
+    pattern: PatternNode
+    body: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class CaseExpr(Expr):
-    """`Color.Red`, or with its fields `Color.Rgb { r = 1, g = 2, b = 3 }`."""
-
     type: IdType
     case: str
     fields: tuple[RecordField, ...] = ()
@@ -338,40 +320,33 @@ class CaseExpr(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class LambdaExpr(Expr):
-    """A closure: `|x: Int32| x + 1`. A parameter's type may come from context."""
-
     params: tuple[LambdaParam, ...] = ()
-    body: Expr
+    body: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class LambdaParam(BaseNode):
     name: str
-    type: Type | None = None
+    type: TypeNode | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class CallExpr(Expr):
-    """Calling a closure: `f(x)`."""
-
-    callee: Expr
-    arguments: tuple[Expr, ...] = ()
+    callee: ExprNode
+    arguments: tuple[ExprNode, ...] = ()
     arguments_trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
 class ConversionExpr(Expr):
     type: PrimitiveType
-    value: Expr
+    value: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class FmtExpr(Expr):
-    """`fmt("a{}b{}c", x, y)`: `pieces` are the format's text around its holes,
-    one more than the holes, with `{{` and `}}` already read as braces."""
-
     pieces: tuple[str, ...]
-    arguments: tuple[Expr, ...] = ()
+    arguments: tuple[ExprNode, ...] = ()
     trailing_comma: bool = False
 
 
@@ -384,47 +359,79 @@ class ConstructionExpr(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class IndexExpr(Expr):
-    receiver: Expr
-    index: Expr
+    receiver: ExprNode
+    index: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class MethodCallExpr(Expr):
-    type_arguments: tuple[Type, ...] = ()
+    type_arguments: tuple[TypeNode, ...] = ()
     type_arguments_trailing_comma: bool = False
     arguments_trailing_comma: bool = False
-    receiver: Expr
+    receiver: ExprNode
     method: str
-    arguments: tuple[Expr, ...] = ()
+    arguments: tuple[ExprNode, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class StaticMethodCallExpr(Expr):
-    type_arguments: tuple[Type, ...] = ()
+    type_arguments: tuple[TypeNode, ...] = ()
     type_arguments_trailing_comma: bool = False
     arguments_trailing_comma: bool = False
     receiver: IdType
     method: str
-    arguments: tuple[Expr, ...] = ()
+    arguments: tuple[ExprNode, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class DotExpr(Expr):
-    receiver: Expr
+    receiver: ExprNode
     member: str
 
 
 @dataclass(frozen=True, kw_only=True)
 class UnaryExpr(Expr):
     operator: vocab.UnaryOperator
-    operand: Expr
+    operand: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class BinaryExpr(Expr):
-    left: Expr
+    left: ExprNode
     operator: vocab.BinaryOperator
-    right: Expr
+    right: ExprNode
+
+
+type ExprNode = (
+    BoolExpr
+    | IntExpr
+    | FloatExpr
+    | StringExpr
+    | LidExpr
+    | ParenExpr
+    | ArrayExpr
+    | RecordExpr
+    | VarExpr
+    | SequenceExpr
+    | AssignExpr
+    | LoopExpr
+    | BreakExpr
+    | ContinueExpr
+    | IfExpr
+    | MatchExpr
+    | CaseExpr
+    | LambdaExpr
+    | CallExpr
+    | ConversionExpr
+    | FmtExpr
+    | ConstructionExpr
+    | IndexExpr
+    | MethodCallExpr
+    | StaticMethodCallExpr
+    | DotExpr
+    | UnaryExpr
+    | BinaryExpr
+)
 
 
 #
@@ -446,7 +453,7 @@ class RecordType(Type):
 @dataclass(frozen=True, kw_only=True)
 class IdType(Type):
     name: str
-    arguments: tuple[Type, ...] = ()
+    arguments: tuple[TypeNode, ...] = ()
     arguments_trailing_comma: bool = False
 
 
@@ -457,36 +464,28 @@ class PrimitiveType(Type):
 
 @dataclass(frozen=True, kw_only=True)
 class ArrayType(Type):
-    """`[n]T` holds n values; `[]T`, with no length, is a span of any count."""
-
-    element: Type
+    element: TypeNode
     length: Const | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class FnType(Type):
-    """A closure's type: `Fn(Int32) -> Bool`."""
-
-    params: tuple[Type, ...] = ()
-    result: Type
+    params: tuple[TypeNode, ...] = ()
+    result: TypeNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class Const(BaseNode):
-    """A constant known when the program is compiled; only Int64 for now."""
-
     value: int
 
 
-#
-# Helpers
-#
+type TypeNode = RecordType | IdType | PrimitiveType | ArrayType | FnType
 
 
 @dataclass(frozen=True, kw_only=True)
 class Param(BaseNode):
     name: str
-    type: Type
+    type: TypeNode
 
 
 #
@@ -511,16 +510,11 @@ class BindPattern(Pattern):
 
 @dataclass(frozen=True, kw_only=True)
 class LiteralPattern(Pattern):
-    """A literal to compare with: an int, float, string, Bool or `()`."""
-
-    value: Expr
+    value: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
 class CasePattern(Pattern):
-    """`Color.Rgb { r, g = 0 }`: the case, and the fields it names. A field it
-    does not name is not tested."""
-
     type: str
     case: str
     fields: tuple[FieldPattern, ...] = ()
@@ -529,9 +523,6 @@ class CasePattern(Pattern):
 
 @dataclass(frozen=True, kw_only=True)
 class StructPattern(Pattern):
-    """`Point { x, y = 0 }`, or without a type `{ x, y = 0 }`, which matches a
-    record's fields."""
-
     type: str | None
     fields: tuple[FieldPattern, ...] = ()
     trailing_comma: bool = False
@@ -539,7 +530,10 @@ class StructPattern(Pattern):
 
 @dataclass(frozen=True, kw_only=True)
 class FieldPattern(BaseNode):
-    """`name = pattern`, or `name` alone to bind the field to its own name."""
-
     name: str
-    pattern: Pattern | None = None
+    pattern: PatternNode | None = None
+
+
+type PatternNode = (
+    WildcardPattern | BindPattern | LiteralPattern | CasePattern | StructPattern
+)

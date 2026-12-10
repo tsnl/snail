@@ -1,10 +1,9 @@
-"""Effectful tool invocation and browser/Node bundle packaging."""
+"""Write browser/Node bundles and execute them."""
 
 import html
 import json
 import shutil
 import subprocess
-import tempfile
 import textwrap
 import webbrowser
 from contextlib import suppress
@@ -16,7 +15,7 @@ from urllib.parse import quote
 
 from . import vocab
 from .excepts import UserError
-from .source import Loc
+from .source import Cursor, File, Loc, Span
 
 __all__ = ["FEATURES", "Bundle", "build", "execute"]
 
@@ -26,43 +25,29 @@ __all__ = ["FEATURES", "Bundle", "build", "execute"]
 #
 
 
+@dataclass(frozen=True)
+class Bundle:
+    wasm: Path
+    entry: Path
+
+
 def build(
-    wat: str,
+    binary: bytes,
     output: Path,
     target: vocab.Target,
-    loc: Loc,
+    opt_level: vocab.OptLevel = "0",
+    loc: Loc | None = None,
 ) -> Bundle:
-    """Write <output>.wasm, the target's runtime modules, and an entry beside them.
+    """Write `<output>.wasm`, the target's runtime modules, and an entry beside them.
 
-    The entry is main.mjs for NodeJS and <output>.html for the browser.
+    The entry is `main.mjs` for NodeJS and `<output>.html` for the browser.
+    When `opt_level` is not `"0"`, optimizes `<output>.wasm` in place with `wasm-opt`.
     """
     output.parent.mkdir(parents=True, exist_ok=True)
     wasm_path = output.with_suffix(".wasm")
-    with tempfile.TemporaryDirectory(prefix="snail-") as directory:
-        source = Path(directory) / "input.wat"
-        binary = Path(directory) / "input.wasm"
-        source.write_text(wat)
-        run(
-            (
-                "wasm-as",
-                str(source),
-                "-o",
-                str(binary),
-                *FEATURES,
-            ),
-            loc,
-        )
-        run(
-            (
-                "wasm-opt",
-                str(binary),
-                "-o",
-                str(wasm_path),
-                "-O1",
-                *FEATURES,
-            ),
-            loc,
-        )
+    wasm_path.write_bytes(binary)
+    if opt_level != "0":
+        optimize(wasm_path, opt_level, loc)
     for module in ("common", target):
         name = f"snail_runtime_{module}.mjs"
         shutil.copyfile(Path(__file__).with_name(name), output.with_name(name))
@@ -101,12 +86,6 @@ def execute(bundle: Bundle, loc: Loc) -> int:
     return 0
 
 
-@dataclass(frozen=True)
-class Bundle:
-    wasm: Path
-    entry: Path
-
-
 #
 # Tool invocation
 #
@@ -121,18 +100,28 @@ FEATURES = (
 )
 
 
-def run(command: tuple[str, ...], loc: Loc) -> None:
+def optimize(wasm_path: Path, level: vocab.OptLevel, loc: Loc | None) -> None:
+    zero = Cursor(0, 0, 0)
+    error_loc = loc or Loc(File(wasm_path, ""), Span(zero, zero))
+    command = (
+        "wasm-opt",
+        str(wasm_path),
+        "-o",
+        str(wasm_path),
+        f"-O{level}",
+        *FEATURES,
+    )
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as error:
         raise UserError(
-            loc, "tool-failed", f"cannot run {command[0]}: {error}"
+            error_loc, "tool-failed", f"cannot run wasm-opt: {error}"
         ) from error
     if result.returncode:
         raise UserError(
-            loc,
+            error_loc,
             "tool-failed",
-            f"{command[0]} failed:\n{result.stderr.strip() or result.stdout.strip()}",
+            f"wasm-opt failed:\n{result.stderr.strip() or result.stdout.strip()}",
         )
 
 
@@ -140,7 +129,7 @@ def run(command: tuple[str, ...], loc: Loc) -> None:
 # Entry points
 #
 
-# Instantiate the program with the target's runtime and start it.
+
 START = textwrap.dedent(
     """\
     import {{ instantiate }} from "./snail_runtime_{target}.mjs";

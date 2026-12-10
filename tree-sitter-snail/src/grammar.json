@@ -1096,7 +1096,7 @@
             "name": "_assign_then_open"
           },
           "named": true,
-          "value": "binary_expr"
+          "value": "assign_expr"
         },
         {
           "type": "SYMBOL",
@@ -1214,7 +1214,7 @@
             "name": "_assign_operation"
           },
           "named": true,
-          "value": "binary_expr"
+          "value": "assign_expr"
         }
       ]
     },
@@ -1223,23 +1223,19 @@
       "members": [
         {
           "type": "FIELD",
-          "name": "left",
+          "name": "target",
           "content": {
             "type": "SYMBOL",
             "name": "_assign_expr"
           }
         },
         {
-          "type": "FIELD",
-          "name": "operator",
-          "content": {
-            "type": "STRING",
-            "value": "<-"
-          }
+          "type": "STRING",
+          "value": "<-"
         },
         {
           "type": "FIELD",
-          "name": "right",
+          "name": "value",
           "content": {
             "type": "SYMBOL",
             "name": "_bit_or_expr"
@@ -1252,23 +1248,19 @@
       "members": [
         {
           "type": "FIELD",
-          "name": "left",
+          "name": "target",
           "content": {
             "type": "SYMBOL",
             "name": "_assign_expr"
           }
         },
         {
-          "type": "FIELD",
-          "name": "operator",
-          "content": {
-            "type": "STRING",
-            "value": "<-"
-          }
+          "type": "STRING",
+          "value": "<-"
         },
         {
           "type": "FIELD",
-          "name": "right",
+          "name": "value",
           "content": {
             "type": "SYMBOL",
             "name": "_open_expr"
@@ -1868,7 +1860,7 @@
             "name": "_arm_assign_then_open"
           },
           "named": true,
-          "value": "binary_expr"
+          "value": "assign_expr"
         },
         {
           "type": "SYMBOL",
@@ -1890,7 +1882,7 @@
             "name": "_arm_assign_operation"
           },
           "named": true,
-          "value": "binary_expr"
+          "value": "assign_expr"
         }
       ]
     },
@@ -1899,23 +1891,19 @@
       "members": [
         {
           "type": "FIELD",
-          "name": "left",
+          "name": "target",
           "content": {
             "type": "SYMBOL",
             "name": "_arm_assign_expr"
           }
         },
         {
-          "type": "FIELD",
-          "name": "operator",
-          "content": {
-            "type": "STRING",
-            "value": "<-"
-          }
+          "type": "STRING",
+          "value": "<-"
         },
         {
           "type": "FIELD",
-          "name": "right",
+          "name": "value",
           "content": {
             "type": "SYMBOL",
             "name": "_or_expr"
@@ -1928,23 +1916,19 @@
       "members": [
         {
           "type": "FIELD",
-          "name": "left",
+          "name": "target",
           "content": {
             "type": "SYMBOL",
             "name": "_arm_assign_expr"
           }
         },
         {
-          "type": "FIELD",
-          "name": "operator",
-          "content": {
-            "type": "STRING",
-            "value": "<-"
-          }
+          "type": "STRING",
+          "value": "<-"
         },
         {
           "type": "FIELD",
-          "name": "right",
+          "name": "value",
           "content": {
             "type": "SYMBOL",
             "name": "_arm_open_expr"
@@ -3928,38 +3912,6 @@
         ]
       }
     },
-    "module_doc": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "#!"
-          },
-          {
-            "type": "PATTERN",
-            "value": "[^\\r\\n]*"
-          }
-        ]
-      }
-    },
-    "definition_doc": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "##"
-          },
-          {
-            "type": "PATTERN",
-            "value": "[^\\r\\n]*"
-          }
-        ]
-      }
-    },
     "comment": {
       "type": "TOKEN",
       "content": {
@@ -3970,25 +3922,8 @@
             "value": "#"
           },
           {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SEQ",
-                "members": [
-                  {
-                    "type": "PATTERN",
-                    "value": "[^!#\\r\\n]"
-                  },
-                  {
-                    "type": "PATTERN",
-                    "value": "[^\\r\\n]*"
-                  }
-                ]
-              },
-              {
-                "type": "BLANK"
-              }
-            ]
+            "type": "PATTERN",
+            "value": "[^\\r\\n]*"
           }
         ]
       }
@@ -4451,14 +4386,6 @@
     {
       "type": "SYMBOL",
       "name": "comment"
-    },
-    {
-      "type": "SYMBOL",
-      "name": "module_doc"
-    },
-    {
-      "type": "SYMBOL",
-      "name": "definition_doc"
     }
   ],
   "conflicts": [],

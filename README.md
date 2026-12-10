@@ -16,9 +16,9 @@ every construct to be a feature introduced in Python 3.14.
 
 ## Compile and run
 
-Put Binaryen's `wasm-as` and `wasm-opt` on `PATH`. Node must support WasmGC.
-The compiler takes a source file and the struct containing a zero-argument
-static `main` method:
+Node 22+ (with WasmGC support) runs compiled NodeJS bundles; no external Wasm
+assembler or optimizer is required. The compiler takes a source file and the
+struct containing a zero-argument static `main` method:
 
 ```sh
 uv run snail build examples/hello_world.snail HelloWorld
@@ -26,12 +26,13 @@ uv run snail run examples/hello_world.snail HelloWorld
 uv run snail build examples/hello_world.snail HelloWorld --target browser
 ```
 
-Outputs are written under `build/snail/`. `build` prints the generated entry
-point. `run` builds and executes NodeJS bundles, or serves browser bundles over
-localhost and opens the browser (Ctrl-C to stop). Targets are `nodejs` (the
-default) and `browser`. `--emit ast`, `--emit lir` and `--emit wat` stop at that
-stage and write it beside the bundle; `--emit check` stops after lowering and
-writes nothing.
+Outputs are written under `build/snail/` (`.ast`, `.wasm`, the runtime
+modules, and the entry point). `build` prints the generated entry point. `run`
+builds and executes NodeJS bundles, or serves browser bundles over localhost and
+opens the browser (Ctrl-C to stop). Targets are `nodejs` (the default) and
+`browser`. `-O0` (the default) emits `.wasm` without running `wasm-opt`; passing
+`-O1`..`-O4`, `-Os`, or `-Oz` forwards `-O<level>` to `wasm-opt` (requires
+Binaryen's `wasm-opt` on `PATH`).
 
 ## The language
 
@@ -238,21 +239,18 @@ accessors, since GC arrays are opaque to JavaScript.
 
 ## Compiler passes
 
-- `parser.py` builds the immutable syntax tree of `ast.py` from Tree-sitter's.
-- `lower.py` checks and lowers in one walk of a body, and walks twice. Every
-  method is walked where it is declared, with its type parameters rigid and
-  standing for nothing: that reports its errors, and what it lowers is thrown
-  away. Then, starting from `main`, each method a call reaches is walked once
-  per set of type arguments, and kept (`types.py`). `builtins.py` holds the
-  primitive types' representations, operators and conversions.
-- `lir.py` is the lowered program: functions whose bodies are expression trees
-  over Wasm representations. `--emit lir` prints it.
-- `wasm.py` prints that IR as WasmGC text.
-- `dist.py` assembles and optimizes the module with Binaryen and writes the
-  bundle.
+- `parser.py` parses a module graph (including `prelude.snail`) into the
+  immutable `ast.Program` of `ast.py` from Tree-sitter's parse trees.
+- `tir.py` defines the typed IR and `elaborate()`s `ast.Program -> tir.Program`,
+  resolving every module, declaration, bound, impl, capture, and pattern
+  decision tree once.
+- `wasm.py` lowers `tir.Program` directly to a WasmGC `.wasm` binary,
+  monomorphizing reachable methods from `entry.main` and erasing zero-size
+  types.
+- `dist.py` writes the bundle and runs it on NodeJS or serves it to a browser.
 
-Run `uv run python -m unittest discover -s tests`. Backend execution tests require
-Binaryen and Node on `PATH`; otherwise those integration tests are skipped.
+Run `make test` (or `uv run pytest tests/`). Backend execution tests require
+Node on `PATH`; otherwise those integration tests are skipped.
 
 ## Runtime
 

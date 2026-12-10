@@ -10,9 +10,9 @@
 export default grammar({
     name: "snail",
 
-    // Doc comments are extras like any comment, so they never decide a parse;
-    // the AST builder gives each run of them to the node that follows it.
-    extras: $ => [/\s/, $.comment, $.module_doc, $.definition_doc],
+    // Comments are extras, so they never decide a parse; the AST builder
+    // attaches each contiguous run of them to the definition that follows.
+    extras: $ => [/\s/, $.comment],
 
     word: $ => $.lid,
 
@@ -201,7 +201,7 @@ export default grammar({
 
         _value_expr: $ => choice(
             $._assign_expr,
-            alias($._assign_then_open, $.binary_expr),
+            alias($._assign_then_open, $.assign_expr),
             $._open_expr,
         ),
 
@@ -230,9 +230,20 @@ export default grammar({
         // element; the target is checked, not parsed, to be one of them, so
         // `a <- b <- c` sets `a <- b`, which is none. `<-` binds loosest, and
         // what it sets may end in an open form: `best <- if a > b then a else b`.
-        ...tier("assign", "<-", "bit_or"),
-
-        _assign_then_open: $ => binary($._assign_expr, "<-", $._open_expr),
+        _assign_expr: $ => choice(
+            $._bit_or_expr,
+            alias($._assign_operation, $.assign_expr),
+        ),
+        _assign_operation: $ => seq(
+            field("target", $._assign_expr),
+            "<-",
+            field("value", $._bit_or_expr),
+        ),
+        _assign_then_open: $ => seq(
+            field("target", $._assign_expr),
+            "<-",
+            field("value", $._open_expr),
+        ),
 
         // `&` and `^` bind tighter than a comparison, so `x & 1 == 0` tests
         // a bit. `|` cannot join them: a bar also starts a match arm, so it
@@ -258,13 +269,24 @@ export default grammar({
         // no match outside parentheses, since its arms would take the rest.
         _arm_expr: $ => choice(
             $._arm_assign_expr,
-            alias($._arm_assign_then_open, $.binary_expr),
+            alias($._arm_assign_then_open, $.assign_expr),
             $._arm_open_expr,
         ),
 
-        ...tier("arm_assign", "<-", "or"),
-
-        _arm_assign_then_open: $ => binary($._arm_assign_expr, "<-", $._arm_open_expr),
+        _arm_assign_expr: $ => choice(
+            $._or_expr,
+            alias($._arm_assign_operation, $.assign_expr),
+        ),
+        _arm_assign_operation: $ => seq(
+            field("target", $._arm_assign_expr),
+            "<-",
+            field("value", $._or_expr),
+        ),
+        _arm_assign_then_open: $ => seq(
+            field("target", $._arm_assign_expr),
+            "<-",
+            field("value", $._arm_open_expr),
+        ),
 
         _arm_open_expr: $ => choice(
             alias($._arm_if, $.if_expr),
@@ -550,9 +572,7 @@ export default grammar({
             '"',
         )),
 
-        module_doc: _ => token(seq("#!", /[^\r\n]*/)),
-        definition_doc: _ => token(seq("##", /[^\r\n]*/)),
-        comment: _ => token(seq("#", optional(seq(/[^!#\r\n]/, /[^\r\n]*/)))),
+        comment: _ => token(seq("#", /[^\r\n]*/)),
 
         //
         // Helpers

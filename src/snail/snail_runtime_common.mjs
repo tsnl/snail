@@ -52,6 +52,9 @@ function formatFloat32(value) {
 // UTF-8 access through the compiler's WasmGC bridge
 //
 
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const encoder = new TextEncoder();
+
 // A WasmGC byte array is opaque to JavaScript: only the program's exported
 // accessors can read it, or make one.
 function decodeUtf8(value, exports) {
@@ -59,11 +62,11 @@ function decodeUtf8(value, exports) {
         { length: exports.snail_bytes_length(value) },
         (_, index) => exports.snail_bytes_get(value, index),
     );
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return decoder.decode(bytes);
 }
 
 function encodeUtf8(text, exports) {
-    const bytes = new TextEncoder().encode(text);
+    const bytes = encoder.encode(text);
     const value = exports.snail_bytes_new(bytes.length);
     bytes.forEach((byte, index) => exports.snail_bytes_set(value, index, byte));
     return value;

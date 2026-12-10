@@ -9,16 +9,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from snail import ast, dist, lir, lower, modules, parser, source, vocab, wasm
+from snail import ast, dist, parser, source, tir, vocab, wasm
 from snail.excepts import UserError
 from snail.parser import ParseError
 
 __all__ = ["BackendTests"]
 
 
-WASM_AS = shutil.which("wasm-as")
 NODE = shutil.which("node")
-HAS_TOOLS = all(shutil.which(name) for name in ("wasm-as", "wasm-opt", "node"))
+HAS_TOOLS = NODE is not None
 
 #
 # Compiler and integration tests
@@ -43,6 +42,47 @@ class BackendTests(unittest.TestCase):
             open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
             serve.assert_called_once()
 
+    def test_wasm_opt_flag(self) -> None:
+        loc = parse("struct Main impl Main = def main() = 0").loc
+        binary = b"\x00asm\x01\x00\x00\x00"
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "Main"
+            with patch.object(dist.subprocess, "run") as run_mock:
+                dist.build(binary, out, "nodejs")
+                run_mock.assert_not_called()
+            ok = SimpleNamespace(returncode=0, stdout="", stderr="")
+            with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
+                bundle = dist.build(binary, out, "nodejs", "2", loc)
+                run_mock.assert_called_once_with(
+                    (
+                        "wasm-opt",
+                        str(bundle.wasm),
+                        "-o",
+                        str(bundle.wasm),
+                        "-O2",
+                        *dist.FEATURES,
+                    ),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            with (
+                patch.object(
+                    dist.subprocess, "run", side_effect=FileNotFoundError("no wasm-opt")
+                ),
+                self.assertRaises(UserError) as raised,
+            ):
+                dist.build(binary, out, "nodejs", "s", loc)
+            self.assertEqual(raised.exception.id, "tool-failed")
+            bad = SimpleNamespace(returncode=1, stdout="", stderr="invalid module")
+            with (
+                patch.object(dist.subprocess, "run", return_value=bad),
+                self.assertRaises(UserError) as raised,
+            ):
+                dist.build(binary, out, "nodejs", "1", loc)
+            self.assertEqual(raised.exception.id, "tool-failed")
+            self.assertIn("invalid module", raised.exception.message)
+
     def test_static_calls_and_extern_signatures(self) -> None:
         file = parse(
             'struct Print impl Print = extern def print_utf8(text: []UInt8) from "print" struct Main impl Main = def main() = Print.print_utf8("hello".utf8())'
@@ -53,9 +93,11 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(print_impl.def_list[0].link_name, "print")
         self.assertIsNone(print_impl.def_list[0].body)
         self.assertIsInstance(main_impl.def_list[0].body, ast.StaticMethodCallExpr)
-        module = lower.lower((modules.Source("main", file),), "Main")
-        extern = next(f for f in module.functions if f.link_name is not None)
-        self.assertEqual(extern.result, lir.Empty())
+        binary = wasm.emit(
+            tir.elaborate(parser.Parser().program_from_file("main", file), "Main")
+        )
+        self.assertTrue(binary.startswith(b"\x00asm"))
+        self.assertIn(b"print", binary)
         # A struct holds fields alone, and a trait declares no imports.
         for text in (
             'struct A { extern def f() from "f" }',
@@ -96,13 +138,13 @@ class BackendTests(unittest.TestCase):
         text = main_program('G.twice(Null {}, "to a trait")', declarations)
         self.assertEqual(run(text), "to a trait\nto a trait\n")
         # `self` is handed to the host first, unless it has no size.
-        wat = wasm.emit(
-            compile_text(main_program('Console { tag = 1 }.line("x")', declarations))
+        binary = compile_text(
+            main_program('Console { tag = 1 }.line("x")', declarations)
         )
-        self.assertIn(
-            '(import "snail_runtime" "snail_runtime__write_to" (func $"main.Console as main.Sink.write" (param $"self" (ref null $"main.Console")) (param $"text" (ref null $"[]UInt8"))))',
-            wat,
-        )
+        self.assertTrue(binary.startswith(b"\x00asm"))
+        self.assertIn(b"snail_runtime__write_to", binary)
+        self.assertIn(b"main.Console as main.Sink.write", binary)
+        self.assertIn(b"main.Console", binary)
         failures = {
             # An extern def is held to the trait's signature like any method.
             'trait Tr =\n    def f(self) -> Int32\nstruct S\nimpl S: Tr =\n    extern def f(self) -> Text from "f"': "signature-mismatch",
@@ -115,7 +157,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
 
     def test_only_reachable_specializations_are_lowered(self) -> None:
-        module = compile_text(
+        binary = compile_text(
             textwrap.dedent("""\
             struct Main
             impl Main =
@@ -126,13 +168,11 @@ class BackendTests(unittest.TestCase):
               def id<T: Any>(value: T) -> T = value
             """)
         )
-        self.assertEqual(
-            [f.name for f in module.functions],
-            ["main.Main.main", "main.Identity.id<Int32>"],
-        )
-        text = lir.format_lir(module)
-        self.assertIn("(call main.Identity.id<Int32> 1)", text)
-        self.assertIn('(func $"main.Identity.id<Int32>"', wasm.emit(module))
+        self.assertTrue(binary.startswith(b"\x00asm"))
+        self.assertIn(b"main.Main.main", binary)
+        self.assertIn(b"main.Identity.id<Int32>", binary)
+        self.assertNotIn(b"unused", binary)
+        self.assertNotIn(b"never lowered", binary)
 
     def test_rule_diagnostics(self) -> None:
         cases = (
@@ -391,12 +431,30 @@ class BackendTests(unittest.TestCase):
                 "def main() = Main.grow(1)",
                 "specialization-limit",
             ),
+            (
+                "struct P { x: Int32, y: Int32 } "
+                "struct Main impl Main = def main() = var P { x, x } = P { x = 1, y = 2 }; ()",
+                "duplicate-name",
+            ),
+            (
+                "trait Shape = def area(self) -> Int32 "
+                "struct Box<T: Shape> { x: T } "
+                "for<T: Shape> impl Box<T> = def tag() -> Int32 = 1 "
+                "struct Main impl Main = def main() -> Int32 = Box<Int32>.tag()",
+                "unsatisfied-bound",
+            ),
         )
         for text, id_ in cases:
             with self.subTest(text=text):
                 with self.assertRaises(UserError) as raised:
                     compile_text(text)
                 self.assertEqual(raised.exception.id, id_)
+        # Struct construction propagates inferred type parameters left-to-right.
+        compile_text(
+            "enum List<T: Any> = Nil | Cons { head: T, tail: List<T> } "
+            "struct Pair<T: Any> { left: T, right: List<T> } "
+            "struct Main impl Main = def main() = var p = Pair { left = 1, right = List.Nil }; ()"
+        )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_numeric_control_flow_and_recursion(self) -> None:
@@ -500,14 +558,11 @@ class BackendTests(unittest.TestCase):
                 var none: [0]Int32 = [];
                 m.sum() * 1000 + Main.count(units.span()) * 100 + Main.payload(Maybe.Some { value = () }) * 10 + Int32(none.len())
             """)
-        module = compile_text(program)
-        self.assertEqual(execute(module), "7370")
-        wat = wasm.emit(module)
-        self.assertIn('(type $"main.Wrapped" (struct ))', wat)
-        self.assertIn(
-            '(type $"main.Mixed" (struct (field (mut i32)) (field (mut i32))))', wat
-        )
-        self.assertNotIn("Marker", wat.split("(func")[1])
+        binary = compile_text(program)
+        self.assertEqual(execute(binary), "7370")
+        self.assertNotIn(b"main.Wrapped", binary)
+        self.assertNotIn(b"main.Marker", binary)
+        self.assertIn(b"main.Mixed", binary)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_closures(self) -> None:
@@ -1100,7 +1155,7 @@ class BackendTests(unittest.TestCase):
         long = "x" * 20000
         text = main_program(f'Print.print("{long}\\n"); Print.print("{long}\\n")')
         self.assertEqual(run(text), (long + "\n") * 2)
-        self.assertEqual(wasm.emit(compile_text(text)).count("(data "), 1)
+        self.assertEqual(compile_text(text).count(long.encode()), 1)
         escapes = r'Print.print("\t|\\|\"|\u{e9}|\u{1F40C}|\0|\n")'
         self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐌|\0|\n')
         for literal in (
@@ -1319,10 +1374,10 @@ class BackendTests(unittest.TestCase):
             for path in sorted(examples.glob("*.snail")):
                 with self.subTest(path=path.name):
                     entry, expected = entries[path.stem]
-                    sources = modules.load(path, parser.Parser())
-                    wat = wasm.emit(lower.lower(sources, entry))
+                    parsed = parser.Parser().parse_program(path)
+                    binary = wasm.emit(tir.elaborate(parsed, entry))
                     output = Path(directory) / path.stem
-                    bundle = dist.build(wat, output, "nodejs", sources[0].file.loc)
+                    bundle = dist.build(binary, output, "nodejs")
                     result = subprocess.run(
                         (NODE, str(bundle.entry)),
                         capture_output=True,
@@ -1334,15 +1389,12 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
         text = 'struct Main impl Main = def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print impl Print = extern def print_utf8(text: []UInt8) from "snail_runtime__print_utf8"'
-        file = parse(text)
-        module = lower.lower((modules.Source("main", file),), "Main")
+        binary = compile_text(text)
         assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
             targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
             for target in targets:
-                bundle = dist.build(
-                    wasm.emit(module), Path(directory) / target, target, file.loc
-                )
+                bundle = dist.build(binary, Path(directory) / target, target)
                 command = (NODE, str(bundle.entry))
                 if target == "browser":
                     runtime = bundle.entry.with_name("snail_runtime_browser.mjs")
@@ -1408,25 +1460,12 @@ class BackendTests(unittest.TestCase):
 #
 
 
-def execute(module: lir.Module) -> str:
-    assert WASM_AS is not None and NODE is not None
+def execute(binary: bytes) -> str:
+    assert NODE is not None
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory)
-        wat, binary = path / "input.wat", path / "input.wasm"
-        wat.write_text(wasm.emit(module))
-        subprocess.run(
-            (
-                WASM_AS,
-                str(wat),
-                "-o",
-                str(binary),
-                *dist.FEATURES,
-            ),
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        script = f'const fs = await import("node:fs/promises"); const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(binary)!r}), {{snail_runtime: {{snail_runtime__print_utf8() {{}}}}}}); console.log(instance.exports.main());'
+        path = Path(directory) / "input.wasm"
+        path.write_bytes(binary)
+        script = f'const fs = await import("node:fs/promises"); const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(path)!r}), {{snail_runtime: {{snail_runtime__print_utf8() {{}}}}}}); console.log(instance.exports.main());'
         result = subprocess.run(
             (NODE, "--input-type=module", "-e", script),
             check=True,
@@ -1439,10 +1478,9 @@ def execute(module: lir.Module) -> str:
 def run(text: str) -> str:
     """Build a program for Node with its runtime, run it, and answer its output."""
     assert NODE is not None
-    file = parse(text)
-    wat = wasm.emit(lower.lower((modules.Source("main", file),), "Main"))
+    binary = compile_text(text)
     with tempfile.TemporaryDirectory() as directory:
-        bundle = dist.build(wat, Path(directory) / "main", "nodejs", file.loc)
+        bundle = dist.build(binary, Path(directory) / "main", "nodejs")
         result = subprocess.run(
             (NODE, str(bundle.entry)), capture_output=True, text=True, check=True
         )
@@ -1464,19 +1502,20 @@ def main_program(body: str, declarations: str = "") -> str:
     )
 
 
-def compile_text(text: str) -> lir.Module:
-    return lower.lower((modules.Source("main", parse(text)),), "Main")
+def compile_text(text: str) -> bytes:
+    parsed = parser.Parser().program_from_file("main", parse(text))
+    return wasm.emit(tir.elaborate(parsed, "Main"))
 
 
-def load_program(files: dict[str, str]) -> lir.Module:
-    """Write the files to a directory, then lower from its main.snail."""
+def load_program(files: dict[str, str]) -> bytes:
+    """Write the files to a directory, then emit Wasm from its main.snail."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(textwrap.dedent(text))
-        sources = modules.load(root / "main.snail", parser.Parser())
-        return lower.lower(sources, "Main")
+        parsed = parser.Parser().parse_program(root / "main.snail")
+        return wasm.emit(tir.elaborate(parsed, "Main"))
 
 
 def parse(text: str) -> ast.File:
