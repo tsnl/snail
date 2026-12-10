@@ -7,6 +7,9 @@ import unittest
 from hashlib import sha256
 from pathlib import Path
 
+import tree_sitter
+import tree_sitter_snail
+
 from snail import ast, source
 from snail.parser import ParseError, Parser
 
@@ -559,6 +562,25 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([p.name for p in def_.params], ["x", "r"])
         record_type = expect(def_.params[1].type, ast.RecordType)
         self.assertEqual([f.name for f in record_type.fields], ["a", "b"])
+
+    def test_zed_highlights_name_what_the_grammar_has(self) -> None:
+        # Zed drops a whole query that names a node the grammar does not have.
+        root = Path(__file__).resolve().parents[1]
+        text = (root / "editors/zed/languages/snail/highlights.scm").read_text()
+        language = tree_sitter.Language(tree_sitter_snail.language())
+        query = tree_sitter.Query(language, text)
+        tree = tree_sitter.Parser(language).parse(
+            b"struct A impl A = def f(n: Int32) -> Never = # spin\n loop (n <- n + 1; break)"
+        )
+        captures = tree_sitter.QueryCursor(query).captures(tree.root_node)
+        spelled = {
+            name: {(n.text or b"").decode() for n in nodes}
+            for name, nodes in captures.items()
+        }
+        self.assertLessEqual({"impl", "def", "loop", "break"}, spelled["keyword"])
+        self.assertLessEqual({"<-", "+"}, spelled["operator"])
+        self.assertEqual(spelled["comment"], {"# spin"})
+        self.assertLessEqual({"Int32", "Never"}, spelled["type.builtin"])
 
     def test_trait_members(self) -> None:
         file = parse_text("trait I = def f(self) -> Int32 def g(self, x: Int32) = x")
