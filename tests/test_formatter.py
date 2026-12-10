@@ -200,6 +200,26 @@ class FormatterTests(unittest.TestCase):
             """,
         )
 
+    def test_associated_types(self) -> None:
+        self.assert_formats(
+            """
+            trait Read=type Value def read(self)->Self :: Value
+            for<T> impl Box<T>: Read=type Value=T def read(self)->Self :: Read :: Value=self.value
+            """,
+            """
+            trait Read =
+              type Value
+
+              def read(self) -> Self::Value
+
+            for<T>
+            impl Box<T>: Read =
+              type Value = T
+
+              def read(self) -> Self::Read::Value = self.value
+            """,
+        )
+
     def test_blocks_control_flow_and_loops(self) -> None:
         self.assert_formats(
             """

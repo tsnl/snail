@@ -1593,6 +1593,76 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
 
+    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+    def test_associated_types(self) -> None:
+        declarations = textwrap.dedent("""\
+            trait Read =
+              type Value
+              def read(self) noa -> Self::Value
+              def boxed(self) noa -> Box<Self> = Box { value = self.read() }
+
+            struct Box<R: Read> { value: R::Value }
+            struct Source<T> { value: T }
+            for<T>
+            impl Source<T>: Read =
+              type Value = T
+              def read(self) noa -> Self::Read::Value = self.value
+
+            trait Other =
+              type Value
+
+            for<T>
+            impl Source<T>: Other =
+              type Value = Bool
+
+            struct Forward<R: Read> { reader: R }
+            for<R: Read>
+            impl Forward<R>: Read =
+              type Value = R::Value
+              def read(self) noa -> Self::Value = self.reader.read()
+
+            struct ReadOps
+              def unbox<R: Read>(reader: R) noa -> R::Value =
+                var Box { value } = reader.boxed();
+                value
+              def choose<R: Read>(reader: R, value: R::Value) noa -> R::Value =
+                value
+            """)
+        body = textwrap.dedent("""\
+            var source = Source { value = 42 };
+            var forwarded = Forward { reader = source };
+            var value: Forward<Source<Int32>>::Value = ReadOps::unbox(forwarded);
+            var boxed = forwarded.boxed();
+            var other: Source<Int32>::Other::Value = true;
+            show(fmt("{} {} {} {}", value, boxed.value, other, ReadOps::choose(forwarded, 7)))
+            """)
+        for arch in ("wasm32", "wasm64"):
+            with self.subTest(arch=arch):
+                self.assertEqual(
+                    run(main_program(body, declarations), arch=arch), "42 42 true 7\n"
+                )
+
+    def test_associated_type_diagnostics(self) -> None:
+        failures = {
+            "trait Tr = type Item type Item": "duplicate-name",
+            "trait Tr = type Item struct S impl S: Tr": "missing-implementation",
+            "trait Tr = type Item struct S impl S: Tr = type Item = Int32 type Item = Int32": "duplicate-name",
+            "trait Tr struct S impl S: Tr = type Item = Int32": "not-an-associated-type",
+            "struct S impl S = type Item = Int32": "not-an-associated-type",
+            "trait Tr = type Item struct S impl S: Tr = type Item = Option<Self::Item>": "associated-type-cycle",
+            "trait Tr = type Item struct S def read<T>(value: T) -> T::Item = value": "not-an-associated-type",
+            "trait Tr = type Item trait Other = type Item struct S def read<T: Tr + Other>(value: T) -> T::Item = value": "ambiguous-associated-type",
+            "trait Tr = type Item trait Mark for<T: Tr> impl T::Item: Mark": "associated-type-in-impl-target",
+            "trait Tr = type Item def read(self) -> Self::Item struct S impl S: Tr = type Item = Int32 def read(self) -> Bool = true": "signature-mismatch",
+        }
+        for declarations, id_ in failures.items():
+            with (
+                self.subTest(declarations=declarations),
+                self.assertRaises(UserError) as raised,
+            ):
+                compile_text(main_program("()", declarations))
+            self.assertEqual(raised.exception.id, id_)
+
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_methods_are_checked_where_they_are_declared(self) -> None:
         # Nothing here is called by `main`, which only prints.

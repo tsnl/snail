@@ -19,6 +19,9 @@ __all__ = [
     "ArrayExpr",
     "ArrayType",
     "AssignExpr",
+    "AssociatedType",
+    "AssociatedTypeDecl",
+    "AssociatedTypeDef",
     "BindPattern",
     "BuildExpr",
     "ConversionExpr",
@@ -133,6 +136,7 @@ class Trait:
     loc: Loc
     name: str
     supers: tuple[TypeNode, ...] = ()
+    associated_types: tuple[AssociatedTypeDecl, ...] = ()
     body: tuple[Def, ...] = ()
 
 
@@ -142,7 +146,21 @@ class Impl:
     formals: tuple[Formal, ...] = ()
     type: TypeNode
     trait: TypeNode | None = None
+    associated_types: tuple[AssociatedTypeDef, ...] = ()
     defs: tuple[Def, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class AssociatedTypeDecl:
+    loc: Loc
+    name: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class AssociatedTypeDef:
+    loc: Loc
+    name: str
+    value: TypeNode
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -370,7 +388,15 @@ class PtrType:
     target: TypeNode
 
 
-type TypeNode = PrimitiveType | IdType | ArrayType | SpanType | PtrType
+@dataclass(frozen=True, kw_only=True)
+class AssociatedType:
+    loc: Loc
+    owner: TypeNode
+    trait: str | None
+    name: str
+
+
+type TypeNode = PrimitiveType | IdType | ArrayType | SpanType | PtrType | AssociatedType
 
 
 #

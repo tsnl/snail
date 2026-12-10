@@ -660,7 +660,7 @@ class Lowerer:
         return tuple(offsets), offset, max_align, collapse_arc_fields(arc_items)
 
     def _data_layout(self, type_: tir.DataType) -> Layout:
-        cases = tir.cases_of(type_)
+        cases = tir.cases_of(type_, self.program.project)
         tag_size = 4 if len(cases) > 1 else 0
         max_align, max_end = (4 if tag_size else 1), tag_size
         case_offsets: list[tuple[int, ...]] = []
@@ -725,12 +725,14 @@ class Lowerer:
                 **dict(zip(method.formals, spec.method_args, strict=True)),
             }
 
-        res_ty = tir.substitute(method.result, env)
+        res_ty = tir.substitute(method.result, env, self.program.project)
         res_lay = self.layout_of(res_ty)
         param_types: list[tir.Type] = []
         if method.self_kind is not None:
             param_types.append(tir.self_param_type(method.self_kind, spec.receiver))
-        param_types.extend(tir.substitute(p_type, env) for _, p_type in method.params)
+        param_types.extend(
+            tir.substitute(ty, env, self.program.project) for _, ty in method.params
+        )
         for p_ty in param_types:
             self.layout_of(p_ty)
 
@@ -798,7 +800,7 @@ class FnLowerer:
         return self.lowerer.ptr_size
 
     def sub(self, type_: tir.Type) -> tir.Type:
-        return tir.substitute(type_, self.env)
+        return tir.substitute(type_, self.env, self.lowerer.program.project)
 
     def layout_of(self, type_: tir.Type) -> Layout:
         return self.lowerer.layout_of(type_)
@@ -1364,7 +1366,7 @@ class FnLowerer:
     ) -> None:
         assert isinstance(concrete, tir.DataType)
         lay = self.layout_of(concrete)
-        declared = tir.case_fields_of(concrete, node.tag)
+        declared = tir.case_fields_of(concrete, node.tag, self.lowerer.program.project)
         offsets = lay.case_offsets[node.tag]
         self._lower_aggregate(
             node,
@@ -1417,7 +1419,9 @@ class FnLowerer:
                 buf = bytearray(lay.size)
                 if lay.tag_size:
                     struct.pack_into("<I", buf, 0, tag)
-                declared = tir.case_fields_of(concrete, tag)
+                declared = tir.case_fields_of(
+                    concrete, tag, self.lowerer.program.project
+                )
                 offsets = lay.case_offsets[tag]
                 for idx, field_expr in fields:
                     raw = self._const_bytes(field_expr, declared[idx].type)

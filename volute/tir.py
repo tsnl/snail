@@ -30,6 +30,7 @@ __all__ = [
     "AddrOf",
     "Array",
     "ArrayType",
+    "AssociatedType",
     "Build",
     "Call",
     "CaseDecl",
@@ -83,7 +84,6 @@ __all__ = [
     "match_impl",
     "resolve_trait_impl",
     "self_param_type",
-    "struct_fields_of",
     "substitute",
     "unify",
 ]
@@ -120,6 +120,10 @@ class Program:
     impls_by_trait: Mapping[TraitDecl, tuple[ImplDecl, ...]]
     arc_impl: ImplDecl
 
+    def project(self, type_: AssociatedType) -> Type:
+        impl, args = resolve_trait_impl(self.impls_by_trait, type_.trait, type_.owner)
+        return expand_associated_type(impl, type_.name, args, self.project)
+
 
 def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
     """Transform `type_` bottom-up, applying `fn` to each node."""
@@ -134,14 +138,26 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
             return fn(DataType(decl, tuple(map_types(a, fn) for a in args)))
         case PtrType(kind=kind, target=target):
             return fn(PtrType(kind, map_types(target, fn)))
+        case AssociatedType(owner=owner):
+            return fn(replace(type_, owner=map_types(owner, fn)))
 
 
-def substitute(type_: Type, env: Mapping[ParamType, Type]) -> Type:
+def substitute(
+    type_: Type,
+    env: Mapping[ParamType, Type],
+    project: Callable[[AssociatedType], Type] | None = None,
+) -> Type:
     if not env:
         return type_
-    return map_types(
-        type_, lambda ty: env[ty] if isinstance(ty, ParamType) and ty in env else ty
-    )
+
+    def visit(ty: Type) -> Type:
+        if isinstance(ty, ParamType):
+            return env.get(ty, ty)
+        if project is not None and isinstance(ty, AssociatedType):
+            return project(ty)
+        return ty
+
+    return map_types(type_, visit)
 
 
 def free_params(type_: Type) -> frozenset[ParamType]:
@@ -237,30 +253,26 @@ def describe(type_: Type, qualified: bool = False) -> str:
             return name
         case PtrType(kind=kind, target=target):
             return f"{PTR_PREFIXES[kind]}{describe(target, qualified)}"
+        case AssociatedType(owner=owner, trait=trait, name=name):
+            qualifier = f"{trait.qualified}::" if qualified else ""
+            return f"{describe(owner, qualified)}::{qualifier}{name}"
 
 
-def struct_fields_of(type_: DataType) -> tuple[FieldDecl, ...]:
-    if not type_.decl.is_struct:
-        return ()
-    return case_fields_of(type_, 0)
-
-
-def case_fields_of(type_: DataType, tag: int) -> tuple[FieldDecl, ...]:
+def case_fields_of(
+    type_: DataType, tag: int, project: Callable[[AssociatedType], Type]
+) -> tuple[FieldDecl, ...]:
     env = dict(zip(type_.decl.formals, type_.args, strict=True))
-    case = type_.decl.cases[tag]
-    return tuple(FieldDecl(f.name, substitute(f.type, env)) for f in case.fields)
+    return tuple(
+        FieldDecl(f.name, substitute(f.type, env, project))
+        for f in type_.decl.cases[tag].fields
+    )
 
 
 def cases_of(
-    type_: DataType,
+    type_: DataType, project: Callable[[AssociatedType], Type]
 ) -> tuple[tuple[str | None, int, tuple[FieldDecl, ...]], ...]:
-    env = dict(zip(type_.decl.formals, type_.args, strict=True))
     return tuple(
-        (
-            case.name,
-            case.tag,
-            tuple(FieldDecl(f.name, substitute(f.type, env)) for f in case.fields),
-        )
+        (case.name, case.tag, case_fields_of(type_, case.tag, project))
         for case in type_.decl.cases
     )
 
@@ -360,6 +372,7 @@ class TraitDecl:
     name: str
     module: Module
     loc: Loc
+    associated_types: dict[str, Loc]
     supers: tuple[TraitDecl, ...] = ()
     self_param: ParamType = field(init=False)
     methods: dict[str, MethodDecl] = field(default_factory=dict)
@@ -384,6 +397,7 @@ class ImplDecl:
     target: Type
     trait: TraitDecl | None
     methods: dict[str, MethodDecl] = field(default_factory=dict)
+    associated_types: dict[str, Type] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -479,7 +493,23 @@ class ParamType:
     bounds: tuple[TraitDecl, ...]
 
 
-type Type = PrimitiveType | DataType | ArrayType | SpanType | PtrType | ParamType
+@dataclass(frozen=True)
+class AssociatedType:
+    owner: Type
+    trait: TraitDecl
+    name: str
+    loc: Loc = field(compare=False)
+
+
+type Type = (
+    PrimitiveType
+    | DataType
+    | ArrayType
+    | SpanType
+    | PtrType
+    | ParamType
+    | AssociatedType
+)
 
 PTR_PREFIXES: Mapping[vocab.PtrKind, str] = {"strong": "&", "weak": "^", "raw": "*"}
 SELF_SPELLING: Mapping[vocab.SelfKind, str] = {
@@ -698,6 +728,10 @@ class Elaborator:
     impl_nodes: list[tuple[ImplDecl, ast.Impl]] = field(default_factory=list)
     impls: list[ImplDecl] = field(default_factory=list)
     impls_by_trait: dict[TraitDecl, list[ImplDecl]] = field(default_factory=dict)
+    type_defs: dict[ImplDecl, dict[str, ast.AssociatedTypeDef]] = field(
+        default_factory=dict
+    )
+    resolving_type_defs: set[tuple[ImplDecl, str]] = field(default_factory=set)
     ast_defs: dict[MethodDecl, ast.Def] = field(default_factory=dict)
     proving: set[tuple[Type, TraitDecl]] = field(default_factory=set)
 
@@ -801,7 +835,13 @@ class Elaborator:
                 self.datas.append((decl, node))
                 return decl
             case ast.Trait():
-                decl = TraitDecl(node.name, module, node.loc)
+                associated = unique_map(
+                    ((t.name, t.loc, t.loc) for t in node.associated_types),
+                    "associated type",
+                )
+                for name, loc in associated.items():
+                    check_type_name(name, loc)
+                decl = TraitDecl(node.name, module, node.loc, associated)
                 self.traits.append((decl, node))
                 return decl
 
@@ -1079,12 +1119,49 @@ class Elaborator:
                     "unconstrained-type-parameter",
                     f"{f_node.name} does not appear in the impl's type",
                 )
-        return ImplDecl(module, node.loc, formals, target, trait)
+        associated = unique_map(
+            ((t.name, t.loc, t) for t in node.associated_types), "associated type"
+        )
+        members = {} if trait is None else trait.associated_types
+        for name, member in associated.items():
+            if name not in members:
+                raise UserError(
+                    member.loc,
+                    "not-an-associated-type",
+                    f"{name} is not an associated type of this impl's trait",
+                )
+        for name in members:
+            if name not in associated:
+                raise UserError(
+                    node.loc,
+                    "missing-implementation",
+                    f"this impl does not define associated type {name}",
+                )
+        impl = ImplDecl(module, node.loc, formals, target, trait)
+        if associated:
+            self.type_defs[impl] = associated
+        return impl
 
     def resolve_declarations(self) -> None:
         # All impl targets now exist, so `implements()` works and bounds can be checked.
         for impl, node in self.impl_nodes:
             self._check_type_bounds(impl.target, node.type.loc)
+        registered_by_trait: dict[TraitDecl, list[ImplDecl]] = {}
+        for impl in self.impls:
+            if impl.trait is None:
+                continue
+            for sup in impl.trait.supers:
+                if not self.implements(impl.target, sup):
+                    raise UserError(
+                        impl.loc,
+                        "unsatisfied-bound",
+                        f"{describe(impl.target)} implements {impl.trait.name}"
+                        f" but not {sup.name}, which it requires",
+                    )
+            self._register_impl(impl, registered_by_trait.setdefault(impl.trait, []))
+        for impl, members in self.type_defs.items():
+            for name in members:
+                self._resolve_associated_type(impl, name)
         for decl, node in self.datas:
             scope = type_scope(decl.module, decl.formals)
             if node.is_extern:
@@ -1120,21 +1197,25 @@ class Elaborator:
                 if impl.trait is not None:
                     self._check_impl_signature(impl, method, impl.trait.methods[d.name])
         registered_inherent: list[ImplDecl] = []
-        registered_by_trait: dict[TraitDecl, list[ImplDecl]] = {}
         for impl in self.impls:
-            if impl.trait is not None:
-                for sup in impl.trait.supers:
-                    if not self.implements(impl.target, sup):
-                        raise UserError(
-                            impl.loc,
-                            "unsatisfied-bound",
-                            f"{describe(impl.target)} implements {impl.trait.name}"
-                            f" but not {sup.name}, which it requires",
-                        )
-                bucket = registered_by_trait.setdefault(impl.trait, [])
-            else:
-                bucket = registered_inherent
-            self._register_impl(impl, bucket)
+            if impl.trait is None:
+                self._register_impl(impl, registered_inherent)
+
+    def _resolve_associated_type(self, impl: ImplDecl, name: str) -> None:
+        if name in impl.associated_types:
+            return
+        key = (impl, name)
+        member = self.type_defs[impl][name]
+        if key in self.resolving_type_defs:
+            raise UserError(
+                member.loc, "associated-type-cycle", f"{name} depends on itself"
+            )
+        self.resolving_type_defs.add(key)
+        try:
+            scope = type_scope(impl.module, impl.formals, impl.target)
+            impl.associated_types[name] = self.resolve(member.value, scope)
+        finally:
+            self.resolving_type_defs.discard(key)
 
     def _resolve_fields(
         self, fields: tuple[ast.Param, ...], scope: Mapping[str, Type | Decl]
@@ -1256,8 +1337,10 @@ class Elaborator:
                 impl.trait.self_param: impl.target,
                 **dict(zip(required.formals, written.formals, strict=True)),
             }
-            req_params = tuple(substitute(ty, env) for _, ty in required.params)
-            req_result = substitute(required.result, env)
+            req_params = tuple(
+                substitute(ty, env, self.project) for _, ty in required.params
+            )
+            req_result = substitute(required.result, env, self.project)
             ok = (
                 tuple(ty for _, ty in written.params) == req_params
                 and written.result == req_result
@@ -1271,10 +1354,13 @@ class Elaborator:
         spelled = ", ".join(
             (
                 *self_prefix,
-                *(describe(substitute(ty, env_display)) for _, ty in required.params),
+                *(
+                    describe(substitute(ty, env_display, self.project))
+                    for _, ty in required.params
+                ),
             )
         )
-        result = describe(substitute(required.result, env_display))
+        result = describe(substitute(required.result, env_display, self.project))
         noa_part = " noa" if required.noa else ""
         raise UserError(
             written.loc,
@@ -1386,6 +1472,65 @@ class Elaborator:
                 return self._apply_type(
                     found, args, name, node.loc, check_bounds=check_bounds
                 )
+            case ast.AssociatedType():
+                if not check_bounds:
+                    raise UserError(
+                        node.loc,
+                        "associated-type-in-impl-target",
+                        "an associated type cannot appear in an impl's target",
+                    )
+                return self._resolve_projection(node, scope)
+
+    def _resolve_projection(
+        self, node: ast.AssociatedType, scope: Mapping[str, Type | Decl]
+    ) -> Type:
+        owner = self.resolve(node.owner, scope)
+        if node.trait is not None:
+            found = scope.get(node.trait)
+            if not isinstance(found, TraitDecl):
+                raise UserError(
+                    node.loc, "not-a-trait", f"unknown trait {node.trait!r}"
+                )
+            candidates = (found,)
+        else:
+            bounds = owner.bounds if isinstance(owner, ParamType) else ()
+            candidates = tuple(
+                dict.fromkeys(
+                    (*bounds, *(t for t in scope.values() if isinstance(t, TraitDecl)))
+                )
+            )
+        applicable = [
+            trait
+            for trait in candidates
+            if node.name in trait.associated_types and self.implements(owner, trait)
+        ]
+        if not applicable:
+            raise UserError(
+                node.loc,
+                "not-an-associated-type",
+                f"{describe(owner)} has no associated type {node.name}",
+            )
+        if len(applicable) > 1:
+            names = ", ".join(t.name for t in applicable)
+            raise UserError(
+                node.loc,
+                "ambiguous-associated-type",
+                f"{describe(owner)}::{node.name} is ambiguous between {names}",
+            )
+        return self.project(AssociatedType(owner, applicable[0], node.name, node.loc))
+
+    def project(self, type_: AssociatedType) -> Type:
+        owner, trait = type_.owner, type_.trait
+        if isinstance(owner, ParamType) and trait in owner.bounds:
+            return type_
+        for impl in self.impls_by_trait.get(trait, ()):
+            args = self.match_impl(impl, owner)
+            if args is not None:
+                self._resolve_associated_type(impl, type_.name)
+                return expand_associated_type(impl, type_.name, args, self.project)
+        raise InternalError(
+            f"cannot resolve {describe(type_, qualified=True)}", type_.loc
+        )
 
     def _apply_type(
         self,
@@ -1892,7 +2037,8 @@ class BodyElaborator:
     def dot(self, node: ast.DotExpr) -> Field:
         receiver = auto_deref(self.expr(node.receiver))
         if isinstance(receiver.type, DataType) and receiver.type.decl.is_struct:
-            for index, f in enumerate(struct_fields_of(receiver.type)):
+            fields = case_fields_of(receiver.type, 0, self.elaborator.project)
+            for index, f in enumerate(fields):
                 if f.name == node.member:
                     return Field(receiver, 0, index, f.type)
         raise UserError(
@@ -2180,8 +2326,9 @@ class BodyElaborator:
                 f" got {len(arguments)}",
             )
         view, env = self._signature_view(hit, owner)
-        params = tuple(substitute(ty, env) for _, ty in view.params)
-        result = substitute(view.result, env)
+        project = self.elaborator.project
+        params = tuple(substitute(ty, env, project) for _, ty in view.params)
+        result = substitute(view.result, env, project)
         m_args, checked, res_type = self.instantiate(
             view.formals,
             params,
@@ -2205,7 +2352,7 @@ class BodyElaborator:
     ) -> Expr:
         self.check_noa_call(hit.method, loc)
         view, env = self._signature_view(hit, owner)
-        res_type = substitute(view.result, env)
+        res_type = substitute(view.result, env, self.elaborator.project)
         return call_hit(hit, owner, method_args, receiver, arguments, res_type)
 
     def instantiate(
@@ -2219,6 +2366,7 @@ class BodyElaborator:
         loc: Loc,
         what: str,
     ) -> tuple[tuple[Type, ...], tuple[Expr, ...], Type]:
+        project = self.elaborator.project
         if explicit or not formals:
             if len(explicit) != len(formals):
                 raise UserError(
@@ -2238,7 +2386,7 @@ class BodyElaborator:
             inferred: list[Expr] = []
             for param, arg in zip(params, args, strict=True):
                 known = free_params(param) & formal_set <= bound.keys()
-                hint = substitute(param, bound) if known else None
+                hint = substitute(param, bound, project) if known else None
                 value = self.expr(arg, hint)
                 bound = (
                     unify(param, value.type, formal_set, bound, strict=False) or bound
@@ -2257,16 +2405,16 @@ class BodyElaborator:
         env = dict(zip(formals, type_args, strict=True))
         checked = (
             tuple(
-                self.check(a, substitute(p, env))
+                self.check(a, substitute(p, env, project))
                 for a, p in zip(args, params, strict=True)
             )
             if lowered is None
             else tuple(
-                self.coerce(v, substitute(p, env), a.loc)
+                self.coerce(v, substitute(p, env, project), a.loc)
                 for a, v, p in zip(args, lowered, params, strict=True)
             )
         )
-        return type_args, checked, substitute(result, env)
+        return type_args, checked, substitute(result, env, project)
 
     #
     # Pattern compilation directly into a `tir.Expr` decision tree
@@ -2404,7 +2552,7 @@ class BodyElaborator:
                                 open_fields(cur_rows, col, occ_c, tag, len(fields)),
                             ),
                         )
-                        for _, tag, fields in cases_of(ty)
+                        for _, tag, fields in cases_of(ty, self.elaborator.project)
                     ]
                     if len(branches) == 1:
                         return branches[0][1]
@@ -2524,7 +2672,7 @@ class BodyElaborator:
                     owner_name = f"{node.type}::{node.case}"
                 return self._field_patterns(
                     node.fields,
-                    case_fields_of(subject, case.tag),
+                    case_fields_of(subject, case.tag, self.elaborator.project),
                     case.tag,
                     owner_name,
                 )
@@ -2613,6 +2761,16 @@ def specialize_row(
 #
 # Shared helpers
 #
+
+
+def expand_associated_type(
+    impl: ImplDecl,
+    name: str,
+    args: tuple[Type, ...],
+    project: Callable[[AssociatedType], Type],
+) -> Type:
+    env = dict(zip(impl.formals, args, strict=True))
+    return substitute(impl.associated_types[name], env, project)
 
 
 def type_children(

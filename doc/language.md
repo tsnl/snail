@@ -212,6 +212,35 @@ Inherent and trait methods can also be called with uniform function call syntax
 arguments follow `::` on method calls (`x.f::<Int32>(y)`, since `x.f < y`
 compares) and `<...>` or `::<...>` on static calls (`T::f<U>()`, `T::f::<U>()`).
 
+### Associated types
+
+A trait can declare an associated type with `type Name`. Each impl supplies
+its type with `type Name = Value`, which can use the impl's type parameters.
+Trait methods refer to it as `Self::Name`. A generic bound such as
+`R: Read` gives access to `R::Value` in signatures, bodies, and fields.
+
+```volute
+trait Read =
+  type Value
+
+  def read(self) noa -> Self::Value
+
+struct Box<T> { value: T }
+
+for<T>
+impl Box<T>: Read =
+  type Value = T
+
+  def read(self) noa -> Self::Value = self.value
+
+struct Reader
+  def read<R: Read>(reader: R) noa -> R::Value = reader.read()
+```
+
+`Box<Int32>::Value` resolves to `Int32`. When several traits supply the
+same name, qualify the type as `R::Read::Value`. An impl target must be
+written using its concrete type constructors and type parameters.
+
 ### Operator overloading, equality, and `derive`
 
 All value operators desugar directly to prelude trait calls (primitive impls

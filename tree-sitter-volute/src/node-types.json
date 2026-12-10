@@ -8,6 +8,10 @@
         "named": true
       },
       {
+        "type": "associated_type",
+        "named": true
+      },
+      {
         "type": "id_type",
         "named": true
       },
@@ -535,6 +539,88 @@
           },
           {
             "type": "while_expr",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "associated_type",
+    "named": true,
+    "fields": {
+      "member": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "tid",
+            "named": true
+          }
+        ]
+      },
+      "owner": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "id_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          }
+        ]
+      },
+      "qualified_member": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "tid",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "associated_type_decl",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "tid",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "associated_type_def",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "tid",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type",
             "named": true
           }
         ]
@@ -2194,10 +2280,14 @@
     "type": "impl",
     "named": true,
     "fields": {
-      "def_list": {
+      "body": {
         "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": "associated_type_def",
+            "named": true
+          },
           {
             "type": "def",
             "named": true
@@ -3916,6 +4006,10 @@
             "named": true
           },
           {
+            "type": "associated_type_decl",
+            "named": true
+          },
+          {
             "type": "def",
             "named": true
           }
@@ -4810,6 +4904,10 @@
   },
   {
     "type": "true",
+    "named": false
+  },
+  {
+    "type": "type",
     "named": false
   },
   {

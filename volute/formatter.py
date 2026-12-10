@@ -176,7 +176,7 @@ class Formatter:
         head = f"for{self.format_formals(formals_node)}\n" if formals_node else ""
         trait_node = node.child_by_field_name("trait")
         trait = f": {self.format_type(trait_node)}" if trait_node is not None else ""
-        defs = node.children_by_field_name("def_list")
+        defs = node.children_by_field_name("body")
         body = f" =\n{indent(self.format_defs(defs))}" if defs else ""
         return (
             f"{head}impl {self.format_type(self.required(node, 'type'))}{trait}{body}"
@@ -186,8 +186,13 @@ class Formatter:
         return "\n\n".join(self.format_def(d) for d in defs)
 
     def format_def(self, node: tree_sitter.Node) -> str:
-        text = self.format_signature(node)
         kind = node.type
+        if kind in ("associated_type_decl", "associated_type_def"):
+            text = f"type {self.field_text(node, 'name')}"
+            if kind == "associated_type_def":
+                text += f" = {self.format_type(self.required(node, 'value'))}"
+            return commented(self.node_comments(node), text)
+        text = self.format_signature(node)
         if kind in ("extern_def", "intrinsic_def"):
             prefix = "intrinsic" if kind == "intrinsic_def" else "extern"
             link = decode_string(
@@ -521,6 +526,12 @@ class Formatter:
                     "" if length_node is None else self.field_text(length_node, "value")
                 )
                 return f"[{length}]{self.format_type(self.required(node, 'element'))}"
+            case "associated_type":
+                owner = self.format_type(self.required(node, "owner"))
+                member = self.field_text(node, "member")
+                qualified = node.child_by_field_name("qualified_member")
+                suffix = f"::{node_text(qualified)}" if qualified is not None else ""
+                return f"{owner}::{member}{suffix}"
             case _:
                 return (
                     f"{self.field_text(node, 'kind')}"
@@ -687,8 +698,7 @@ def starts_a_line(
             | ("struct", "field" | "def_list")
             | ("enum", "case" | "def_list")
             | ("enum_case", "field")
-            | ("trait", "body")
-            | ("impl", "def_list")
+            | ("trait" | "impl", "body")
             | ("def", "body")
             | ("match_expr", "arm")
             | ("match_arm", "body")

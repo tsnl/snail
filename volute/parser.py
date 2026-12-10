@@ -286,6 +286,7 @@ class Builder:
                 data = ast.Data(loc=loc, name=name, formals=formals, cases=cases)
                 return self._data_bundle(node, data)
             case "trait":
+                body = node.children_by_field_name("body")
                 return [
                     ast.Trait(
                         loc=loc,
@@ -294,14 +295,24 @@ class Builder:
                             self.build_type(s)
                             for s in node.children_by_field_name("super")
                         ),
+                        associated_types=tuple(
+                            ast.AssociatedTypeDecl(
+                                loc=self.loc(m),
+                                name=self._field_text(m, "name"),
+                            )
+                            for m in body
+                            if m.type == "associated_type_decl"
+                        ),
                         body=tuple(
                             self.build_def(d)
-                            for d in node.children_by_field_name("body")
+                            for d in body
+                            if d.type != "associated_type_decl"
                         ),
                     )
                 ]
             case "impl":
                 trait_node = node.child_by_field_name("trait")
+                body = node.children_by_field_name("body")
                 return [
                     ast.Impl(
                         loc=loc,
@@ -312,9 +323,19 @@ class Builder:
                             if trait_node is not None
                             else None
                         ),
+                        associated_types=tuple(
+                            ast.AssociatedTypeDef(
+                                loc=self.loc(m),
+                                name=self._field_text(m, "name"),
+                                value=self.build_type(self._required(m, "value")),
+                            )
+                            for m in body
+                            if m.type == "associated_type_def"
+                        ),
                         defs=tuple(
                             self.build_def(d)
-                            for d in node.children_by_field_name("def_list")
+                            for d in body
+                            if d.type != "associated_type_def"
                         ),
                     )
                 ]
@@ -620,6 +641,15 @@ class Builder:
                     loc=loc,
                     kind=PTR_KINDS[self._field_text(node, "kind")],
                     target=self.build_type(self._required(node, "target")),
+                )
+            case "associated_type":
+                member = self._field_text(node, "member")
+                qualified = node.child_by_field_name("qualified_member")
+                return ast.AssociatedType(
+                    loc=loc,
+                    owner=self.build_type(self._required(node, "owner")),
+                    trait=member if qualified is not None else None,
+                    name=node_text(qualified) if qualified is not None else member,
                 )
             case _:
                 raise InternalError(f"unexpected type node {node.type!r}", loc)

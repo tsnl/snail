@@ -126,7 +126,8 @@ export default grammar({
             "trait",
             field("name", $.tid),
             optional(seq(":", sep1(field("super", $.type), "+"))),
-            optional(seq("=", repeat1(field("body", choice($.def, $.abstract_def))))),
+            optional(seq("=", repeat1(field("body",
+                choice($.def, $.abstract_def, $.associated_type_decl))))),
         ),
 
         // `impl T =` gives T methods of its own; `impl T: Trait =` implements
@@ -139,7 +140,14 @@ export default grammar({
             "impl",
             field("type", $.type),
             optional(seq(":", field("trait", $.type))),
-            optional(seq("=", field("def_list", repeat1(choice($.def, $.extern_def, $.intrinsic_def))))),
+            optional(seq("=", repeat1(field("body",
+                choice($.def, $.extern_def, $.intrinsic_def, $.associated_type_def))))),
+        ),
+
+        associated_type_decl: $ => seq("type", field("name", $.tid)),
+
+        associated_type_def: $ => seq(
+            "type", field("name", $.tid), "=", field("value", $.type),
         ),
 
         field_decl: $ => seq(
@@ -464,7 +472,14 @@ export default grammar({
         //
 
         type: $ => choice(
-            $.id_type, $.primitive_type, $.array_type, $.ptr_type,
+            $.id_type, $.primitive_type, $.array_type, $.ptr_type, $.associated_type,
+        ),
+
+        associated_type: $ => seq(
+            field("owner", choice($.id_type, $.primitive_type)),
+            "::",
+            field("member", $.tid),
+            optional(seq("::", field("qualified_member", $.tid))),
         ),
 
         // Pointer types: `&T` (strong ARC), `^T` (weak), `*T` (raw C pointer).

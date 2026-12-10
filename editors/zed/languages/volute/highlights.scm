@@ -25,6 +25,7 @@
   "self"
   "trait"
   "impl"
+  "type"
   "for"
   "def"
   "noa"

@@ -45,9 +45,12 @@ class InternalError(CompilerError):
 
 
 type DiagnosticId = Literal[
+    "ambiguous-associated-type",
     "ambiguous-method",
     "argument-count",
     "array-too-long",
+    "associated-type-cycle",
+    "associated-type-in-impl-target",
     "bound-cycle",
     "cannot-infer",
     "duplicate-name",
@@ -75,6 +78,7 @@ type DiagnosticId = Literal[
     "not-a-struct",
     "not-a-trait",
     "not-a-trait-method",
+    "not-an-associated-type",
     "not-an-array",
     "not-an-enum",
     "not-assignable",
