@@ -16,19 +16,22 @@ declare global {
     }
 }
 
+/** Linear-memory pointer or size: `number` under wasm32, `bigint` under wasm64. */
+export type WasmPtr = number | bigint;
+
 export interface ProgramExports extends WebAssembly.Exports {
     memory: WebAssembly.Memory;
     main: () => unknown;
     tick?: (dt: number) => number;
-    volute_bytes_new: (retPtr: number, length: number) => number;
-    volute_heap_base: () => number;
-    volute_heap_end: () => number;
-    volute_type_names: () => number;
+    volute_bytes_new: (retPtr: WasmPtr, length: WasmPtr) => WasmPtr;
+    volute_heap_base: () => WasmPtr;
+    volute_heap_end: () => WasmPtr;
+    volute_type_names: () => WasmPtr;
 }
 
 export interface CoreRuntimeBindings {
     // Core linear-memory bridge
-    volute_runtime__print_utf8: (spanPtr: number) => void;
+    volute_runtime__print_utf8: (spanPtr: WasmPtr) => void;
 }
 
 export interface WebGpuBindings {
@@ -51,7 +54,7 @@ export interface WebGpuBindings {
     ) => GPUBuffer;
     webgpu__device_create_shader_module: (
         device: GPUDevice,
-        codeSpanPtr: number,
+        codeSpanPtr: WasmPtr,
     ) => GPUShaderModule;
     webgpu__device_create_texture_2d: (
         device: GPUDevice,
@@ -59,20 +62,20 @@ export interface WebGpuBindings {
         height: number,
         mipLevels: number,
         sampleCount: number,
-        formatSpanPtr: number,
+        formatSpanPtr: WasmPtr,
         usage: number,
     ) => GPUTexture;
     webgpu__device_create_texture_json: (
         device: GPUDevice,
-        descSpanPtr: number,
+        descSpanPtr: WasmPtr,
     ) => GPUTexture;
     webgpu__device_create_sampler_json: (
         device: GPUDevice,
-        descSpanPtr: number,
+        descSpanPtr: WasmPtr,
     ) => GPUSampler;
     webgpu__device_create_bind_group_layout_json: (
         device: GPUDevice,
-        descSpanPtr: number,
+        descSpanPtr: WasmPtr,
     ) => GPUBindGroupLayout;
     webgpu__device_create_pipeline_layout_one: (
         device: GPUDevice,
@@ -81,12 +84,12 @@ export interface WebGpuBindings {
     webgpu__device_create_compute_pipeline: (
         device: GPUDevice,
         module: GPUShaderModule,
-        entrySpanPtr: number,
+        entrySpanPtr: WasmPtr,
     ) => GPUComputePipeline;
     webgpu__device_create_render_pipeline_json: (
         device: GPUDevice,
         module: GPUShaderModule,
-        descSpanPtr: number,
+        descSpanPtr: WasmPtr,
     ) => GPURenderPipeline;
     webgpu__device_create_bind_group_buffer: (
         device: GPUDevice,
@@ -107,7 +110,7 @@ export interface WebGpuBindings {
     webgpu__device_create_command_encoder: (device: GPUDevice) => GPUCommandEncoder;
     webgpu__device_create_render_bundle_encoder_json: (
         device: GPUDevice,
-        descSpanPtr: number,
+        descSpanPtr: WasmPtr,
     ) => GPURenderBundleEncoder;
     webgpu__device_create_query_set: (
         device: GPUDevice,
@@ -134,12 +137,12 @@ export interface WebGpuBindings {
         buffer: GPUBuffer,
         offset: number,
         size: number,
-        dstPtr: number,
+        dstPtr: WasmPtr,
     ) => void;
     webgpu__buffer_write_mapped: (
         buffer: GPUBuffer,
         offset: number,
-        srcPtr: number,
+        srcPtr: WasmPtr,
         size: number,
     ) => void;
 
@@ -147,7 +150,7 @@ export interface WebGpuBindings {
     webgpu__texture_create_view: (texture: GPUTexture) => GPUTextureView;
     webgpu__texture_create_view_json: (
         texture: GPUTexture,
-        descSpanPtr: number,
+        descSpanPtr: WasmPtr,
     ) => GPUTextureView;
     webgpu__texture_destroy: (texture: GPUTexture) => void;
     webgpu__texture_width: (texture: GPUTexture) => number;
@@ -375,15 +378,15 @@ export interface WebGpuBindings {
         queue: GPUQueue,
         buffer: GPUBuffer,
         bufferOffset: number,
-        dataPtr: number,
-        byteLength: number,
+        dataPtr: WasmPtr,
+        byteLength: WasmPtr,
     ) => void;
     webgpu__queue_write_texture: (
         queue: GPUQueue,
         destination: GPUTexture,
         mipLevel: number,
-        dataPtr: number,
-        byteLength: number,
+        dataPtr: WasmPtr,
+        byteLength: WasmPtr,
         bytesPerRow: number,
         rowsPerImage: number,
         width: number,
@@ -409,16 +412,16 @@ export interface DomBindings {
 
     // DOM creation, lookup, and attributes
     dom__document_body: () => HTMLElement;
-    dom__get_element_by_id: (idSpanPtr: number) => Element | null;
-    dom__create_element: (tagSpanPtr: number) => Element;
-    dom__create_text_node: (textSpanPtr: number) => Text;
+    dom__get_element_by_id: (idSpanPtr: WasmPtr) => Element | null;
+    dom__create_element: (tagSpanPtr: WasmPtr) => Element;
+    dom__create_text_node: (textSpanPtr: WasmPtr) => Text;
     dom__set_attribute: (
         element: Element,
-        nameSpanPtr: number,
-        valueSpanPtr: number,
+        nameSpanPtr: WasmPtr,
+        valueSpanPtr: WasmPtr,
     ) => void;
-    dom__remove_attribute: (element: Element, nameSpanPtr: number) => void;
-    dom__set_text_content: (node: Node, textSpanPtr: number) => void;
+    dom__remove_attribute: (element: Element, nameSpanPtr: WasmPtr) => void;
+    dom__set_text_content: (node: Node, textSpanPtr: WasmPtr) => void;
 
     // Canvas and WebGPU presentation
     dom__canvas_set_size: (
@@ -432,12 +435,12 @@ export interface DomBindings {
     dom__context_configure: (
         context: GPUCanvasContext,
         device: GPUDevice,
-        formatSpanPtr: number,
+        formatSpanPtr: WasmPtr,
         alphaMode: number,
     ) => void;
     dom__context_unconfigure: (context: GPUCanvasContext) => void;
     dom__context_get_current_texture: (context: GPUCanvasContext) => GPUTexture;
-    dom__gpu_get_preferred_canvas_format: (retPtr: number) => void;
+    dom__gpu_get_preferred_canvas_format: (retPtr: WasmPtr) => void;
 
     // Frame loop (JSPI Suspending)
     dom__next_frame: WebAssembly.Suspending;
@@ -462,9 +465,9 @@ export interface BrowserProgramImports extends ProgramImports {
 
 export interface RuntimeMemory {
     exports(): ProgramExports;
-    decodeUtf8(spanPtr: number): string;
-    encodeUtf8(retPtr: number, text: string): void;
-    bytes(ptr: number, length: number): Uint8Array<ArrayBuffer>;
+    decodeUtf8(spanPtr: WasmPtr): string;
+    encodeUtf8(retPtr: WasmPtr, text: string): void;
+    bytes(ptr: WasmPtr, length: WasmPtr): Uint8Array<ArrayBuffer>;
 }
 
 export interface RuntimeHost {
@@ -505,6 +508,7 @@ export function createRuntimeHost(
     gpu: GPU,
 ): RuntimeHost {
     let bound: ProgramExports | undefined;
+    let is64 = false;
 
     const getExports = (): ProgramExports => {
         if (!bound) {
@@ -515,13 +519,14 @@ export function createRuntimeHost(
 
     const memory: RuntimeMemory = {
         exports: getExports,
-        decodeUtf8: (spanPtr) => decodeUtf8(spanPtr, getExports()),
-        encodeUtf8: (retPtr, text) => encodeUtf8(retPtr, text, getExports()),
-        bytes: (ptr, length) => new Uint8Array(getExports().memory.buffer, ptr, length),
+        decodeUtf8: (spanPtr) => decodeUtf8(spanPtr, getExports(), is64),
+        encodeUtf8: (retPtr, text) => encodeUtf8(retPtr, text, getExports(), is64),
+        bytes: (ptr, length) =>
+            new Uint8Array(getExports().memory.buffer, Number(ptr), Number(length)),
     };
 
     const namespace: VoluteRuntimeNamespace = {
-        volute_runtime__print_utf8(spanPtr: number) {
+        volute_runtime__print_utf8(spanPtr: WasmPtr) {
             write(memory.decodeUtf8(spanPtr));
         },
         ...createWebGpuBindings(gpu, memory),
@@ -531,6 +536,7 @@ export function createRuntimeHost(
         imports: { volute_runtime: namespace },
         bind(exports: ProgramExports) {
             bound = exports;
+            is64 = typeof exports.volute_heap_base() === "bigint";
         },
         memory,
     };
@@ -543,22 +549,26 @@ export function reportLeaks(
     exports: ProgramExports,
     report: (text: string) => void,
 ): number {
-    const base = exports.volute_heap_base();
-    const end = exports.volute_heap_end();
+    const rawBase = exports.volute_heap_base();
+    const is64 = typeof rawBase === "bigint";
+    const ptrSize = is64 ? 8 : 4;
+    const base = Number(rawBase);
+    const end = Number(exports.volute_heap_end());
     if (base >= end) {
         return 0;
     }
     const buffer = exports.memory.buffer;
     const view = new DataView(buffer);
-    const tableAddr = exports.volute_type_names();
+    const tableAddr = Number(exports.volute_type_names());
     const nameCount = view.getUint32(tableAddr, true);
     let leaks = 0;
     let cursor = base;
     while (cursor < end) {
-        const header = view.getUint32(cursor, true);
-        const size = header & ~1;
-        if (header & 1) {
-            const typeId = view.getUint32(cursor + 4, true);
+        const header = readPtr(view, cursor, is64);
+        const used = header % 2 !== 0;
+        const size = used ? header - 1 : header;
+        if (used) {
+            const typeId = readPtr(view, cursor + ptrSize, is64);
             let typeName = "unknown";
             if (typeId < nameCount) {
                 const entry = tableAddr + 4 + typeId * 8;
@@ -566,7 +576,7 @@ export function reportLeaks(
                 const nameLen = view.getUint32(entry + 4, true);
                 typeName = decoder.decode(new Uint8Array(buffer, namePtr, nameLen));
             }
-            const payload = cursor + 8;
+            const payload = cursor + ptrSize * 2;
             report(
                 `leak: ${size} bytes at 0x${payload.toString(16)} (${typeName})\n`,
             );
@@ -1038,16 +1048,32 @@ function createWebGpuBindings(
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 
-function decodeUtf8(spanPtr: number, exports: ProgramExports): string {
+function readPtr(view: DataView, offset: number, is64: boolean): number {
+    return is64 ? Number(view.getBigUint64(offset, true)) : view.getUint32(offset, true);
+}
+
+function decodeUtf8(
+    spanPtr: WasmPtr,
+    exports: ProgramExports,
+    is64: boolean,
+): string {
     const buffer = exports.memory.buffer;
     const view = new DataView(buffer);
-    const dataPtr = view.getUint32(spanPtr, true);
-    const length = view.getUint32(spanPtr + 4, true);
+    const addr = Number(spanPtr);
+    const ptrSize = is64 ? 8 : 4;
+    const dataPtr = readPtr(view, addr, is64);
+    const length = readPtr(view, addr + ptrSize, is64);
     return decoder.decode(new Uint8Array(buffer, dataPtr, length));
 }
 
-function encodeUtf8(retPtr: number, text: string, exports: ProgramExports): void {
+function encodeUtf8(
+    retPtr: WasmPtr,
+    text: string,
+    exports: ProgramExports,
+    is64: boolean,
+): void {
     const bytes = encoder.encode(text);
-    const dataPtr = exports.volute_bytes_new(retPtr, bytes.length);
+    const length: WasmPtr = is64 ? BigInt(bytes.length) : bytes.length;
+    const dataPtr = Number(exports.volute_bytes_new(retPtr, length));
     new Uint8Array(exports.memory.buffer, dataPtr, bytes.length).set(bytes);
 }

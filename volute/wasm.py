@@ -1,4 +1,4 @@
-"""Encode a verified `mir.Program` directly into a Wasm32 linear-memory `.wasm` binary.
+"""Encode a verified `mir.Program` directly into a Wasm32 or Wasm64 linear-memory `.wasm` binary.
 
 All monomorphization, layout calculation, zero-size erasure, place addressing,
 and ARC lifetime placement are already settled and statically verified in
@@ -23,13 +23,31 @@ __all__ = ["emit"]
 
 
 def emit(program: mir.Program) -> bytes:
-    """Encode a verified `mir.Program` into Wasm32 binary bytes."""
+    """Encode a verified `mir.Program` into Wasm32 or Wasm64 binary bytes."""
     return Emitter(program).encode()
 
 
 #
-# Compiled function record & symbolic Wasm bytecode buffer
+# Architecture specification, compiled function record, & symbolic Wasm bytecode buffer
 #
+
+
+@dataclass(frozen=True)
+class ArchSpec:
+    """Architecture-dependent Wasm pointer scalar, sizes, and opcodes."""
+
+    ptr: Literal["i32", "i64"]
+    ptr_size: int
+    ptr_align_log2: int
+    ptr_const_op: int
+    ptr_load_op: int
+    ptr_store_op: int
+    ptr_add: int
+    ptr_sub: int
+    ptr_mul: int
+    ptr_lt_u: int
+    ptr_ge_u: int
+    mem_flags: int
 
 
 @dataclass(frozen=True)
@@ -47,6 +65,7 @@ class CompiledFunc:
 class CodeBuf:
     """Accumulates Wasm bytecode with symbolic function-call relocations."""
 
+    arch: ArchSpec
     code: bytearray = field(default_factory=bytearray)
     parts: list[bytes | str] = field(default_factory=list)
 
@@ -82,12 +101,25 @@ class CodeBuf:
     def store_i32(self, offset: int = 0) -> None:
         self.code.extend(b"\x36\x02" + uleb(offset))
 
+    def load_ptr(self, offset: int = 0) -> None:
+        self.code.extend(
+            bytes((self.arch.ptr_load_op, self.arch.ptr_align_log2)) + uleb(offset)
+        )
+
+    def store_ptr(self, offset: int = 0) -> None:
+        self.code.extend(
+            bytes((self.arch.ptr_store_op, self.arch.ptr_align_log2)) + uleb(offset)
+        )
+
     def i32_const(self, value: int) -> None:
         n = value & 0xFFFFFFFF
         if n >= 0x80000000:
             n -= 0x100000000
         self.code.append(0x41)
         self.code.extend(sleb(n))
+
+    def ptr_const(self, value: int) -> None:
+        self.const(self.arch.ptr, value)
 
     def const(self, valtype: mir.ValType, value: int | float) -> None:
         match valtype:
@@ -167,33 +199,52 @@ class CodeBuf:
     def ref_is_null(self) -> None:
         self.code.append(0xD1)
 
-    def load_word(self, base: int, offset: int = 0) -> None:
+    def load_ptr_at(self, base: int, offset: int = 0) -> None:
+        self.local_get(base)
+        self.load_ptr(offset)
+
+    def load_ptr_into(self, dst: int, base: int, offset: int = 0) -> None:
+        self.load_ptr_at(base, offset)
+        self.local_set(dst)
+
+    def store_ptr_at(self, base: int, val: int, offset: int = 0) -> None:
+        self.local_get(base)
+        self.local_get(val)
+        self.store_ptr(offset)
+
+    def store_ptr_const(self, base: int, val: int, offset: int = 0) -> None:
+        self.local_get(base)
+        self.ptr_const(val)
+        self.store_ptr(offset)
+
+    def store_ptr_words(self, base: int, *vals: int) -> None:
+        for i, val in enumerate(vals):
+            self.store_ptr_at(base, val, i * self.arch.ptr_size)
+
+    def store_ptr_const_words(self, base: int, *vals: int) -> None:
+        for i, val in enumerate(vals):
+            self.store_ptr_const(base, val, i * self.arch.ptr_size)
+
+    def load_i32_at(self, base: int, offset: int = 0) -> None:
         self.local_get(base)
         self.load_i32(offset)
 
-    def load_into(self, dst: int, base: int, offset: int = 0) -> None:
-        self.load_word(base, offset)
+    def load_i32_into(self, dst: int, base: int, offset: int = 0) -> None:
+        self.load_i32_at(base, offset)
         self.local_set(dst)
 
-    def store(self, base: int, val: int, offset: int = 0) -> None:
-        self.local_get(base)
-        self.local_get(val)
-        self.store_i32(offset)
-
-    def store_const(self, base: int, val: int, offset: int = 0) -> None:
+    def store_i32_const(self, base: int, val: int, offset: int = 0) -> None:
         self.local_get(base)
         self.i32_const(val)
         self.store_i32(offset)
 
-    def store_words(self, base: int, *vals: int) -> None:
-        for i, val in enumerate(vals):
-            self.store(base, val, i * 4)
+    def add_ptr_const(self, dst: int, base: int, delta: int) -> None:
+        self.local_get(base)
+        self.ptr_const(delta)
+        self.op(self.arch.ptr_add)
+        self.local_set(dst)
 
-    def store_const_words(self, base: int, *vals: int) -> None:
-        for i, val in enumerate(vals):
-            self.store_const(base, val, i * 4)
-
-    def add_const(self, dst: int, base: int, delta: int) -> None:
+    def add_i32_const(self, dst: int, base: int, delta: int) -> None:
         self.local_get(base)
         self.i32_const(delta)
         self.op(OP_I32_ADD)
@@ -208,7 +259,7 @@ class CodeBuf:
             return
         self.local_get(dst)
         self.local_get(src)
-        self.i32_const(size)
+        self.ptr_const(size)
         self.mem_copy()
 
     def trap_if(self) -> None:
@@ -243,6 +294,10 @@ class Emitter:
     has_extern_box: bool = False
     imports: list[CompiledFunc] = field(default_factory=list)
     defined: list[CompiledFunc] = field(default_factory=list)
+
+    @property
+    def arch(self) -> ArchSpec:
+        return ARCHS[self.program.arch]
 
     def layout_of(self, type_: tir.Type) -> mir.Layout:
         return self.program.layouts[type_]
@@ -282,22 +337,22 @@ class Emitter:
             ("volute_heap_end", GLOBAL_HEAP_END),
             ("volute_type_names", GLOBAL_TYPE_NAMES),
         ):
-            b = CodeBuf()
+            b = CodeBuf(self.arch)
             b.global_get(global_idx)
             b.end()
             self.defined.append(
-                CompiledFunc(name, (), "i32", (), b.finish(), export=name)
+                CompiledFunc(name, (), self.arch.ptr, (), b.finish(), export=name)
             )
 
     def _wasm_signature(
         self, param_types: tuple[tir.Type, ...], res_ty: tir.Type
     ) -> tuple[tuple[mir.ValType, ...], mir.ValType | None]:
         res_lay = self.layout_of(res_ty)
-        params: list[mir.ValType] = ["i32"] if res_lay.is_aggregate else []
+        params: list[mir.ValType] = [self.arch.ptr] if res_lay.is_aggregate else []
         for p_ty in param_types:
             p_lay = self.layout_of(p_ty)
             if not p_lay.zero_size:
-                params.append(p_lay.scalar or "i32")
+                params.append(p_lay.scalar or self.arch.ptr)
         return tuple(params), res_lay.scalar
 
     def _emit_intrinsic(self, intr: mir.IntrinsicFunc) -> None:
@@ -306,15 +361,39 @@ class Emitter:
             case "bytes_type_id":
                 body = b"\x41" + sleb(self.type_id("[]UInt8")) + b"\x0b"
             case "size_of":
-                body = b"\x41" + sleb(self.layout_of(intr.type_args[0]).size) + b"\x0b"
+                body = (
+                    bytes((self.arch.ptr_const_op,))
+                    + sleb(self.layout_of(intr.type_args[0]).size)
+                    + b"\x0b"
+                )
             case "align_of":
-                body = b"\x41" + sleb(self.layout_of(intr.type_args[0]).align) + b"\x0b"
+                body = (
+                    bytes((self.arch.ptr_const_op,))
+                    + sleb(self.layout_of(intr.type_args[0]).align)
+                    + b"\x0b"
+                )
             case "span_drop_fn":
                 idx = self.span_drop_fn_index(intr.type_args[0])
                 body = b"\x41" + sleb(idx) + b"\x0b"
             case "span_type_id":
                 name = tir.describe(tir.SpanType(intr.type_args[0]), qualified=True)
                 body = b"\x41" + sleb(self.type_id(name)) + b"\x0b"
+            case "word0" | "word1" | "word2":
+                b = CodeBuf(self.arch)
+                b.local_get(0)
+                b.load_ptr(int(intr.link_name[-1]) * self.arch.ptr_size)
+                b.end()
+                body = b"".join(p for p in b.finish() if isinstance(p, bytes))
+            case "store2":
+                b = CodeBuf(self.arch)
+                b.store_ptr_words(0, 1, 2)
+                b.end()
+                body = b"".join(p for p in b.finish() if isinstance(p, bytes))
+            case "store3":
+                b = CodeBuf(self.arch)
+                b.store_ptr_words(0, 1, 2, 3)
+                b.end()
+                body = b"".join(p for p in b.finish() if isinstance(p, bytes))
             case _:
                 body = INTRINSICS[intr.link_name]
         self.defined.append(CompiledFunc(intr.name, params, res, (), (body,)))
@@ -345,17 +424,17 @@ class Emitter:
         prefix = "__retain" if retain else "__drop"
         fn_name = f"{prefix}.{tir.describe(type_, qualified=True)}"
         self.arc_helpers[key] = fn_name
-        buf = CodeBuf()
+        buf = CodeBuf(self.arch)
         extra: list[mir.ValType] = []
         emit_arc_body(self, buf, extra, 1, type_, 0, retain=retain)
         buf.end()
         self.defined.append(
-            CompiledFunc(fn_name, ("i32",), None, tuple(extra), buf.finish())
+            CompiledFunc(fn_name, (self.arch.ptr,), None, tuple(extra), buf.finish())
         )
         return fn_name
 
     def drop_fn_index(self, type_: tir.Type) -> int:
-        """Return table index of `drop(ptr: i32)` for `type_`, or 0 if no inner ARC."""
+        """Return table index of `drop(ptr)` for `type_`, or 0 if no inner ARC."""
         if not self.layout_of(type_).has_arc:
             return 0
         if type_ in self.drop_fns:
@@ -366,7 +445,7 @@ class Emitter:
         return idx
 
     def span_drop_fn_index(self, elem_ty: tir.Type) -> int:
-        """Return table index of `__drop_span.<T>(base: i32)`, or 0 if `T` has no ARC."""
+        """Return table index of `__drop_span.<T>(base)`, or 0 if `T` has no ARC."""
         elem_lay = self.layout_of(elem_ty)
         if not elem_lay.has_arc:
             return 0
@@ -376,29 +455,29 @@ class Emitter:
         idx = len(self.drop_table) + 1
         self.span_drop_fns[elem_ty] = idx
         self.drop_table.append(fn_name)
-        buf = CodeBuf()
-        extra: list[mir.ValType] = ["i32", "i32", "i32"]
+        buf = CodeBuf(self.arch)
+        extra: list[mir.ValType] = [self.arch.ptr, self.arch.ptr, self.arch.ptr]
         # param 0 = base; local 1 = count, local 2 = idx, local 3 = cur
-        prefix = max(4, elem_lay.align)
-        buf.load_into(1, 0, 0)
-        buf.i32_const(0)
+        prefix = max(self.arch.ptr_size, elem_lay.align)
+        buf.load_ptr_into(1, 0, 0)
+        buf.ptr_const(0)
         buf.local_set(2)
-        buf.add_const(3, 0, prefix)
+        buf.add_ptr_const(3, 0, prefix)
         buf.block()
         buf.loop()
         buf.local_get(2)
         buf.local_get(1)
-        buf.op(OP_I32_GE_U)
+        buf.op(self.arch.ptr_ge_u)
         buf.br_if(1)
         emit_arc_op(self, buf, elem_ty, 3, retain=False)
-        buf.add_const(3, 3, elem_lay.stride)
-        buf.add_const(2, 2, 1)
+        buf.add_ptr_const(3, 3, elem_lay.stride)
+        buf.add_ptr_const(2, 2, 1)
         buf.br(0)
         buf.end()
         buf.end()
         buf.end()
         self.defined.append(
-            CompiledFunc(fn_name, ("i32",), None, tuple(extra), buf.finish())
+            CompiledFunc(fn_name, (self.arch.ptr,), None, tuple(extra), buf.finish())
         )
         return idx
 
@@ -410,7 +489,7 @@ class Emitter:
         self.extern_drop_idx = drop_idx
         self.drop_table.append(FN_EXTERN_DROP)
 
-        d = CodeBuf()
+        d = CodeBuf(self.arch)
         d.local_get(0)
         d.load_i32(0)
         d.local_tee(1)
@@ -420,12 +499,12 @@ class Emitter:
         d.global_set(GLOBAL_EXTERN_HINT)
         d.end()
         self.defined.append(
-            CompiledFunc(FN_EXTERN_DROP, ("i32",), None, ("i32",), d.finish())
+            CompiledFunc(FN_EXTERN_DROP, (self.arch.ptr,), None, ("i32",), d.finish())
         )
 
-        # (ref: externref, type_id: i32) -> ctrl: i32
+        # (ref: externref, type_id: i32) -> ctrl: ptr
         # locals: 0=ref, 1=type_id, 2=slot, 3=size, 4=ctrl
-        b = CodeBuf()
+        b = CodeBuf(self.arch)
         b.table_size(TABLE_EXTERN)
         b.local_set(3)
         b.block()  # $found
@@ -467,7 +546,7 @@ class Emitter:
         b.table_set(TABLE_EXTERN)
         b.br(3)
         b.end()
-        b.add_const(2, 2, 1)
+        b.add_i32_const(2, 2, 1)
         b.br(0)
         b.end()
         b.end()
@@ -486,8 +565,8 @@ class Emitter:
         b.op(OP_I32_ADD)
         b.global_set(GLOBAL_EXTERN_HINT)
 
-        b.i32_const(4)
-        b.i32_const(4)
+        b.ptr_const(4)
+        b.ptr_const(4)
         b.i32_const(drop_idx)
         b.local_get(1)
         b.call(FN_ARC_ALLOC)
@@ -500,8 +579,8 @@ class Emitter:
             CompiledFunc(
                 FN_EXTERN_BOX,
                 ("externref", "i32"),
-                "i32",
-                ("i32", "i32", "i32"),
+                self.arch.ptr,
+                ("i32", "i32", self.arch.ptr),
                 b.finish(),
             )
         )
@@ -525,12 +604,12 @@ class Emitter:
                 param_entries.append((p_ty, idx))
                 idx += 1
 
-        raw_params: list[mir.ValType] = ["i32"] if pass_ret_ptr else []
+        raw_params: list[mir.ValType] = [self.arch.ptr] if pass_ret_ptr else []
         for p_ty, _ in param_entries:
             raw_params.append(
                 "externref"
                 if tir.is_extern_struct(p_ty)
-                else (self.layout_of(p_ty).scalar or "i32")
+                else (self.layout_of(p_ty).scalar or self.arch.ptr)
             )
         raw_result: mir.ValType | None = "externref" if returns_ref else res
         raw_name = f"__extern_import.{ext.name}"
@@ -540,14 +619,14 @@ class Emitter:
             )
         )
 
-        b = CodeBuf()
+        b = CodeBuf(self.arch)
         extra_locals: list[mir.ValType] = []
         if pass_ret_ptr:
             b.local_get(0)
         for p_ty, p_idx in param_entries:
             if tir.is_extern_struct(p_ty):
                 b.local_get(p_idx)
-                b.load_i32(0)
+                b.load_ptr(0)
                 b.load_i32(mir.ARC_HEADER_SIZE)
                 b.table_get(TABLE_EXTERN)
             else:
@@ -562,14 +641,14 @@ class Emitter:
             if opt_inner is not None:
                 val_off = res_lay.case_offsets[1][0]
                 b.if_()
-                b.store_const(0, 0, 0)
+                b.store_i32_const(0, 0, 0)
                 b.else_()
-                b.store_const(0, 1, 0)
+                b.store_i32_const(0, 1, 0)
                 b.local_get(0)
                 b.local_get(ref_loc)
                 b.i32_const(self.type_id(tir.describe(opt_inner, qualified=True)))
                 b.call(box_fn)
-                b.store_i32(val_off)
+                b.store_ptr(val_off)
                 b.end()
             else:
                 b.trap_if()
@@ -577,7 +656,7 @@ class Emitter:
                 b.local_get(ref_loc)
                 b.i32_const(self.type_id(tir.describe(res_ty, qualified=True)))
                 b.call(box_fn)
-                b.store_i32(0)
+                b.store_ptr(0)
         b.end()
         self.defined.append(
             CompiledFunc(ext.name, params, res, tuple(extra_locals), b.finish())
@@ -605,12 +684,14 @@ class Emitter:
         all_funcs = (*self.imports, *self.defined)
         func_index = {f.name: i for i, f in enumerate(all_funcs)}
 
-        # Signature 0 is always `(i32) -> ()` for drop_fn `call_indirect`.
-        sigs: list[tuple[tuple[mir.ValType, ...], mir.ValType | None]] = [
-            (("i32",), None)
-        ]
+        # Signature 0 is always `(ptr) -> ()` for drop_fn `call_indirect`.
+        drop_sig: tuple[tuple[mir.ValType, ...], mir.ValType | None] = (
+            (self.arch.ptr,),
+            None,
+        )
+        sigs: list[tuple[tuple[mir.ValType, ...], mir.ValType | None]] = [drop_sig]
         sig_index: dict[tuple[tuple[mir.ValType, ...], mir.ValType | None], int] = {
-            (("i32",), None): DROP_SIG_INDEX
+            drop_sig: DROP_SIG_INDEX
         }
         func_type_index: dict[str, int] = {}
         for fn in all_funcs:
@@ -646,27 +727,29 @@ class Emitter:
             b"\x6f\x00" + uleb(1),
         ]
         out.extend(section(4, vec(tables)))
-        out.extend(section(5, vec([b"\x00" + uleb(initial_pages)])))
-        globals_list = (
-            (True, heap_base),  # 0: $sp
-            (True, heap_base),  # 1: $heap_end
-            (True, 0),  # 2: $free_head
-            (False, stack_base),  # 3: $stack_base
-            (False, heap_base),  # 4: $heap_base
-            (False, type_names_addr),  # 5: $type_names
-            (True, 1),  # 6: $extern_hint
+        out.extend(
+            section(5, vec([bytes((self.arch.mem_flags,)) + uleb(initial_pages)]))
+        )
+        globals_list: tuple[tuple[mir.ValType, bool, int], ...] = (
+            (self.arch.ptr, True, heap_base),  # 0: $sp
+            (self.arch.ptr, True, heap_base),  # 1: $heap_end
+            (self.arch.ptr, True, 0),  # 2: $free_head
+            (self.arch.ptr, False, stack_base),  # 3: $stack_base
+            (self.arch.ptr, False, heap_base),  # 4: $heap_base
+            (self.arch.ptr, False, type_names_addr),  # 5: $type_names
+            ("i32", True, 1),  # 6: $extern_hint
         )
         out.extend(
             section(
                 6,
                 vec(
                     [
-                        b"\x7f"
+                        SCALAR_BYTES[vt]
                         + (b"\x01" if mut else b"\x00")
-                        + b"\x41"
+                        + (b"\x41" if vt == "i32" else b"\x42")
                         + sleb(init)
                         + b"\x0b"
-                        for mut, init in globals_list
+                        for vt, mut, init in globals_list
                     ]
                 ),
             )
@@ -693,7 +776,8 @@ class Emitter:
         out.extend(section(10, vec(bodies)))
         if self.data_buf:
             seg = (
-                b"\x00\x41"
+                b"\x00"
+                + bytes((self.arch.ptr_const_op,))
                 + sleb(DATA_START)
                 + b"\x0b"
                 + uleb(len(self.data_buf))
@@ -722,8 +806,15 @@ class FnEncoder:
     slot_offsets: list[tuple[int, int]] = field(default_factory=list)
     frame_size: int = 0
     fp_local: int | None = None
-    buf: CodeBuf = field(default_factory=CodeBuf)
+    buf: CodeBuf = field(init=False)
     labels: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.buf = CodeBuf(self.emitter.arch)
+
+    @property
+    def arch(self) -> ArchSpec:
+        return self.emitter.arch
 
     def layout_of(self, ty: tir.Type) -> mir.Layout:
         return self.emitter.layout_of(ty)
@@ -737,12 +828,12 @@ class FnEncoder:
         param_set = set(self.fn.param_locals)
         if self.fn.ret_slot is not None:
             self.wasm_locals[self.fn.ret_slot] = 0
-            self.param_types.append("i32")
+            self.param_types.append(self.arch.ptr)
         for pid in self.fn.param_locals:
             decl = self.fn.locals[pid]
             lay = self.layout_of(decl.type)
             self.wasm_locals[pid] = len(self.param_types)
-            self.param_types.append(lay.scalar or "i32")
+            self.param_types.append(lay.scalar or self.arch.ptr)
 
         for decl in self.fn.locals:
             if decl.id in param_set or decl.id == self.fn.ret_slot:
@@ -755,14 +846,14 @@ class FnEncoder:
                     assert vt is not None
                     self.wasm_locals[decl.id] = self.alloc_extra(vt)
                 case "addr" | "arc":
-                    self.wasm_locals[decl.id] = self.alloc_extra("i32")
+                    self.wasm_locals[decl.id] = self.alloc_extra(self.arch.ptr)
                 case "slot":
                     lay = self.layout_of(decl.type)
                     if self.fp_local is None:
-                        self.fp_local = self.alloc_extra("i32")
+                        self.fp_local = self.alloc_extra(self.arch.ptr)
                     offset = mir.align_up(self.frame_size, lay.align)
                     self.frame_size = offset + lay.size
-                    wloc = self.alloc_extra("i32")
+                    wloc = self.alloc_extra(self.arch.ptr)
                     self.wasm_locals[decl.id] = wloc
                     self.slot_offsets.append((wloc, offset))
 
@@ -788,22 +879,22 @@ class FnEncoder:
         self.buf.end()
         body = self.buf.finish()
 
-        pro = CodeBuf()
+        pro = CodeBuf(self.arch)
         pro.global_get(GLOBAL_SP)
-        pro.i32_const(aligned)
-        pro.op(OP_I32_SUB)
+        pro.ptr_const(aligned)
+        pro.op(self.arch.ptr_sub)
         pro.local_tee(self.fp_local)
         pro.global_set(GLOBAL_SP)
         pro.local_get(self.fp_local)
         pro.global_get(GLOBAL_STACK_BASE)
-        pro.op(OP_I32_LT_U)
+        pro.op(self.arch.ptr_lt_u)
         pro.trap_if()
         for wloc, offset in self.slot_offsets:
             if offset == 0:
                 pro.local_get(self.fp_local)
                 pro.local_set(wloc)
             else:
-                pro.add_const(wloc, self.fp_local, offset)
+                pro.add_ptr_const(wloc, self.fp_local, offset)
         return (*pro.finish(), *body)
 
     def _emit_restore_sp(self) -> None:
@@ -811,8 +902,8 @@ class FnEncoder:
             return
         aligned = mir.align_up(self.frame_size, 16)
         self.buf.local_get(self.fp_local)
-        self.buf.i32_const(aligned)
-        self.buf.op(OP_I32_ADD)
+        self.buf.ptr_const(aligned)
+        self.buf.op(self.arch.ptr_add)
         self.buf.global_set(GLOBAL_SP)
 
     def _emit_stmts(self, stmts: tuple[mir.Stmt, ...]) -> None:
@@ -824,27 +915,27 @@ class FnEncoder:
         match stmt:
             case mir.ConstScalar(dst=dst, value=value, type=ty):
                 self.buf.const(
-                    mir.PRIMS[ty.name][0],
+                    mir.prim_spec(ty.name, self.emitter.program.arch)[0],
                     int(value) if isinstance(value, bool) else value,
                 )
                 self.buf.local_set(w[dst])
             case mir.ConstBytes(dst=dst, content=content):
                 addr = self.emitter.constant(content) if content else 0
-                self.buf.store_const_words(w[dst], addr, len(content), 0)
+                self.buf.store_ptr_const_words(w[dst], addr, len(content), 0)
             case mir.ConstAddr(dst=dst, content=content, align=align):
                 addr = self.emitter.constant(content, align=align)
-                self.buf.i32_const(addr)
+                self.buf.ptr_const(addr)
                 self.buf.local_set(w[dst])
             case mir.InitBytes(dst=dst, content=content, align=align):
                 self.buf.local_get(w[dst])
                 if not any(content):
                     self.buf.i32_const(0)
-                    self.buf.i32_const(len(content))
+                    self.buf.ptr_const(len(content))
                     self.buf.mem_fill()
                 else:
                     addr = self.emitter.constant(content, align=align)
-                    self.buf.i32_const(addr)
-                    self.buf.i32_const(len(content))
+                    self.buf.ptr_const(addr)
+                    self.buf.ptr_const(len(content))
                     self.buf.mem_copy()
             case mir.CopyScalar(dst=dst, src=src):
                 self.buf.local_get(w[src])
@@ -864,29 +955,29 @@ class FnEncoder:
             case mir.ArcPayloadAddr(dst=dst, ctrl=ctrl):
                 lay = self.layout_of(self.fn.locals[ctrl].type)
                 header = max(mir.ARC_HEADER_SIZE, lay.align)
-                self.buf.add_const(w[dst], w[ctrl], header)
+                self.buf.add_ptr_const(w[dst], w[ctrl], header)
             case mir.OffsetAddr(dst=dst, base=base, offset=offset):
-                self.buf.add_const(w[dst], w[base], offset)
+                self.buf.add_ptr_const(w[dst], w[base], offset)
             case mir.IndexAddr(dst=dst, base=base, index=idx, stride=stride):
                 self.buf.local_get(w[base])
                 self.buf.local_get(w[idx])
                 if stride != 1:
-                    self.buf.i32_const(stride)
-                    self.buf.op(OP_I32_MUL)
-                self.buf.op(OP_I32_ADD)
+                    self.buf.ptr_const(stride)
+                    self.buf.op(self.arch.ptr_mul)
+                self.buf.op(self.arch.ptr_add)
                 self.buf.local_set(w[dst])
             case mir.BoundsCheck(index=idx, length=length):
                 self.buf.local_get(w[idx])
-                self.buf.i32_const(length)
-                self.buf.op(OP_I32_GE_U)
+                self.buf.ptr_const(length)
+                self.buf.op(self.arch.ptr_ge_u)
                 self.buf.trap_if()
             case mir.BoundsCheckDynamic(index=idx, span_slot=span):
                 self.buf.local_get(w[idx])
-                self.buf.load_word(w[span], 4)
-                self.buf.op(OP_I32_GE_U)
+                self.buf.load_ptr_at(w[span], self.arch.ptr_size)
+                self.buf.op(self.arch.ptr_ge_u)
                 self.buf.trap_if()
             case mir.LoadWord(dst=dst, base=base, offset=offset):
-                self.buf.load_into(w[dst], w[base], offset)
+                self.buf.load_ptr_into(w[dst], w[base], offset)
             case mir.LoadScalar(dst=dst, addr=addr, type=ty):
                 self.buf.local_get(w[addr])
                 self._load_scalar(ty)
@@ -896,7 +987,7 @@ class FnEncoder:
                 self.buf.local_get(w[src])
                 self._store_scalar(ty)
             case mir.ReadTag(dst=dst, addr=addr):
-                self.buf.load_into(w[dst], w[addr], 0)
+                self.buf.load_i32_into(w[dst], w[addr], 0)
             case mir.CloneMem(dst=dst, src=src, type=ty):
                 lay = self.layout_of(ty)
                 self.buf.copy_mem(w[dst], w[src], lay.size)
@@ -909,8 +1000,8 @@ class FnEncoder:
                 self.buf.copy_mem(w[dst_addr], w[src], self.layout_of(ty).size)
             case mir.BoxArc(dst_ctrl=dst_ctrl, src=src, type=ty):
                 lay = self.layout_of(ty)
-                self.buf.i32_const(lay.size)
-                self.buf.i32_const(lay.align)
+                self.buf.ptr_const(lay.size)
+                self.buf.ptr_const(lay.align)
                 self.buf.i32_const(self.emitter.drop_fn_index(ty))
                 self.buf.i32_const(
                     self.emitter.type_id(tir.describe(ty, qualified=True))
@@ -919,8 +1010,8 @@ class FnEncoder:
                 self.buf.local_set(w[dst_ctrl])
                 if src is not None:
                     header = max(mir.ARC_HEADER_SIZE, lay.align)
-                    payload = self.alloc_extra("i32")
-                    self.buf.add_const(payload, w[dst_ctrl], header)
+                    payload = self.alloc_extra(self.arch.ptr)
+                    self.buf.add_ptr_const(payload, w[dst_ctrl], header)
                     if lay.scalar is not None:
                         self.buf.local_get(payload)
                         self.buf.local_get(w[src])
@@ -932,19 +1023,19 @@ class FnEncoder:
                 self.buf.local_tee(w[dst_ctrl])
                 self.buf.call(FN_ARC_RETAIN_STRONG)
             case mir.ExtractPtr(dst_data=dst_data, dst_ctrl=dst_ctrl, src_ptr=src_ptr):
-                self.buf.load_into(w[dst_data], w[src_ptr], 0)
-                self.buf.load_into(w[dst_ctrl], w[src_ptr], 4)
+                self.buf.load_ptr_into(w[dst_data], w[src_ptr], 0)
+                self.buf.load_ptr_into(w[dst_ctrl], w[src_ptr], self.arch.ptr_size)
             case mir.ExtractSpanCtrl(dst_ctrl=dst_ctrl, src_span=src_span):
-                self.buf.load_into(w[dst_ctrl], w[src_span], 8)
+                self.buf.load_ptr_into(w[dst_ctrl], w[src_span], self.arch.ptr_size * 2)
             case mir.MakePtr(dst=dst, data=data, ctrl=ctrl):
-                self.buf.store_words(w[dst], w[data], w[ctrl])
+                self.buf.store_ptr_words(w[dst], w[data], w[ctrl])
             case mir.MakeSpan(dst=dst, data=data, length=length, ctrl=ctrl):
-                self.buf.store_words(w[dst], w[data], w[length], w[ctrl])
+                self.buf.store_ptr_words(w[dst], w[data], w[length], w[ctrl])
             case mir.MakeZeroSpan(dst=dst, length=length):
-                self.buf.store_const_words(w[dst], 0, length, 0)
+                self.buf.store_ptr_const_words(w[dst], 0, length, 0)
             case mir.Assemble(dst=dst, tag=tag, fields=fields):
                 if tag is not None:
-                    self.buf.store_const(w[dst], tag, 0)
+                    self.buf.store_i32_const(w[dst], tag, 0)
                 tmp_addr: int | None = None
                 for offset, val, fty in fields:
                     flay = self.layout_of(fty)
@@ -952,8 +1043,8 @@ class FnEncoder:
                         target = w[dst]
                     else:
                         if tmp_addr is None:
-                            tmp_addr = self.alloc_extra("i32")
-                        self.buf.add_const(tmp_addr, w[dst], offset)
+                            tmp_addr = self.alloc_extra(self.arch.ptr)
+                        self.buf.add_ptr_const(tmp_addr, w[dst], offset)
                         target = tmp_addr
                     if flay.scalar is not None:
                         self.buf.local_get(target)
@@ -1022,22 +1113,22 @@ class FnEncoder:
 
     def _load_scalar(self, type_: tir.Type) -> None:
         if isinstance(type_, tir.PtrType):
-            self.buf.load_i32(0)
+            self.buf.load_ptr(0)
             return
         assert isinstance(type_, tir.PrimitiveType)
-        self.buf.raw(mir.PRIMS[type_.name][2])
+        self.buf.raw(mir.prim_spec(type_.name, self.emitter.program.arch)[2])
 
     def _store_scalar(self, type_: tir.Type) -> None:
         if isinstance(type_, tir.PtrType):
-            self.buf.store_i32(0)
+            self.buf.store_ptr(0)
             return
         assert isinstance(type_, tir.PrimitiveType)
-        self.buf.raw(mir.PRIMS[type_.name][3])
+        self.buf.raw(mir.prim_spec(type_.name, self.emitter.program.arch)[3])
 
     def _emit_unary(
         self, op: vocab.UnaryOperator, prim: vocab.PrimitiveType, op_loc: int
     ) -> None:
-        v = mir.PRIMS[prim][0]
+        v = mir.prim_spec(prim, self.emitter.program.arch)[0]
         match op:
             case "+":
                 self.buf.local_get(op_loc)
@@ -1067,7 +1158,7 @@ class FnEncoder:
         left_loc: int,
         right_loc: int,
     ) -> None:
-        v = mir.PRIMS[prim][0]
+        v = mir.prim_spec(prim, self.emitter.program.arch)[0]
         signed = prim in vocab.SIGNED
         self.buf.local_get(left_loc)
         self.buf.local_get(right_loc)
@@ -1091,7 +1182,8 @@ class FnEncoder:
         self.buf.local_get(op_loc)
         if src == dst:
             return
-        s, v = mir.PRIMS[src][0], mir.PRIMS[dst][0]
+        arch = self.emitter.program.arch
+        s, v = mir.prim_spec(src, arch)[0], mir.prim_spec(dst, arch)[0]
         from_u, to_u = src in vocab.UNSIGNED, dst in vocab.UNSIGNED
         match src in vocab.FLOATS, dst in vocab.FLOATS:
             case False, False if s == v:
@@ -1143,20 +1235,21 @@ def emit_arc_op(
 ) -> None:
     if not emitter.layout_of(concrete).has_arc:
         return
+    ptr_size = emitter.arch.ptr_size
     strong_fn = FN_ARC_RETAIN_STRONG if retain else FN_ARC_RELEASE_STRONG
     weak_fn = FN_ARC_RETAIN_WEAK if retain else FN_ARC_RELEASE_WEAK
     match concrete:
         case tir.PtrType(kind="strong"):
-            buf.load_word(addr_loc, 4)
+            buf.load_ptr_at(addr_loc, ptr_size)
             buf.call(strong_fn)
         case tir.PtrType(kind="weak"):
-            buf.load_word(addr_loc, 4)
+            buf.load_ptr_at(addr_loc, ptr_size)
             buf.call(weak_fn)
         case tir.SpanType():
-            buf.load_word(addr_loc, 8)
+            buf.load_ptr_at(addr_loc, ptr_size * 2)
             buf.call(strong_fn)
         case tir.StructType(decl=decl) if decl.is_extern:
-            buf.load_word(addr_loc, 0)
+            buf.load_ptr_at(addr_loc, 0)
             buf.call(strong_fn)
         case _:
             buf.call_local(emitter.arc_helper(concrete, retain=retain), addr_loc)
@@ -1172,9 +1265,9 @@ def emit_arc_body(
     *,
     retain: bool,
 ) -> None:
-    def alloc_i32() -> int:
+    def alloc_local(vt: mir.ValType) -> int:
         idx = param_count + len(extra)
-        extra.append("i32")
+        extra.append(vt)
         return idx
 
     def walk_fields(
@@ -1188,8 +1281,8 @@ def emit_arc_body(
                 target = addr_loc
             else:
                 if sub_loc is None:
-                    sub_loc = alloc_i32()
-                buf.add_const(sub_loc, addr_loc, off)
+                    sub_loc = alloc_local(emitter.arch.ptr)
+                buf.add_ptr_const(sub_loc, addr_loc, off)
                 target = sub_loc
             emit_arc_op(emitter, buf, ty, target, retain=retain)
 
@@ -1207,21 +1300,21 @@ def emit_arc_body(
             elem_lay = emitter.layout_of(element)
             if length == 0 or not elem_lay.has_arc:
                 return
-            idx_loc = alloc_i32()
-            cur_loc = alloc_i32()
-            buf.i32_const(0)
+            idx_loc = alloc_local(emitter.arch.ptr)
+            cur_loc = alloc_local(emitter.arch.ptr)
+            buf.ptr_const(0)
             buf.local_set(idx_loc)
             buf.local_get(addr_loc)
             buf.local_set(cur_loc)
             buf.block()
             buf.loop()
             buf.local_get(idx_loc)
-            buf.i32_const(length)
-            buf.op(OP_I32_GE_U)
+            buf.ptr_const(length)
+            buf.op(emitter.arch.ptr_ge_u)
             buf.br_if(1)
             emit_arc_op(emitter, buf, element, cur_loc, retain=retain)
-            buf.add_const(cur_loc, cur_loc, elem_lay.stride)
-            buf.add_const(idx_loc, idx_loc, 1)
+            buf.add_ptr_const(cur_loc, cur_loc, elem_lay.stride)
+            buf.add_ptr_const(idx_loc, idx_loc, 1)
             buf.br(0)
             buf.end()
             buf.end()
@@ -1230,8 +1323,8 @@ def emit_arc_body(
             if lay.tag_size == 0:
                 walk_fields(tuple(f.type for f in cases[0][2]), lay.case_offsets[0])
                 return
-            tag_loc = alloc_i32()
-            buf.load_into(tag_loc, addr_loc, 0)
+            tag_loc = alloc_local("i32")
+            buf.load_i32_into(tag_loc, addr_loc, 0)
             for _, tag, fields in cases:
                 if not any(emitter.layout_of(f.type).has_arc for f in fields):
                     continue
@@ -1284,6 +1377,37 @@ OP_I32_ADD = 0x6A
 OP_I32_SUB = 0x6B
 OP_I32_MUL = 0x6C
 
+ARCHS: Mapping[vocab.Arch, ArchSpec] = {
+    "wasm32": ArchSpec(
+        ptr="i32",
+        ptr_size=4,
+        ptr_align_log2=2,
+        ptr_const_op=0x41,
+        ptr_load_op=0x28,
+        ptr_store_op=0x36,
+        ptr_add=OP_I32_ADD,
+        ptr_sub=OP_I32_SUB,
+        ptr_mul=OP_I32_MUL,
+        ptr_lt_u=OP_I32_LT_U,
+        ptr_ge_u=OP_I32_GE_U,
+        mem_flags=0x00,
+    ),
+    "wasm64": ArchSpec(
+        ptr="i64",
+        ptr_size=8,
+        ptr_align_log2=3,
+        ptr_const_op=0x42,
+        ptr_load_op=0x29,
+        ptr_store_op=0x37,
+        ptr_add=0x7C,
+        ptr_sub=0x7D,
+        ptr_mul=0x7E,
+        ptr_lt_u=0x54,
+        ptr_ge_u=0x5A,
+        mem_flags=0x04,
+    ),
+}
+
 INTRINSICS: Mapping[str, bytes] = {
     "heap_base": b"\x23" + bytes((GLOBAL_HEAP_BASE,)) + b"\x0b",
     "heap_end": b"\x23" + bytes((GLOBAL_HEAP_END,)) + b"\x0b",
@@ -1296,11 +1420,6 @@ INTRINSICS: Mapping[str, bytes] = {
     "id": b"\x20\x00\x0b",
     "mem_copy": b"\x20\x00\x20\x01\x20\x02\xfc\x0a\x00\x00\x0b",
     "mem_fill": b"\x20\x00\x20\x01\x20\x02\xfc\x0b\x00\x0b",
-    "word0": b"\x20\x00\x28\x02\x00\x0b",
-    "word1": b"\x20\x00\x28\x02\x04\x0b",
-    "word2": b"\x20\x00\x28\x02\x08\x0b",
-    "store2": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x0b",
-    "store3": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x20\x00\x20\x03\x36\x02\x08\x0b",
     "call_drop": b"\x20\x00\x20\x01\x11" + bytes((DROP_SIG_INDEX,)) + b"\x00\x0b",
     "f32_bits": b"\x20\x00\xbc\x0b",
     "f64_bits": b"\x20\x00\xbd\x0b",

@@ -16,10 +16,7 @@ from .excepts import InternalError, TypeCheckError
 
 __all__ = [
     "ARC_HEADER_SIZE",
-    "PRIMS",
-    "PTR_SIZE",
     "RUNTIME_FUNCS",
-    "SPAN_SIZE",
     "SPECIALIZATION_LIMIT",
     "ArcPayloadAddr",
     "Assemble",
@@ -70,6 +67,7 @@ __all__ = [
     "ValType",
     "align_up",
     "lower",
+    "prim_spec",
     "verify",
 ]
 
@@ -103,7 +101,7 @@ type Storage = Literal["zero", "scalar", "slot", "arc", "addr"]
 
 @dataclass(frozen=True)
 class Layout:
-    """Memory layout of a concrete Volute type in 32-bit linear memory."""
+    """Memory layout of a concrete Volute type in linear memory."""
 
     size: int
     align: int
@@ -168,6 +166,7 @@ class Program:
     intrinsics: tuple[IntrinsicFunc, ...]
     externs: tuple[ExternFunc, ...]
     layouts: Mapping[tir.Type, Layout]
+    arch: vocab.Arch = "wasm32"
 
 
 #
@@ -555,6 +554,7 @@ class Lowerer:
             tuple(self.intrinsics),
             tuple(self.externs),
             self.layouts,
+            self.program.arch,
         )
 
     def _prelude_impl(self, qualified: str) -> tir.ImplDecl:
@@ -575,35 +575,39 @@ class Lowerer:
     def layout_of(self, type_: tir.Type) -> Layout:
         if type_ in self.layouts:
             return self.layouts[type_]
+        arch = self.program.arch
+        ptr_size = vocab.ptr_bytes(arch)
+        ptr_vt: ValType = "i64" if arch == "wasm64" else "i32"
         match type_:
             case tir.PrimitiveType(name="Unit" | "Never"):
                 lay = Layout(0, 1, None, False)
             case tir.PrimitiveType(name=name):
-                vt, size, _, _ = PRIMS[name]
+                vt, size, _, _ = prim_spec(name, arch)
                 lay = Layout(size, size, vt, False)
             case tir.PtrType(kind="raw"):
-                lay = Layout(4, 4, "i32", False)
+                lay = Layout(ptr_size, ptr_size, ptr_vt, False)
             case tir.PtrType(kind="strong" | "weak"):
-                lay = Layout(PTR_SIZE, 4, None, True)
+                lay = Layout(ptr_size * 2, ptr_size, None, True)
             case tir.SpanType():
-                lay = Layout(SPAN_SIZE, 4, None, True)
+                lay = Layout(ptr_size * 3, ptr_size, None, True)
             case tir.ArrayType(element=element, length=length):
                 elem = self.layout_of(element) if length > 0 else None
                 if elem is None or elem.zero_size:
                     lay = Layout(0, 1, None, False)
                 else:
                     total = length * elem.stride
-                    if total >= 2**31:
+                    bits = vocab.ptr_bits(arch)
+                    if total >= 1 << (bits - 1):
                         raise TypeCheckError(
                             self.program.entry.loc,
                             "array-too-long",
-                            f"array {tir.describe(type_)} exceeds 32-bit size limit",
+                            f"array {tir.describe(type_)} exceeds {bits}-bit size limit",
                         )
                     lay = Layout(total, elem.align, None, elem.has_arc)
             case tir.RecordType(fields=fields):
                 lay = self._struct_layout(tuple(f.type for f in fields))
             case tir.StructType(decl=decl) if decl.is_extern:
-                lay = Layout(4, 4, None, True)
+                lay = Layout(ptr_size, ptr_size, None, True)
             case tir.StructType(decl=decl) | tir.EnumType(decl=decl):
                 if type_ in self.visiting:
                     raise TypeCheckError(
@@ -1535,7 +1539,9 @@ class FnLowerer:
                 return b""
             case tir.Const(value=value) if not isinstance(value, bytes):
                 assert isinstance(concrete, tir.PrimitiveType)
-                return struct.pack(PRIM_PACK[concrete.name], value)
+                return struct.pack(
+                    prim_pack(concrete.name, self.lowerer.program.arch), value
+                )
             case tir.Array(elements=elements):
                 assert isinstance(concrete, tir.ArrayType)
                 elem_lay = self.layout_of(concrete.element)
@@ -1877,8 +1883,6 @@ def verify_function(fn: Function, layouts: Mapping[tir.Type, Layout]) -> None:
 SPECIALIZATION_LIMIT = 128
 
 ARC_HEADER_SIZE = 16
-PTR_SIZE = 8
-SPAN_SIZE = 12
 
 # (prelude_struct, method_name, wasm_export)
 RUNTIME_FUNCS: tuple[tuple[str, str, str | None], ...] = (
@@ -1901,7 +1905,6 @@ PRIMS: Mapping[vocab.PrimitiveType, tuple[ValType, int, bytes, bytes]] = {
     "Int16": ("i32", 2, b"\x2e\x01\x00", b"\x3b\x01\x00"),
     "Int32": ("i32", 4, b"\x28\x02\x00", b"\x36\x02\x00"),
     "UInt32": ("i32", 4, b"\x28\x02\x00", b"\x36\x02\x00"),
-    "USize": ("i32", 4, b"\x28\x02\x00", b"\x36\x02\x00"),
     "Float32": ("f32", 4, b"\x2a\x02\x00", b"\x38\x02\x00"),
     "Int64": ("i64", 8, b"\x29\x03\x00", b"\x37\x03\x00"),
     "UInt64": ("i64", 8, b"\x29\x03\x00", b"\x37\x03\x00"),
@@ -1916,12 +1919,25 @@ PRIM_PACK: Mapping[vocab.PrimitiveType, str] = {
     "Int16": "<h",
     "Int32": "<i",
     "UInt32": "<I",
-    "USize": "<I",
     "Float32": "<f",
     "Int64": "<q",
     "UInt64": "<Q",
     "Float64": "<d",
 }
+
+
+def prim_spec(
+    name: vocab.PrimitiveType, arch: vocab.Arch
+) -> tuple[ValType, int, bytes, bytes]:
+    if name == "USize":
+        return PRIMS["UInt64" if arch == "wasm64" else "UInt32"]
+    return PRIMS[name]
+
+
+def prim_pack(name: vocab.PrimitiveType, arch: vocab.Arch) -> str:
+    if name == "USize":
+        return "<Q" if arch == "wasm64" else "<I"
+    return PRIM_PACK[name]
 
 
 def align_up(offset: int, align: int) -> int:
