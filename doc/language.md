@@ -244,10 +244,12 @@ integers drop high bits.
 ### Arrays and spans
 
 `[N]T` is a fixed-length array whose count `N` is part of the type. `[]T` is a
-bounds-checked span over elements of an array. Call `xs.span()` explicitly to
-create a span, `s.subspan(start, count)` to slice it (trapping if out of
-bounds), and `.len()` for its `USize` length. Spans compare by element with
-`==`; compare arrays via `a.span() == b.span()`.
+bounds-checked span over elements of an array or a heap-allocated buffer. Call
+`xs.span()` explicitly to create a span over an array, `Span.alloc(count, fill)`
+to allocate a runtime-sized ARC-backed span of `count` elements initialized from
+`fill`, `s.subspan(start, count)` to slice it (trapping if out of bounds), and
+`.len()` for its `USize` length. Spans compare by element with `==`; compare
+arrays via `a.span() == b.span()`.
 
 ### Text and formatting
 
@@ -320,7 +322,7 @@ Each `.volute` file is a module:
 - **Standard library namespaces** (`prelude`, `std`, and their submodules) are
   reserved and loaded from `volute/lib/`. The prelude
   (`volute/lib/prelude.volute`) is imported automatically by every module and
-  exports `Any`, `Option`, `Text`, `PartialEq`, `Eq`, and `Display`.
+  exports `Any`, `Option`, `Span`, `Text`, `PartialEq`, `Eq`, and `Display`.
 
 A file begins with an optional `export` list (which may re-export imported
 symbols), an optional `import` block, and then its declarations:
@@ -350,9 +352,13 @@ consider impls in scope at the call site.
 - `volute/tir.py` — elaborates `ast.Program -> tir.Program`, resolving modules,
   bounds, impls, places, `noa` constraints, escape sets, and pattern decision
   trees once.
-- `volute/wasm.py` — lowers `tir.Program` directly to a Wasm32 linear-memory
-  `.wasm` binary with packed layouts, a shadow stack, ARC retain/release/drop
-  glue, and leak exports.
+- `volute/mir.py` — monomorphizes `tir.Program`, computes packed linear-memory
+  layouts, lowers function bodies to ANF structured MIR with explicit ARC
+  ownership operations (`mir.Program`), and statically verifies balanced ARC
+  ownership on every path (`mir.verify`).
+- `volute/wasm.py` — encodes `mir.Program` directly to a Wasm32 linear-memory
+  `.wasm` binary with a shadow stack, ARC retain/release/drop glue, and leak
+  exports.
 - `volute/dist.py` — emits runnable NodeJS and browser bundles and drives
   `volute build` / `volute run`.
 

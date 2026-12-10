@@ -9,8 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from volute import ast, dist, parser, source, tir, vocab, wasm
-from volute.excepts import UserError
+from volute import ast, dist, mir, parser, source, tir, vocab, wasm
+from volute.excepts import InternalError, UserError
 from volute.parser import ParseError
 
 __all__ = ["BackendTests"]
@@ -94,7 +94,9 @@ class BackendTests(unittest.TestCase):
         self.assertIsNone(print_struct.def_list[0].body)
         self.assertIsInstance(main_struct.def_list[0].body, ast.StaticMethodCallExpr)
         binary = wasm.emit(
-            tir.elaborate(parser.Parser().program_from_file("main", file), "Main")
+            mir.lower(
+                tir.elaborate(parser.Parser().program_from_file("main", file), "Main")
+            )
         )
         self.assertTrue(binary.startswith(b"\x00asm"))
         self.assertIn(b"print", binary)
@@ -1366,7 +1368,7 @@ class BackendTests(unittest.TestCase):
                 with self.subTest(path=path.name):
                     entry, expected = entries[path.stem]
                     parsed = parser.Parser().parse_program(path)
-                    binary = wasm.emit(tir.elaborate(parsed, entry))
+                    binary = wasm.emit(mir.lower(tir.elaborate(parsed, entry)))
                     output = Path(directory) / path.stem
                     bundle = dist.build(binary, output, "nodejs")
                     dist.ensure_node_modules(bundle.entry.parent)
@@ -1963,6 +1965,246 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(result.stdout, "sea ok\n")
             self.assertEqual(result.stderr, "")
 
+    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+    def test_span_alloc(self) -> None:
+        self.assertEqual(
+            run(
+                main_program(
+                    textwrap.dedent(
+                        """
+                        var n: USize = 4;
+                        var xs = Span.alloc<Int32>(n, 7);
+                        xs[1] <- 20;
+                        xs[3] <- 99;
+                        show(xs.len());
+                        show(xs[0]);
+                        show(xs[1]);
+                        show(xs[2]);
+                        show(xs[3]);
+                        var sub = xs.subspan(1, 2);
+                        show(sub.len());
+                        show(sub[0]);
+                        show(sub[1]);
+                        var fs = Span.alloc(3, Float32(1.5));
+                        fs[2] <- Float32(4.25);
+                        show(fs[0]);
+                        show(fs[2]);
+                        var pts = Span.alloc(2, Point { x = 3, y = 4 });
+                        pts[1].x <- 10;
+                        show(pts[0].x);
+                        show(pts[1].x);
+                        show(pts[1].y);
+                        var other = Span.alloc(2, Point { x = 3, y = 4 });
+                        show(pts == other);
+                        other[1].x <- 10;
+                        show(pts == other);
+                        var empty = Span.alloc<Int32>(0, 42);
+                        show(empty.len());
+                        var units = Span.alloc<Unit>(5, ());
+                        show(units.len());
+                        var markers = Span.alloc(6, Marker {});
+                        show(markers.len())
+                        """
+                    ).lstrip(),
+                    declarations=textwrap.dedent(
+                        """
+                        derive(PartialEq, Eq)
+                        struct Point { x: Int32, y: Int32 }
+                        struct Marker
+                        """
+                    ).lstrip(),
+                )
+            ),
+            "4\n7\n20\n7\n99\n2\n20\n7\n1.5\n4.25\n3\n10\n4\nfalse\ntrue\n0\n5\n6\n",
+        )
+        # ARC-bearing elements (Text, &T, nested []T) retain on fill, drop old on
+        # overwrite, and free every element when the last span / subspan drops.
+        self.assertEqual(
+            run(
+                main_program(
+                    textwrap.dedent(
+                        """
+                        var kept =
+                        ( var words = Span.alloc(3, "hi".concat("!"));
+                          words[1] <- "bye".concat("?");
+                          show(words[0]);
+                          show(words[1]);
+                          show(words[2]);
+                          words.subspan(1, 2) );
+                        show(kept.len());
+                        show(kept[0]);
+                        show(kept[1]);
+                        var nodes =
+                        ( var n = Node { value = 11, label = "root".concat("") };
+                          var s = Span.alloc(3, &n);
+                          s[2] <- &Node { value = 22, label = "leaf".concat("") };
+                          s );
+                        show(nodes[0].value);
+                        show(nodes[1].label);
+                        show(nodes[2].value);
+                        show(nodes[2].label);
+                        var grid = Span.alloc(2, Span.alloc<Int32>(3, 5));
+                        grid[1] <- Span.alloc<Int32>(2, 9);
+                        show(grid[0].len());
+                        show(grid[0][2]);
+                        show(grid[1].len());
+                        show(grid[1][1]);
+                        var zero_arc = Span.alloc<Text>(0, "unused".concat("!"));
+                        show(zero_arc.len())
+                        """
+                    ).lstrip(),
+                    declarations="struct Node { value: Int32, label: Text }",
+                )
+            ),
+            "hi!\nbye?\nhi!\n2\nbye?\nhi!\n11\nroot\n22\nleaf\n3\n5\n2\n9\n0\n",
+        )
+        # Span.alloc with 8-byte aligned ARC elements (prefix padding) and Arc.alloc
+        # with align > 16 both preserve alignment and free cleanly.
+        self.assertEqual(
+            run(
+                main_program(
+                    textwrap.dedent(
+                        """
+                        var items = Span.alloc(3, Wide { big = 10000000000, tag = "ok".concat("") });
+                        items[1].big <- 20000000000;
+                        show(items.raw().addr() % 8);
+                        show(items[0].big);
+                        show(items[1].big);
+                        show(items[2].tag);
+                        var c32 = Arc.alloc(40, 32, 0, 0);
+                        show(Arc.payload(c32) % 32);
+                        Arc.release_strong(c32);
+                        var c256 = Arc.alloc(64, 256, 0, 0);
+                        show(Arc.payload(c256) % 256);
+                        Arc.release_strong(c256)
+                        """
+                    ).lstrip(),
+                    declarations=textwrap.dedent(
+                        """
+                        import { prelude.arc { Arc } }
+                        struct Wide { big: Int64, tag: Text }
+                        """
+                    ).lstrip(),
+                )
+            ),
+            "0\n10000000000\n20000000000\nok\n0\n0\n",
+        )
+        # Overflow traps instead of wrapping allocation size.
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(main_program("var s = Span.alloc<Int64>(1073741824, 0); show(s.len())"))
+        # Span.alloc allocates on the heap and is rejected inside `noa`.
+        with self.assertRaises(UserError) as raised:
+            compile_text(
+                "struct Main def bad() noa -> []Int32 = Span.alloc(4, 0) def main() = ()"
+            )
+        self.assertEqual(raised.exception.id, "noa-violation")
+
+    def test_mir_verifier(self) -> None:
+        span_ty = tir.SpanType(tir.INT32)
+        layouts: dict[tir.Type, mir.Layout] = {
+            tir.UNIT: mir.Layout(0, 1, None, False),
+            tir.BOOL: mir.Layout(1, 1, "i32", False),
+            tir.INT32: mir.Layout(4, 4, "i32", False),
+            tir.USIZE: mir.Layout(4, 4, "i32", False),
+            span_ty: mir.Layout(12, 4, None, True),
+        }
+        owned_slot = mir.LocalDecl(0, "s", span_ty, "slot")
+        flag = mir.LocalDecl(1, "cond", tir.BOOL, "scalar")
+        cases: tuple[tuple[str, mir.Function, str], ...] = (
+            (
+                "leak-on-return",
+                mir.Function(
+                    "leak",
+                    (owned_slot,),
+                    (),
+                    None,
+                    tir.UNIT,
+                    (mir.MakeZeroSpan(0, 0), mir.Return(None)),
+                    None,
+                ),
+                "leaked owned locals on return",
+            ),
+            (
+                "double-drop",
+                mir.Function(
+                    "double_drop",
+                    (owned_slot,),
+                    (),
+                    None,
+                    tir.UNIT,
+                    (
+                        mir.MakeZeroSpan(0, 0),
+                        mir.DropVal(0, span_ty),
+                        mir.DropVal(0, span_ty),
+                        mir.Return(None),
+                    ),
+                    None,
+                ),
+                "use/drop of unowned local",
+            ),
+            (
+                "overwrite-owned",
+                mir.Function(
+                    "overwrite",
+                    (owned_slot,),
+                    (),
+                    None,
+                    tir.UNIT,
+                    (
+                        mir.MakeZeroSpan(0, 0),
+                        mir.MakeZeroSpan(0, 0),
+                        mir.DropVal(0, span_ty),
+                        mir.Return(None),
+                    ),
+                    None,
+                ),
+                "overwriting owned local",
+            ),
+            (
+                "branch-mismatch",
+                mir.Function(
+                    "branch_mismatch",
+                    (owned_slot, flag),
+                    (1,),
+                    None,
+                    tir.UNIT,
+                    (
+                        mir.If(
+                            1,
+                            (mir.MakeZeroSpan(0, 0),),
+                            (),
+                        ),
+                        mir.Return(None),
+                    ),
+                    None,
+                ),
+                "branch ownership mismatch",
+            ),
+            (
+                "break-leaks-loop-local",
+                mir.Function(
+                    "break_leak",
+                    (owned_slot,),
+                    (),
+                    None,
+                    tir.UNIT,
+                    (
+                        mir.Loop(
+                            0,
+                            (mir.MakeZeroSpan(0, 0), mir.Break(0)),
+                        ),
+                        mir.Return(None),
+                    ),
+                    None,
+                ),
+                "break 0 ownership mismatch",
+            ),
+        )
+        for label, fn, expected in cases:
+            with self.subTest(case=label), self.assertRaises(InternalError) as raised:
+                mir.verify(mir.Program((fn,), (), (), layouts))
+            self.assertIn(expected, str(raised.exception))
+
 
 #
 # Test helpers
@@ -2029,7 +2271,7 @@ def main_program(body: str, declarations: str = "") -> str:
 
 def compile_text(text: str) -> bytes:
     parsed = parser.Parser().program_from_file("main", parse(text))
-    return wasm.emit(tir.elaborate(parsed, "Main"))
+    return wasm.emit(mir.lower(tir.elaborate(parsed, "Main")))
 
 
 def load_program(files: dict[str, str], entry: str = "app/main.volute") -> bytes:
@@ -2040,7 +2282,7 @@ def load_program(files: dict[str, str], entry: str = "app/main.volute") -> bytes
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(textwrap.dedent(text))
         parsed = parser.Parser().parse_program(root / entry, root / "src")
-        return wasm.emit(tir.elaborate(parsed, "Main"))
+        return wasm.emit(mir.lower(tir.elaborate(parsed, "Main")))
 
 
 def parse(text: str) -> ast.File:

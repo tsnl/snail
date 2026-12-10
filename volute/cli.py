@@ -6,7 +6,7 @@ from pathlib import Path
 from pprint import pformat
 from typing import cast
 
-from . import dist, tir, vocab, wasm
+from . import dist, mir, tir, vocab, wasm
 from .excepts import InternalError, UserError
 from .parser import Parser
 
@@ -43,7 +43,8 @@ def main() -> None:
             output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
         )
         checked = tir.elaborate(parsed, entry)
-        binary = wasm.emit(checked)
+        lowered = mir.lower(checked)
+        binary = wasm.emit(lowered)
         bundle = dist.build(
             binary,
             output,
