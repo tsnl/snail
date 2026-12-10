@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import count
+from pathlib import Path
 from typing import Literal, TypeIs
 
 from . import ast, vocab
@@ -1753,6 +1754,8 @@ class BodyElaborator:
                 return self.conversion(node)
             case ast.FmtExpr():
                 return self.fmt(node)
+            case ast.IncludeStrExpr():
+                return self.include_str(node)
             case ast.ArrayExpr():
                 return self.array(node, expected)
             case ast.RecordExpr():
@@ -2126,6 +2129,31 @@ class BodyElaborator:
         arr = Array(tuple(parts), ArrayType(text_ty, len(parts)))
         span = SpanOf(arr, SpanType(text_ty))
         return Call(join_method, text_impl, (), (), None, (span,), text_ty)
+
+    def include_str(self, node: ast.IncludeStrExpr) -> Build:
+        rel = Path(node.path)
+        if not node.path or rel.is_absolute():
+            raise TypeCheckError(
+                node.loc,
+                "include-failed",
+                f"include_str path must be relative to the source file: {node.path!r}",
+            )
+        target = node.loc.source.path.parent / rel
+        try:
+            text = target.read_bytes().decode("utf-8")
+        except OSError as error:
+            raise TypeCheckError(
+                node.loc,
+                "include-failed",
+                f"cannot read {target}: {error.strerror or error}",
+            ) from None
+        except UnicodeDecodeError as error:
+            raise TypeCheckError(
+                node.loc,
+                "include-failed",
+                f"{target} is not valid UTF-8: {error.reason}",
+            ) from None
+        return self.text_const(text)
 
     def instantiate(
         self,

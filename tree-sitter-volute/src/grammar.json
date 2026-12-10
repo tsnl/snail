@@ -2361,6 +2361,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "include_str_expr"
+        },
+        {
+          "type": "SYMBOL",
           "name": "construction_expr"
         },
         {
@@ -3173,6 +3177,47 @@
                 }
               }
             ]
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "trailing_comma",
+              "content": {
+                "type": "STRING",
+                "value": ","
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ")"
+        }
+      ]
+    },
+    "include_str_expr": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "include_str"
+        },
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "FIELD",
+          "name": "path",
+          "content": {
+            "type": "SYMBOL",
+            "name": "string_literal"
           }
         },
         {
@@ -4414,6 +4459,10 @@
       {
         "type": "STRING",
         "value": "fmt"
+      },
+      {
+        "type": "STRING",
+        "value": "include_str"
       },
       {
         "type": "STRING",

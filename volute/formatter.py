@@ -243,6 +243,10 @@ def format_expr(node: ast.ExprNode) -> str:
                 *(format_expr(a) for a in node.arguments),
             ]
             text = "fmt" + listed("(", items, ")", node.trailing_comma)
+        case ast.IncludeStrExpr():
+            text = "include_str" + listed(
+                "(", [string_literal(node.path)], ")", node.trailing_comma
+            )
         case ast.IndexExpr():
             text = f"{format_expr(node.receiver)}[{format_expr(node.index)}]"
         case ast.MethodCallExpr():

@@ -454,6 +454,24 @@ class FormatterTests(unittest.TestCase):
             self.assertEqual(broken.returncode, 1)
             self.assertIn("invalid-syntax", broken.stderr)
 
+    def test_include_str_formatting(self) -> None:
+        self.assert_formats(
+            """
+            struct Shaders
+              def vs() noa -> Text = include_str( "tri.wgsl" )
+              def fs() noa -> Text = include_str("frag.wgsl",)
+            """,
+            """
+            struct Shaders
+              def vs() noa -> Text = include_str("tri.wgsl")
+
+              def fs() noa -> Text =
+                include_str(
+                  "frag.wgsl",
+                )
+            """,
+        )
+
     def assert_formats(self, raw: str, expected: str) -> None:
         expected = textwrap.dedent(expected).lstrip()
         actual = format_text(textwrap.dedent(raw).lstrip())

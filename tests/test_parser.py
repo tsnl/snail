@@ -102,6 +102,16 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(format_.pieces, ("{a} ", "\n", ""))
         self.assertEqual(len(format_.arguments), 2)
         self.assertTrue(format_.trailing_comma)
+        # `include_str` parses its literal path without reading the filesystem.
+        included = expression('include_str("shaders/tri.wgsl")', ast.IncludeStrExpr)
+        self.assertEqual(included.path, "shaders/tri.wgsl")
+        self.assertFalse(included.trailing_comma)
+        included_comma = expression('include_str("a.wgsl",)', ast.IncludeStrExpr)
+        self.assertEqual(included_comma.path, "a.wgsl")
+        self.assertTrue(included_comma.trailing_comma)
+        for bad in ("include_str()", "include_str(x)", 'include_str("a", "b")'):
+            with self.subTest(bad=bad), self.assertRaises(ParseError):
+                parse_text(f"impl A = def f() = {bad}")
         # Every escape a string has.
         escaped = expression(r'"\n\r\t\0\\\"\u{e9}\u{1F41A}"', ast.StringExpr)
         self.assertEqual(escaped.value, '\n\r\t\0\\"é🐚')
@@ -592,14 +602,16 @@ class ParserTests(unittest.TestCase):
         language = tree_sitter.Language(tree_sitter_volute.language())
         query = tree_sitter.Query(language, text)
         tree = tree_sitter.Parser(language).parse(
-            b"struct A impl A = def f(n: Int32) -> Never = # spin\n loop (n <- n + 1; break)"
+            b'struct A impl A = def f(n: Int32) -> Never = # spin\n (var s = include_str("a.wgsl"); loop (n <- n + 1; break))'
         )
         captures = tree_sitter.QueryCursor(query).captures(tree.root_node)
         spelled = {
             name: {(n.text or b"").decode() for n in nodes}
             for name, nodes in captures.items()
         }
-        self.assertLessEqual({"impl", "def", "loop", "break"}, spelled["keyword"])
+        self.assertLessEqual(
+            {"impl", "def", "include_str", "loop", "break"}, spelled["keyword"]
+        )
         self.assertLessEqual({"<-", "+"}, spelled["operator"])
         self.assertEqual(spelled["comment"], {"# spin"})
         self.assertLessEqual({"Int32", "Never"}, spelled["type.builtin"])

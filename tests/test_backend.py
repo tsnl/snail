@@ -1338,6 +1338,65 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(raised.exception.id, "undefined-operator")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_include_str(self) -> None:
+        files = {
+            "app/main.volute": """\
+                import { gfx.shaders { Shaders } }
+                struct Print
+                  extern def print(text: Text) noa from "volute_runtime__print_utf8"
+                struct Main
+                  def vertex() noa -> Text = include_str("tri.wgsl")
+                  def common() noa -> Text = include_str("../shared/common.wgsl",)
+                  def empty() noa -> Text = include_str("empty.txt")
+                  def main() =
+                    Print::print(Main::vertex());
+                    Print::print(Main::common());
+                    Print::print(Shaders::fragment());
+                    Print::print(fmt("empty={}\\n", Main::empty().len()))
+                """,
+            "app/tri.wgsl": "@vertex\nfn vs() -> @builtin(position) vec4f { return vec4f(0.0); }\n",
+            "app/empty.txt": "",
+            "shared/common.wgsl": "// shared é🐚\n",
+            "src/gfx/shaders.volute": """\
+                export { Shaders }
+                struct Shaders
+                  def fragment() noa -> Text = include_str("frag.wgsl")
+                """,
+            "src/gfx/frag.wgsl": "@fragment\nfn fs() -> @location(0) vec4f { return vec4f(1.0); }\n",
+        }
+        stdout, stderr = run_binary(load_program(files))
+        self.assertEqual(stderr, "")
+        self.assertEqual(
+            stdout,
+            "@vertex\nfn vs() -> @builtin(position) vec4f { return vec4f(0.0); }\n"
+            "// shared é🐚\n"
+            "@fragment\nfn fs() -> @location(0) vec4f { return vec4f(1.0); }\n"
+            "empty=0\n",
+        )
+        for bad_path in ("missing.wgsl", "", "/shader.wgsl", "."):
+            with self.subTest(bad_path=bad_path):
+                with self.assertRaises(UserError) as raised:
+                    load_program(
+                        {
+                            "app/main.volute": (
+                                f'struct Main def main() -> Text = include_str("{bad_path}")'
+                            )
+                        }
+                    )
+                self.assertEqual(raised.exception.id, "include-failed")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bad.bin").write_bytes(b"\xff\xfe")
+            main_path = root / "main.volute"
+            main_path.write_text(
+                'struct Main def main() -> Text = include_str("bad.bin")'
+            )
+            parsed = parser.Parser().parse_program(main_path, root / "src")
+            with self.assertRaises(UserError) as raised:
+                tir.elaborate(parsed, "Main")
+            self.assertEqual(raised.exception.id, "include-failed")
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_bindings_stay_apart(self) -> None:
         # Expressions that start at one place bind locals of one name.
         cases = {
@@ -2616,10 +2675,9 @@ def spell_float(value: float, bits: int) -> str:
     return ("-" if value < 0 else "") + body
 
 
-def run_both(text: str) -> tuple[str, str]:
-    """Build a program for Node with its runtime, run it, and answer `(stdout, stderr)`."""
+def run_binary(binary: bytes) -> tuple[str, str]:
+    """Build a Wasm binary for Node with its runtime, run it, and answer `(stdout, stderr)`."""
     assert NODE is not None
-    binary = compile_text(text)
     with tempfile.TemporaryDirectory() as directory:
         bundle = dist.build(binary, Path(directory) / "main", "nodejs")
         dist.ensure_node_modules(bundle.entry.parent)
@@ -2627,6 +2685,11 @@ def run_both(text: str) -> tuple[str, str]:
             (NODE, str(bundle.entry)), capture_output=True, text=True, check=True
         )
         return result.stdout, result.stderr
+
+
+def run_both(text: str) -> tuple[str, str]:
+    """Build a program for Node with its runtime, run it, and answer `(stdout, stderr)`."""
+    return run_binary(compile_text(text))
 
 
 def run(text: str) -> str:

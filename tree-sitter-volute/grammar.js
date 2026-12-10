@@ -27,7 +27,7 @@ export default grammar({
     reserved: {
         global: _ => [
             "struct", "enum", "self", "trait", "impl", "for", "def", "noa", "var",
-            "export", "import", "derive", "fmt",
+            "export", "import", "derive", "fmt", "include_str",
             "match", "with", "and", "or",
             "if", "then", "else", "true", "false", "extern", "from",
             "while", "do", "loop", "break", "continue",
@@ -337,6 +337,7 @@ export default grammar({
             $.paren_expr,
             $.conversion_expr,
             $.fmt_expr,
+            $.include_str_expr,
             $.construction_expr,
             $.case_expr,
             $.index_expr,
@@ -438,6 +439,16 @@ export default grammar({
             "(",
             field("format", $.string_literal),
             repeat(seq(",", field("argument", $._value_expr))),
+            optional(field("trailing_comma", ",")),
+            ")",
+        ),
+
+        // `include_str("shader.wgsl")`: the UTF-8 text of a file relative to
+        // the including source file, loaded when the program is compiled.
+        include_str_expr: $ => seq(
+            "include_str",
+            "(",
+            field("path", $.string_literal),
             optional(field("trailing_comma", ",")),
             ")",
         ),

@@ -421,6 +421,13 @@ class Builder:
                     arguments=self.exprs(node, "argument"),
                     trailing_comma=self.trailing(node),
                 )
+            case "include_str_expr":
+                path_node = self.required(node, "path")
+                return ast.IncludeStrExpr(
+                    loc=loc,
+                    path=self.string(self.text(path_node), self.loc(path_node)),
+                    trailing_comma=self.trailing(node),
+                )
             case "construction_expr":
                 return ast.ConstructionExpr(
                     loc=loc,
