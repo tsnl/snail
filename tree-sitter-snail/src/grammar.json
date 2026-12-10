@@ -3834,10 +3834,19 @@
           "members": [
             {
               "type": "FIELD",
-              "name": "self_ref",
+              "name": "self_kind",
               "content": {
-                "type": "STRING",
-                "value": "&"
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "&"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "*"
+                  }
+                ]
               }
             },
             {

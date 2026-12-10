@@ -17,6 +17,7 @@ __all__ = [
     "OptLevel",
     "PrimitiveType",
     "PtrKind",
+    "SelfKind",
     "Target",
     "UnaryOperator",
     "binary_result",
@@ -53,6 +54,8 @@ type PrimitiveType = Literal[
 type UnaryOperator = Literal["+", "-", "!", "~", "&", "^", "*"]
 
 type PtrKind = Literal["strong", "weak", "raw"]
+
+type SelfKind = Literal["value", "strong", "raw"]
 
 type BinaryOperator = Literal[
     "or",

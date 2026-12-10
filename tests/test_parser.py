@@ -246,7 +246,7 @@ class ParserTests(unittest.TestCase):
         method = expect(file.definitions[1], ast.Impl).def_list[0]
         self.assertEqual([f.name for f in method.formals], ["V"])
         self.assertFalse(method.formals_trailing_comma)
-        self.assertTrue(method.has_self)
+        self.assertEqual(method.self_kind, "value")
         for text in (
             "for T struct Box",
             "for (T) struct Box",
@@ -275,10 +275,10 @@ class ParserTests(unittest.TestCase):
         box = expect(file.definitions[0], ast.Struct)
         self.assertFalse(box.formals_trailing_comma)
         instance, static = expect(file.definitions[1], ast.Impl).def_list
-        self.assertTrue(instance.has_self)
+        self.assertEqual(instance.self_kind, "value")
         self.assertEqual(instance.params, ())
         self.assertTrue(instance.params_trailing_comma)
-        self.assertFalse(static.has_self)
+        self.assertIsNone(static.self_kind)
         self.assertEqual(len(static.params), 1)
         for text in (
             "module M =",
@@ -581,7 +581,7 @@ class ParserTests(unittest.TestCase):
         file = parse_text("trait I = def f(self) -> Int32 def g(self, x: Int32) = x")
         trait = expect(file.definitions[0], ast.Trait)
         abstract, concrete = trait.body
-        self.assertTrue(abstract.has_self)
+        self.assertEqual(abstract.self_kind, "value")
         self.assertIsNone(abstract.body)
         self.assertIsNotNone(concrete.body)
 
@@ -810,6 +810,7 @@ class ParserTests(unittest.TestCase):
             impl Node =
               def bump(&self, by: Int32) = *(&self.value) <- value + by
               def weak(&self) -> ^Node = ^self
+              def shift(*self, by: Int32) = self.value <- value + by
             """)
         )
         node = expect(file.definitions[0], ast.Struct)
@@ -819,8 +820,9 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(fields["parent"], ast.PtrType).kind, "weak")
         self.assertEqual(expect(fields["raw"], ast.PtrType).kind, "raw")
         impl = expect(file.definitions[1], ast.Impl)
-        self.assertTrue(impl.def_list[0].has_self)
-        self.assertTrue(impl.def_list[0].self_ref)
+        self.assertEqual(impl.def_list[0].self_kind, "strong")
+        self.assertEqual(impl.def_list[1].self_kind, "strong")
+        self.assertEqual(impl.def_list[2].self_kind, "raw")
         assign = expect(impl.def_list[0].body, ast.AssignExpr)
         self.assertEqual(expect(assign.target, ast.UnaryExpr).operator, "*")
         self.assertEqual(expect(impl.def_list[1].body, ast.UnaryExpr).operator, "^")

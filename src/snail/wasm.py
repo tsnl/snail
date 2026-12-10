@@ -522,12 +522,8 @@ class Compiler:
         ret_ptr_local = 0 if res_lay.is_aggregate else None
 
         param_types: list[tir.Type] = []
-        if method.has_self:
-            param_types.append(
-                tir.PtrType("strong", spec.receiver)
-                if method.self_ref
-                else spec.receiver
-            )
+        if method.self_kind is not None:
+            param_types.append(tir.self_param_type(method.self_kind, spec.receiver))
         param_types.extend(tir.substitute(p_type, env) for _, p_type in method.params)
 
         param_entries: list[tuple[int, tir.Type, int | None]] = []
@@ -568,6 +564,7 @@ class Compiler:
             param_count=len(params),
             locals_map={},
             escaped=method.escaped,
+            addressed=method.addressed,
         )
         parts = em.emit_function(param_entries, method.body, res_lay, ret_ptr_local)
         self.defined.append(
@@ -714,6 +711,7 @@ class FnEmitter:
     param_count: int
     locals_map: dict[int, LocalSlot]
     escaped: frozenset[int]
+    addressed: frozenset[int] = frozenset()
     buf: CodeBuf = field(default_factory=CodeBuf)
     extra_locals: list[ValType] = field(default_factory=list)
     labels: list[str] = field(default_factory=list)
@@ -777,6 +775,13 @@ class FnEmitter:
                 self.buf.copy_mem(payload, src_local, lay.size)
         return ctrl_loc
 
+    def _spill_scalar(self, ty: tir.Type, lay: Layout, scalar_loc: int) -> MemSlot:
+        slot_loc = self.alloc_slot(lay.size, lay.align)
+        self.buf.local_get(slot_loc)
+        self.buf.local_get(scalar_loc)
+        self._store_scalar(ty)
+        return MemSlot(slot_loc)
+
     def _bind_param(self, pid: int, p_ty: tir.Type, wasm_idx: int | None) -> None:
         p_lay = self.compiler.layout_of(p_ty)
         if pid in self.escaped:
@@ -785,8 +790,10 @@ class FnEmitter:
             self.scope_drops.append((p_ty, ctrl_loc, True))
         elif wasm_idx is None:
             self.locals_map[pid] = ZeroSlot()
-        elif p_lay.scalar is not None:
+        elif p_lay.scalar is not None and pid not in self.addressed:
             self.locals_map[pid] = ScalarSlot(wasm_idx)
+        elif p_lay.scalar is not None:
+            self.locals_map[pid] = self._spill_scalar(p_ty, p_lay, wasm_idx)
         else:
             self.locals_map[pid] = MemSlot(wasm_idx)
             if p_lay.has_arc:
@@ -1016,6 +1023,10 @@ class FnEmitter:
         mark: int | None = None,
     ) -> None:
         lay = self.compiler.layout_of(concrete)
+        if lay.zero_size:
+            if mark is not None:
+                self._pop_drops(mark)
+            return
         if lay.scalar is not None:
             self.buf.local_get(addr_loc)
             self._load_scalar(concrete)
@@ -1109,8 +1120,14 @@ class FnEmitter:
                     self.buf.i32_const(recv_ty.length)
                     self.buf.local_set(len_loc)
                     self.buf.store_words(dst_loc, data_loc, len_loc, ctrl_loc)
-            case tir.Deref() | tir.FieldExpr() | tir.Index():
+            case tir.RawAddrOf():
+                raise InternalError("RawAddrOf only appears as a call receiver")
+            case tir.Deref() | tir.PlaceField() | tir.PlaceIndex() | tir.SpanIndex():
                 self._emit_place_read(node, dst_loc)
+            case tir.FieldExpr(receiver=receiver, index=index):
+                self._emit_field_read(receiver, index, node.type, dst_loc)
+            case tir.Index(receiver=receiver, index=index):
+                self._emit_index_read(receiver, index, node.type, dst_loc)
             case tir.Tag(subject=subject):
                 self._emit_tag(subject)
             case tir.CaseField(subject=subject, tag=tag, index=index):
@@ -1177,8 +1194,10 @@ class FnEmitter:
             self.scope_drops.append((local_ty, ctrl_loc, True))
         elif held is None:
             self.locals_map[local.id] = ZeroSlot()
-        elif lay.scalar is not None:
+        elif lay.scalar is not None and local.id not in self.addressed:
             self.locals_map[local.id] = ScalarSlot(held)
+        elif lay.scalar is not None:
+            self.locals_map[local.id] = self._spill_scalar(local_ty, lay, held)
         else:
             self.locals_map[local.id] = MemSlot(held)
         self._emit(rest, dst_loc)
@@ -1191,9 +1210,7 @@ class FnEmitter:
     # Place addressing, assignment, and interior ARC pointers
     #
 
-    def _emit_set(
-        self, target: tir.Local | tir.FieldExpr | tir.Index | tir.Deref, value: tir.Expr
-    ) -> None:
+    def _emit_set(self, target: tir.Place, value: tir.Expr) -> None:
         target_ty = self.sub(target.type)
         lay = self.compiler.layout_of(target_ty)
         if isinstance(target, tir.Local):
@@ -1224,15 +1241,45 @@ class FnEmitter:
         self._pop_drops(mark)
 
     def _emit_place_read(
-        self, node: tir.Deref | tir.FieldExpr | tir.Index, dst_loc: int | None
+        self,
+        node: tir.Deref | tir.PlaceField | tir.PlaceIndex | tir.SpanIndex,
+        dst_loc: int | None,
     ) -> None:
-        concrete = self.sub(node.type)
         mark = len(self.scope_drops)
         addr_loc = self._emit_place_addr(node)
-        if self.compiler.layout_of(concrete).zero_size:
-            self._pop_drops(mark)
-            return
-        self._read_from_addr(concrete, addr_loc, dst_loc, mark=mark)
+        self._read_from_addr(self.sub(node.type), addr_loc, dst_loc, mark=mark)
+
+    def _emit_field_read(
+        self,
+        receiver: tir.Expr,
+        index: int,
+        field_ty: tir.Type,
+        dst_loc: int | None,
+    ) -> None:
+        recv_ty = self.sub(receiver.type)
+        recv_lay = self.compiler.layout_of(recv_ty)
+        mark = len(self.scope_drops)
+        base = self._emit_rvalue_addr(receiver, recv_ty, recv_lay)
+        addr = self._add_offset(base, recv_lay.field_offsets[index])
+        self._read_from_addr(self.sub(field_ty), addr, dst_loc, mark=mark)
+
+    def _emit_index_read(
+        self,
+        receiver: tir.Expr,
+        index: tir.Expr,
+        elem_ty: tir.Type,
+        dst_loc: int | None,
+    ) -> None:
+        recv_ty = self.sub(receiver.type)
+        assert isinstance(recv_ty, tir.ArrayType)
+        recv_lay = self.compiler.layout_of(recv_ty)
+        mark = len(self.scope_drops)
+        base = self._emit_rvalue_addr(receiver, recv_ty, recv_lay)
+        idx_loc = self._eval_i32(index)
+        self._emit_bounds_check(idx_loc, recv_ty.length)
+        stride = self.compiler.layout_of(recv_ty.element).stride
+        addr = self._index_addr(base, idx_loc, stride) if stride else base
+        self._read_from_addr(self.sub(elem_ty), addr, dst_loc, mark=mark)
 
     def _emit_span_index(
         self,
@@ -1260,9 +1307,7 @@ class FnEmitter:
         addr = self._index_addr(base, idx_loc, stride) if stride else base
         return addr, span_tmp
 
-    def _emit_place_addr(
-        self, node: tir.Local | tir.FieldExpr | tir.Index | tir.Deref
-    ) -> int:
+    def _emit_place_addr(self, node: tir.Place) -> int:
         match node:
             case tir.Local(id=local_id):
                 match self.locals_map[local_id]:
@@ -1285,31 +1330,29 @@ class FnEmitter:
                 addr = self.alloc_local("i32")
                 self.buf.load_into(addr, tmp, 0)
                 return addr
-            case tir.FieldExpr(receiver=receiver, index=index):
+            case tir.PlaceField(receiver=receiver, index=index):
                 recv_ty = self.sub(receiver.type)
                 recv_lay = self.compiler.layout_of(recv_ty)
-                base = self._emit_aggregate_addr(receiver, recv_ty, recv_lay)
+                base = self._emit_place_addr(receiver)
                 return self._add_offset(base, recv_lay.field_offsets[index])
-            case tir.Index(receiver=receiver, index=index):
+            case tir.PlaceIndex(receiver=receiver, index=index):
                 recv_ty = self.sub(receiver.type)
-                if isinstance(recv_ty, tir.SpanType):
-                    addr, _ = self._emit_span_index(receiver, recv_ty, index)
-                    return addr
                 assert isinstance(recv_ty, tir.ArrayType)
                 recv_lay = self.compiler.layout_of(recv_ty)
-                if recv_lay.zero_size:
-                    self._emit_drop(receiver)
-                    self._emit_bounds_check(self._eval_i32(index), recv_ty.length)
-                    return self.alloc_local("i32")
-                base = self._emit_aggregate_addr(receiver, recv_ty, recv_lay)
+                base = self._emit_place_addr(receiver)
                 idx_loc = self._eval_i32(index)
                 self._emit_bounds_check(idx_loc, recv_ty.length)
+                if recv_lay.zero_size:
+                    return self.alloc_local("i32")
                 stride = self.compiler.layout_of(recv_ty.element).stride
                 return self._index_addr(base, idx_loc, stride)
+            case tir.SpanIndex(receiver=receiver, index=index):
+                recv_ty = self.sub(receiver.type)
+                assert isinstance(recv_ty, tir.SpanType)
+                addr, _ = self._emit_span_index(receiver, recv_ty, index)
+                return addr
 
-    def _emit_aggregate_addr(self, expr: tir.Expr, ty: tir.Type, lay: Layout) -> int:
-        if isinstance(expr, tir.Local | tir.FieldExpr | tir.Index | tir.Deref):
-            return self._emit_place_addr(expr)
+    def _emit_rvalue_addr(self, expr: tir.Expr, ty: tir.Type, lay: Layout) -> int:
         if lay.zero_size:
             self._emit_drop(expr)
             return self.alloc_local("i32")
@@ -1318,6 +1361,11 @@ class FnEmitter:
         if lay.has_arc:
             self.scope_drops.append((ty, tmp, False))
         return tmp
+
+    def _emit_aggregate_addr(self, expr: tir.Expr, ty: tir.Type, lay: Layout) -> int:
+        if tir.is_place(expr):
+            return self._emit_place_addr(expr)
+        return self._emit_rvalue_addr(expr, ty, lay)
 
     def _is_strong_ptr(self, type_: tir.Type) -> bool:
         ty = self.sub(type_)
@@ -1340,27 +1388,32 @@ class FnEmitter:
                 self.buf.load_into(data_loc, tmp, 0)
                 self.buf.load_into(ctrl_loc, tmp, 4)
                 return data_loc, ctrl_loc
-            case tir.FieldExpr(receiver=r, index=index):
+            case tir.PlaceField(receiver=r, index=index):
                 inner = self._try_arc_place(r)
                 if inner is None:
                     return None
                 off = self.layout_of(r.type).field_offsets[index]
                 return self._add_offset(inner[0], off), inner[1]
-            case tir.Index(receiver=r, index=index):
+            case tir.SpanIndex(receiver=r, index=index):
                 r_ty = self.sub(r.type)
-                if isinstance(r_ty, tir.SpanType):
-                    addr, span_tmp = self._emit_span_index(
-                        r, r_ty, index, retain_span=False
-                    )
-                    ctrl_loc = self.alloc_local("i32")
-                    self.buf.load_into(ctrl_loc, span_tmp, 8)
-                    return addr, ctrl_loc
+                assert isinstance(r_ty, tir.SpanType)
+                addr, span_tmp = self._emit_span_index(
+                    r, r_ty, index, retain_span=False
+                )
+                ctrl_loc = self.alloc_local("i32")
+                self.buf.load_into(ctrl_loc, span_tmp, 8)
+                return addr, ctrl_loc
+            case tir.PlaceIndex(receiver=r, index=index):
+                r_ty = self.sub(r.type)
                 assert isinstance(r_ty, tir.ArrayType)
                 inner = self._try_arc_place(r)
                 if inner is None:
                     return None
+                mark = len(self.scope_drops)
+                self.scope_drops.append((tir.UNIT, inner[1], True))
                 idx_loc = self._eval_i32(index)
                 self._emit_bounds_check(idx_loc, r_ty.length)
+                del self.scope_drops[mark:]
                 stride = self.compiler.layout_of(r_ty.element).stride
                 return self._index_addr(inner[0], idx_loc, stride), inner[1]
             case _:
@@ -1372,10 +1425,8 @@ class FnEmitter:
         if found is not None:
             return found
         concrete = self.sub(node.type)
-        ctrl_loc = self._arc_alloc(concrete)
-        data_loc = self._add_offset(ctrl_loc, ARC_HEADER_SIZE)
-        self._emit_into(node, concrete, data_loc)
-        return data_loc, ctrl_loc
+        ctrl_loc = self._box_into_arc(concrete, self._eval_held(node, concrete))
+        return self._add_offset(ctrl_loc, ARC_HEADER_SIZE), ctrl_loc
 
     #
     # Enums, aggregates, arrays, spans, strings, calls
@@ -1487,21 +1538,26 @@ class FnEmitter:
             Spec(method, impl, receiver_ty, impl_args, method_args)
         )
         is_extern = method.body is None
-        all_args = (
-            (node.receiver, *node.arguments)
-            if node.receiver is not None
-            else node.arguments
-        )
-        mark = len(self.scope_drops)
+        borrow_mark = len(self.scope_drops)
         arg_locals: list[int] = []
-        for arg in all_args:
+        if isinstance(node.receiver, tir.RawAddrOf):
+            arg_locals.append(self._emit_place_addr(node.receiver.target))
+            remaining_args = node.arguments
+        else:
+            remaining_args = (
+                (node.receiver, *node.arguments)
+                if node.receiver is not None
+                else node.arguments
+            )
+        arg_mark = len(self.scope_drops)
+        for arg in remaining_args:
             held = self._eval_held(arg, self.sub(arg.type), track_drop=True)
             if held is not None:
                 arg_locals.append(held)
 
         # Normal Snail callees take ownership of aggregate args; externs do not.
         if not is_extern:
-            del self.scope_drops[mark:]
+            del self.scope_drops[arg_mark:]
 
         if dst_loc is not None:
             self.buf.local_get(dst_loc)
@@ -1509,8 +1565,10 @@ class FnEmitter:
             self.buf.local_get(loc)
         self.buf.call(name)
 
-        if is_extern:
-            self._pop_drops(mark, keep_scalar=self.layout_of(node.type).scalar)
+        if node.type == tir.NEVER:
+            del self.scope_drops[borrow_mark:]
+        else:
+            self._pop_drops(borrow_mark, keep_scalar=self.layout_of(node.type).scalar)
 
     #
     # Primitive instruction & memory helpers

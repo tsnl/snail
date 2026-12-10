@@ -1559,6 +1559,153 @@ class BackendTests(unittest.TestCase):
             """)
         self.assertEqual(execute(compile_text(aligned)), "5")
 
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_places_and_raw_self(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Point { x: Int32, y: Int32 }
+              def shift(&self, dx: Int32) = self.x <- x + dx
+              def move_raw(*self, dx: Int32, dy: Int32) noa =
+                self.x <- x + dx;
+                self.y <- y + dy
+              def move_and_sum(*self, dx: Int32, dy: Int32) -> Int32 =
+                self.x <- x + dx;
+                self.y <- y + dy;
+                x + y
+            struct Line { start: Point, end: Point }
+            struct Marker
+              def touch(*self) -> Int32 = 42
+            struct Boxed { arr: [2]Point }
+            struct Node { value: Int32, next: Option<&Node> }
+            trait Inc =
+              def inc(*self)
+              def inc_twice(*self) =
+                self.inc();
+                self.inc()
+            impl Int32: Inc =
+              def inc(*self) = *self <- *self + 1
+            impl Point: Inc =
+              def inc(*self) =
+                self.x <- x + 1;
+                self.y <- y + 1
+            struct Helpers
+              def make_val(x: Int32, y: Int32) -> Point = Point { x = x, y = y }
+              def make_ptr(x: Int32, y: Int32) -> &Point = &Point { x = x, y = y }
+              def make_arr() -> [2]Int32 = [10, 20]
+              def noa_shift(x: Int32, y: Int32) noa -> Int32 =
+                var p = Point { x = x, y = y };
+                p.move_raw(3, 4);
+                p.x + p.y
+              def bump_param(n: Int32) -> Int32 =
+                n.inc();
+                n
+              def twice<T: Inc>(x: T) -> T =
+                x.inc_twice();
+                x
+              def twice_raw<T: Inc>(x: *T) = x.inc_twice()
+            """)
+        cases = {
+            # Parenthesized places and computed pointer/span places.
+            'var n = 1; (n) <- 10; var p = &2; (*p) <- 20; var pt = Point { x = 1, y = 2 }; (pt.x) <- 30; var a = [1, 2]; ((a)[0]) <- 40; show(fmt("{} {} {} {}", n, *p, pt.x, a[0]))': "10 20 30 40\n",
+            'var p1 = &Point { x = 1, y = 2 }; var p2 = &Point { x = 3, y = 4 }; (if false then p1 else p2).x <- 99; show(fmt("{} {}", p1.x, p2.x))': "1 99\n",
+            'var a = [1, 2, 3]; a.span()[1] <- 22; var s = a.span(); s.subspan(1, 2)[1] <- 33; show(fmt("{} {} {}", a[0], a[1], a[2]))': "1 22 33\n",
+            # Rvalue field and array reads still work (and drop temporaries cleanly).
+            "show(Point { x = 10, y = 20 }.y)": "20\n",
+            "show(Helpers.make_val(3, 4).x)": "3\n",
+            "show([10, 20, 30][2])": "30\n",
+            "show(Helpers.make_arr()[1])": "20\n",
+            "show((if true then Point { x = 1, y = 2 } else Point { x = 3, y = 4 }).x)": "1\n",
+            "show(Node { value = 7, next = Option.Some { value = &Node { value = 8, next = Option.None } } }.value)": "7\n",
+            "show(*([&10, &20][1]))": "20\n",
+            # `*self` mutates locals, fields, arrays, spans, `&T`, temporary `&T`, and `*T`.
+            'var p = Point { x = 1, y = 2 }; p.move_raw(3, 4); show(fmt("{} {}", p.x, p.y))': "4 6\n",
+            'var l = Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; l.end.move_raw(5, 6); show(fmt("{} {}", l.end.x, l.end.y))': "6 8\n",
+            'var b = Boxed { arr = [Point { x = 1, y = 2 }, Point { x = 3, y = 4 }] }; b.arr[1].move_raw(10, 20); show(fmt("{} {}", b.arr[1].x, b.arr[1].y))': "13 24\n",
+            'var a = [Point { x = 1, y = 2 }]; var s = a.span(); s[0].move_raw(5, 5); show(fmt("{} {}", a[0].x, a[0].y))': "6 7\n",
+            'var p = &Point { x = 1, y = 2 }; p.move_raw(3, 4); show(fmt("{} {}", p.x, p.y))': "4 6\n",
+            "show(Helpers.make_ptr(3, 4).move_and_sum(2, 1))": "10\n",
+            'var p = &Point { x = 1, y = 2 }; var r = p.raw(); r.move_raw(10, 20); (*r).move_raw(1, 2); show(fmt("{} {}", p.x, p.y))': "12 24\n",
+            'var l = &Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; var r = l.raw(); r.end.move_raw(5, 6); show(fmt("{} {}", l.end.x, l.end.y))': "6 8\n",
+            # `*self` on scalar locals/params, both addressed and escaped, generics, traits, and zero-sized structs.
+            "var n = 5; n.inc(); Inc.inc(n); show(n)": "7\n",
+            "show(Helpers.bump_param(10))": "11\n",
+            'var n = 5; var p = &n; n.inc(); show(fmt("{} {}", n, *p))': "6 6\n",
+            'var p = Helpers.twice(Point { x = 1, y = 2 }); show(fmt("{} {} {}", Helpers.twice(10), p.x, p.y))': "12 3 4\n",
+            'var n = &10; Helpers.twice_raw(n.raw()); var p = &Point { x = 1, y = 2 }; Helpers.twice_raw(p.raw()); show(fmt("{} {} {}", *n, p.x, p.y))': "12 3 4\n",
+            "var m = Marker {}; show(m.touch())": "42\n",
+            # `*self` works inside `noa` on stack locals with zero heap allocation.
+            "show(Helpers.noa_shift(1, 2))": "10\n",
+            # Early `break` inside `&(...)` or `&a[...]` leaks nothing.
+            "var i = 0; loop (var _ = &(if i == 0 then break else 42); i <- i + 1); show(i)": "0\n",
+            "var a = [1, 2, 3]; var _ = &a; var i = 0; loop (var _ = &a[if i == 0 then break else 0]; i <- i + 1); show(i)": "0\n",
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(run(main_program(body, declarations)), expected)
+
+        # Verify `*self` on a local puts it in `addressed`, NOT `escaped` (no ARC promotion).
+        raw_program = main_program(
+            "var p = Point { x = 1, y = 2 }; p.move_raw(3, 4); show(p.x)",
+            declarations,
+        )
+        elaborated = tir.elaborate(
+            parser.Parser().program_from_file("main", parse(raw_program)), "Main"
+        )
+        self.assertEqual(elaborated.entry.escaped, frozenset())
+        self.assertTrue(elaborated.entry.addressed)
+
+        failures = {
+            # Non-place writes are rejected instead of mutating temporaries.
+            "Point { x = 1, y = 2 }.x <- 5": "not-assignable",
+            "Helpers.make_val(1, 2).x <- 5": "not-assignable",
+            "[1, 2, 3][0] <- 99": "not-assignable",
+            "Helpers.make_arr()[0] <- 99": "not-assignable",
+            "var p1 = Point { x = 1, y = 2 }; var p2 = Point { x = 3, y = 4 }; (if true then p1 else p2).x <- 5": "not-assignable",
+            "var a = [1, 2]; var b = [3, 4]; (if true then a else b)[0] <- 9": "not-assignable",
+            "var x = 1; (var y = 2; x) <- 3": "not-assignable",
+            "var x = 1; ((); x) <- 3": "not-assignable",
+            "() <- ()": "not-assignable",
+            # `*self` and `&self` reject rvalues; `&self` also rejects raw pointers.
+            "Point { x = 1, y = 2 }.move_raw(1, 1)": "not-assignable",
+            "Helpers.make_val(1, 2).move_raw(1, 1)": "not-assignable",
+            "Point { x = 1, y = 2 }.shift(1)": "not-assignable",
+            "Helpers.make_val(1, 2).shift(1)": "not-assignable",
+            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); r.shift(1)": "receiver-mismatch",
+            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); (*r).shift(1)": "receiver-mismatch",
+            "var l = &Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; var r = l.raw(); r.end.shift(1)": "receiver-mismatch",
+        }
+        for body, id_ in failures.items():
+            with self.subTest(body=body), self.assertRaises(UserError) as raised:
+                compile_text(main_program(body, declarations))
+            self.assertEqual(raised.exception.id, id_)
+
+        # Bare field in parentheses, `*self` calling `&self`, and trait self-kind mismatches.
+        bad_decls = (
+            (
+                "struct P { x: Int32 } def reset(self) = (x) <- 0",
+                "not-assignable",
+            ),
+            (
+                "struct P { x: Int32 } def a(&self) = self.x <- 1 def b(*self) = self.a()",
+                "receiver-mismatch",
+            ),
+            (
+                "trait Tr = def f(*self) struct S impl S: Tr = def f(&self) = ()",
+                "signature-mismatch",
+            ),
+            (
+                "trait Tr = def f(*self) struct S impl S: Tr = def f(self) = ()",
+                "signature-mismatch",
+            ),
+            (
+                "trait Tr = def f(&self) struct S impl S: Tr = def f(*self) = ()",
+                "signature-mismatch",
+            ),
+        )
+        for decl, id_ in bad_decls:
+            with self.subTest(decl=decl), self.assertRaises(UserError) as raised:
+                compile_text(main_program("()", decl))
+            self.assertEqual(raised.exception.id, id_)
+
 
 #
 # Test helpers

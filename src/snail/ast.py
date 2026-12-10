@@ -183,8 +183,7 @@ class Field(BaseNode):
 @dataclass(frozen=True, kw_only=True)
 class Def(BaseNode):
     link_name: str | None = None
-    has_self: bool = False
-    self_ref: bool = False
+    self_kind: vocab.SelfKind | None = None
     noa: bool = False
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False

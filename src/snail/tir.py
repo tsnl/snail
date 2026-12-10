@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import count
-from typing import Literal
+from typing import Literal, TypeIs
 
 from . import ast, vocab
 from .excepts import InternalError, TypeCheckError, UserError
@@ -50,12 +50,17 @@ __all__ = [
     "MethodDecl",
     "Module",
     "ParamType",
+    "Place",
+    "PlaceField",
+    "PlaceIndex",
     "PrimitiveType",
     "Program",
     "PtrType",
+    "RawAddrOf",
     "RecordType",
     "Seq",
     "Set",
+    "SpanIndex",
     "SpanOf",
     "SpanType",
     "StructDecl",
@@ -73,10 +78,12 @@ __all__ = [
     "elaborate",
     "fields_of",
     "free_params",
+    "is_place",
     "map_types",
     "match_impl",
     "record_type",
     "resolve_trait_impl",
+    "self_param_type",
     "substitute",
     "unify",
 ]
@@ -292,6 +299,16 @@ def fields_of(type_: Type) -> tuple[Field, ...]:
             return ()
 
 
+def is_place(expr: Expr) -> TypeIs[Place]:
+    return isinstance(expr, Local | Deref | PlaceField | PlaceIndex | SpanIndex)
+
+
+def self_param_type(self_kind: vocab.SelfKind, receiver: Type) -> Type:
+    if self_kind in ("strong", "raw"):
+        return PtrType(self_kind, receiver)
+    return receiver
+
+
 def cases_of(type_: EnumType) -> tuple[tuple[str, int, tuple[Field, ...]], ...]:
     env = dict(zip(type_.decl.formals, type_.args, strict=True))
     return tuple(
@@ -387,19 +404,20 @@ class MethodDecl:
     module: Module
     owner: ImplDecl | TraitDecl
     formals: tuple[ParamType, ...]
-    has_self: bool
+    self_kind: vocab.SelfKind | None
     self_type: Type
     params: tuple[tuple[str, Type], ...]
     result: Type
-    self_ref: bool = False
     noa: bool = False
     link_name: str | None = None
     body: Expr | None = None
     escaped: frozenset[int] = frozenset()
+    addressed: frozenset[int] = frozenset()
 
     @property
     def self_param_type(self) -> Type:
-        return PtrType("strong", self.self_type) if self.self_ref else self.self_type
+        assert self.self_kind is not None
+        return self_param_type(self.self_kind, self.self_type)
 
 
 type Decl = StructDecl | EnumDecl | TraitDecl
@@ -470,6 +488,11 @@ type Type = (
 )
 
 PTR_PREFIXES: Mapping[vocab.PtrKind, str] = {"strong": "&", "weak": "^", "raw": "*"}
+SELF_SPELLING: Mapping[vocab.SelfKind, str] = {
+    "value": "self",
+    "strong": "&self",
+    "raw": "*self",
+}
 
 BOOL = PrimitiveType("Bool")
 INT32 = PrimitiveType("Int32")
@@ -548,8 +571,38 @@ class Unreachable:
 
 
 @dataclass(frozen=True)
+class Deref:
+    operand: Expr
+    type: Type
+
+
+@dataclass(frozen=True)
+class PlaceField:
+    receiver: Place
+    index: int
+    type: Type
+
+
+@dataclass(frozen=True)
+class PlaceIndex:
+    receiver: Place
+    index: Expr
+    type: Type
+
+
+@dataclass(frozen=True)
+class SpanIndex:
+    receiver: Expr
+    index: Expr
+    type: Type
+
+
+type Place = Local | Deref | PlaceField | PlaceIndex | SpanIndex
+
+
+@dataclass(frozen=True)
 class Set:
-    target: Local | FieldExpr | Index | Deref
+    target: Place
     value: Expr
     type: Type = field(default=UNIT, init=False)
 
@@ -567,9 +620,9 @@ class SpanOf:
 
 
 @dataclass(frozen=True)
-class Deref:
-    operand: Expr
-    type: Type
+class RawAddrOf:
+    target: Place
+    type: PtrType
 
 
 @dataclass(frozen=True)
@@ -663,7 +716,7 @@ class TraitCall:
 
 
 type Expr = (
-    Local
+    Place
     | Const
     | Unit
     | Var
@@ -675,7 +728,7 @@ type Expr = (
     | Set
     | AddrOf
     | SpanOf
-    | Deref
+    | RawAddrOf
     | FieldExpr
     | Tag
     | CaseField
@@ -1077,7 +1130,7 @@ class Elaborator:
                 module=impl.module,
                 owner=impl,
                 formals=(),
-                has_self=True,
+                self_kind="value",
                 self_type=impl.target,
                 params=(("other", impl.target),),
                 result=BOOL,
@@ -1161,11 +1214,10 @@ class Elaborator:
             module=module,
             owner=owner,
             formals=formals,
-            has_self=node.has_self,
+            self_kind=node.self_kind,
             self_type=self_type,
             params=tuple(params_map.items()),
             result=result,
-            self_ref=node.self_ref,
             noa=node.noa,
             link_name=node.link_name,
         )
@@ -1178,8 +1230,7 @@ class Elaborator:
     ) -> None:
         assert impl.trait is not None
         ok = (
-            written.has_self == required.has_self
-            and written.self_ref == required.self_ref
+            written.self_kind == required.self_kind
             and (written.noa or not required.noa)
             and len(written.formals) == len(required.formals)
             and len(written.params) == len(required.params)
@@ -1202,8 +1253,14 @@ class Elaborator:
         if ok:
             return
         env_display: dict[ParamType, Type] = {impl.trait.self_param: impl.target}
+        self_prefix = (
+            () if required.self_kind is None else (SELF_SPELLING[required.self_kind],)
+        )
         spelled = ", ".join(
-            describe(substitute(ty, env_display)) for _, ty in required.params
+            (
+                *self_prefix,
+                *(describe(substitute(ty, env_display)) for _, ty in required.params),
+            )
         )
         result = describe(substitute(required.result, env_display))
         noa_part = " noa" if required.noa else ""
@@ -1225,12 +1282,12 @@ class Elaborator:
             )
             ids = count()
             values: dict[str, Expr] = {}
-            if method.has_self:
+            if method.self_kind is not None:
                 self_local = Local(next(ids), "self", method.self_param_type)
-                bare_recv = auto_deref(self_local)
+                bare_recv = auto_deref_place(self_local)
                 if isinstance(bare_recv.type, StructType):
                     for idx, f in enumerate(fields_of(bare_recv.type)):
-                        values[f.name] = FieldExpr(bare_recv, idx, f.type)
+                        values[f.name] = PlaceField(bare_recv, idx, f.type)
                 values["self"] = self_local
             for p_name, p_type in method.params:
                 values[p_name] = Local(next(ids), p_name, p_type)
@@ -1239,6 +1296,7 @@ class Elaborator:
             )
             method.body = body_el.check(ast_def.body, method.result)
             method.escaped = frozenset(body_el.escaped)
+            method.addressed = frozenset(body_el.addressed)
         for impl, decl in self.derived_eq:
             self._elaborate_derived_eq(impl, decl)
 
@@ -1264,7 +1322,7 @@ class Elaborator:
         if isinstance(decl, StructDecl):
             fields = fields_of(impl.target)
             body = eq_all(
-                (FieldExpr(self_local, i, f.type), FieldExpr(other_local, i, f.type))
+                (PlaceField(self_local, i, f.type), PlaceField(other_local, i, f.type))
                 for i, f in enumerate(fields)
             )
         else:
@@ -1297,6 +1355,7 @@ class Elaborator:
                 )
         impl.methods["eq"].body = body
         impl.methods["eq"].escaped = frozenset(body_el.escaped)
+        impl.methods["eq"].addressed = frozenset(body_el.addressed)
 
     def resolve_entry(self, entry: str) -> MethodDecl:
         module = self.modules[self.program.entry]
@@ -1313,7 +1372,7 @@ class Elaborator:
         found = self.lookup(StructType(decl), "main", decl.loc, module)
         if (
             not isinstance(found, ResolvedCall)
-            or found.method.has_self
+            or found.method.self_kind is not None
             or found.method.formals
             or found.method.params
         ):
@@ -1569,6 +1628,7 @@ class BodyElaborator:
     ids: Iterator[int]
     loop_frame: LoopFrame | None = None
     escaped: set[int] = field(default_factory=set)
+    addressed: set[int] = field(default_factory=set)
     in_noa: bool = False
 
     def check_noa_call(self, method: MethodDecl, loc: Loc) -> None:
@@ -1585,6 +1645,10 @@ class BodyElaborator:
         if (local_id := place_root_local(expr)) is not None:
             self.escaped.add(local_id)
 
+    def mark_addressed(self, place: Place) -> None:
+        if (local_id := place_root_local(place)) is not None:
+            self.addressed.add(local_id)
+
     def make_addr_of(self, operand: Expr, loc: Loc) -> AddrOf:
         if self.in_noa and not is_arc_backed(operand):
             raise TypeCheckError(
@@ -1594,6 +1658,10 @@ class BodyElaborator:
             )
         self.mark_escaped(operand)
         return AddrOf(operand, PtrType("strong", operand.type))
+
+    def make_raw_addr_of(self, target: Place) -> RawAddrOf:
+        self.mark_addressed(target)
+        return RawAddrOf(target, PtrType("raw", target.type))
 
     def fresh_local(self, name: str, ty: Type) -> Local:
         return Local(next(self.ids), name, ty)
@@ -1792,29 +1860,25 @@ class BodyElaborator:
         return Jump(self.loop_frame.label, "continue")
 
     def assign(self, node: ast.AssignExpr) -> Set:
-        match node.target:
-            case ast.LidExpr(name=name):
-                found = self.lookup_value(name, node.target.loc)
-                if not isinstance(found, Local):
-                    raise TypeCheckError(
-                        node.target.loc,
-                        "not-assignable",
-                        f"{name!r} is not a local here: a field is set as"
-                        f" `self.{name} <- ...`",
-                    )
-                target: Local | FieldExpr | Index | Deref = found
-            case ast.DotExpr() as dot:
-                target = self.dot(dot)
-            case ast.IndexExpr() as idx:
-                target = self.index(idx)
-            case ast.UnaryExpr(operator="*", operand=op):
-                target = self.deref(op, node.target.loc)
-            case _:
+        inner = unwrap_parens(node.target)
+        if isinstance(inner, ast.LidExpr):
+            found = self.lookup_value(inner.name, inner.loc)
+            if not isinstance(found, Local):
                 raise TypeCheckError(
                     node.target.loc,
                     "not-assignable",
-                    "only a local, a field, an element or a dereference can be set",
+                    f"{inner.name!r} is not a local here: a field is set as"
+                    f" `self.{inner.name} <- ...`",
                 )
+            return Set(found, self.check(node.value, found.type))
+        target = self.expr(node.target)
+        if not is_place(target):
+            raise TypeCheckError(
+                node.target.loc,
+                "not-assignable",
+                "only a local, a field of a place, an element of a place or"
+                " span, or a dereference can be set",
+            )
         return Set(target, self.check(node.value, target.type))
 
     def deref(self, operand_node: ast.ExprNode, loc: Loc) -> Deref:
@@ -2174,15 +2238,19 @@ class BodyElaborator:
         )
         return Build(fields, tag, ty)
 
-    def dot(self, node: ast.DotExpr) -> FieldExpr:
+    def dot(self, node: ast.DotExpr) -> PlaceField | FieldExpr:
         receiver = auto_deref(self.expr(node.receiver))
         index, f = member_field(receiver.type, node)
-        return FieldExpr(receiver, index, f.type)
+        return field_expr(receiver, index, f.type)
 
-    def index(self, node: ast.IndexExpr) -> Index:
+    def index(self, node: ast.IndexExpr) -> PlaceIndex | SpanIndex | Index:
         receiver = auto_deref(self.expr(node.receiver))
         index = self.check(node.index, USIZE)
         element = element_type(receiver.type, node.loc)
+        if isinstance(receiver.type, SpanType):
+            return SpanIndex(receiver, index, element)
+        if is_place(receiver):
+            return PlaceIndex(receiver, index, element)
         return Index(receiver, index, element)
 
     def call_through(
@@ -2260,8 +2328,8 @@ class BodyElaborator:
     ) -> tuple[LookupHit, Type, Expr | None] | None:
         hit = self.elaborator.lookup(owner, name, loc, self.module, only)
         if hit is not None:
-            if receiver is not None and needs_self_ref(hit):
-                receiver = self.make_addr_of(receiver, loc)
+            if receiver is not None:
+                receiver = self._adapt_direct_receiver(hit, receiver, loc)
             return hit, owner, receiver
         if receiver is None:
             return None
@@ -2269,15 +2337,60 @@ class BodyElaborator:
         while (inner := deref_target(cur_owner)) is not None:
             inner_hit = self.elaborator.lookup(inner, name, loc, self.module, only)
             if inner_hit is not None:
-                if needs_self_ref(inner_hit):
-                    if isinstance(cur_owner, PtrType) and cur_owner.kind == "raw":
-                        cur_recv = self.make_addr_of(Deref(cur_recv, inner), loc)
-                else:
-                    cur_recv = Deref(cur_recv, inner)
+                assert isinstance(cur_owner, PtrType)
+                cur_recv = self._adapt_deref_receiver(
+                    inner_hit, cur_recv, cur_owner, inner, loc
+                )
                 return inner_hit, inner, cur_recv
             cur_recv = Deref(cur_recv, inner)
             cur_owner = inner
         return None
+
+    def _adapt_direct_receiver(self, hit: LookupHit, receiver: Expr, loc: Loc) -> Expr:
+        kind = hit.method.self_kind
+        if kind not in ("strong", "raw"):
+            return receiver
+        if not is_place(receiver):
+            raise TypeCheckError(
+                loc,
+                "not-assignable",
+                f"method {hit.method.name!r} takes `{SELF_SPELLING[kind]}`,"
+                " which requires a place",
+            )
+        if kind == "raw":
+            return self.make_raw_addr_of(receiver)
+        if place_root_local(receiver) is None and not is_arc_backed(receiver):
+            raise TypeCheckError(
+                loc,
+                "receiver-mismatch",
+                f"cannot borrow a raw pointer place for `&self` method"
+                f" {hit.method.name!r}; use `*self` instead",
+            )
+        return self.make_addr_of(receiver, loc)
+
+    def _adapt_deref_receiver(
+        self,
+        hit: LookupHit,
+        receiver: Expr,
+        ptr_type: PtrType,
+        inner: Type,
+        loc: Loc,
+    ) -> Expr:
+        kind = hit.method.self_kind
+        if kind == "strong":
+            if ptr_type.kind == "raw":
+                raise TypeCheckError(
+                    loc,
+                    "receiver-mismatch",
+                    f"cannot call `&self` method {hit.method.name!r} through a"
+                    f" raw pointer {describe(ptr_type)}; use `*self` instead",
+                )
+            return receiver
+        if kind == "raw":
+            if ptr_type.kind == "raw":
+                return receiver
+            return self.make_raw_addr_of(Deref(receiver, inner))
+        return Deref(receiver, inner)
 
     def _finish_call(
         self,
@@ -2291,10 +2404,10 @@ class BodyElaborator:
     ) -> Expr:
         method = hit.method
         self.check_noa_call(method, loc)
-        if method.has_self != (receiver is not None):
+        if (method.self_kind is not None) != (receiver is not None):
             message = (
                 "instance method requires a value receiver"
-                if method.has_self
+                if method.self_kind is not None
                 else "static method requires a type receiver"
             )
             raise TypeCheckError(loc, "receiver-mismatch", message)
@@ -2444,7 +2557,7 @@ class BodyElaborator:
                 ):
                     fields = fields_of(ty)
                     sub_occ = tuple(
-                        FieldExpr(occ_c, i, f.type) for i, f in enumerate(fields)
+                        field_expr(occ_c, i, f.type) for i, f in enumerate(fields)
                     )
                     return step(
                         before + sub_occ + after,
@@ -2688,6 +2801,24 @@ def auto_deref(expr: Expr) -> Expr:
     return expr
 
 
+def auto_deref_place(place: Place) -> Place:
+    while (target := deref_target(place.type)) is not None:
+        place = Deref(place, target)
+    return place
+
+
+def field_expr(receiver: Expr, index: int, type_: Type) -> PlaceField | FieldExpr:
+    if is_place(receiver):
+        return PlaceField(receiver, index, type_)
+    return FieldExpr(receiver, index, type_)
+
+
+def unwrap_parens(node: ast.ExprNode) -> ast.ExprNode:
+    while isinstance(node, ast.ParenExpr) and node.value is not None:
+        node = node.value
+    return node
+
+
 def tag_switch(
     tag_local: Local, branches: list[tuple[int, Expr]], result_type: Type
 ) -> Expr:
@@ -2735,15 +2866,16 @@ def is_heap_alloc(method: MethodDecl) -> bool:
 
 
 def is_arc_backed(expr: Expr) -> bool:
-    match expr:
-        case Deref(operand=op):
-            return isinstance(op.type, PtrType) and op.type.kind == "strong"
-        case FieldExpr(receiver=r):
-            return is_arc_backed(r)
-        case Index(receiver=r):
-            return isinstance(r.type, SpanType) or is_arc_backed(r)
-        case _:
-            return False
+    while True:
+        match expr:
+            case Deref(operand=op):
+                return isinstance(op.type, PtrType) and op.type.kind == "strong"
+            case PlaceField(receiver=r) | PlaceIndex(receiver=r):
+                expr = r
+            case SpanIndex():
+                return True
+            case _:
+                return False
 
 
 def nominal_type(
@@ -2754,18 +2886,12 @@ def nominal_type(
     )
 
 
-def needs_self_ref(hit: LookupHit) -> bool:
-    return hit.method.self_ref
-
-
 def place_root_local(expr: Expr) -> int | None:
     while True:
         match expr:
             case Local(id=local_id):
                 return local_id
-            case FieldExpr(receiver=r):
-                expr = r
-            case Index(receiver=r) if isinstance(r.type, ArrayType):
+            case PlaceField(receiver=r) | PlaceIndex(receiver=r):
                 expr = r
             case _:
                 return None
