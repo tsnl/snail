@@ -1,4 +1,4 @@
-#! Fibonacci numbers by plain recursion.
+# Fibonacci numbers by plain recursion.
 
 struct Fibonacci
   def main() =

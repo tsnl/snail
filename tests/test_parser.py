@@ -43,16 +43,17 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(second.definitions[0], ast.Struct).name, "Second")
         self.assertEqual(raised.exception.loc.source.path, Path("broken.volute"))
 
-    def test_bare_fields_docs_and_definition_boundaries(self) -> None:
+    def test_bare_fields_comments_and_definition_boundaries(self) -> None:
         file = parse_text(
             textwrap.dedent("""\
-            # Unattached header
+            # File header
 
             # First struct
-            struct A
-            # Field
-            { value: Int32
-            , other: Text }
+            struct A {
+              # Field
+              value: Int32,
+              other: Text,
+            }
             # Its methods
             impl A =
             # Method
@@ -61,23 +62,21 @@ class ParserTests(unittest.TestCase):
             struct B
             """)
         )
+        self.assertEqual(file.comments, ("File header",))
         a, impl, b = file.definitions
         a, b = expect(a, ast.Struct), expect(b, ast.Struct)
-        self.assertEqual(a.docs, ("First struct",))
-        self.assertEqual(b.docs, ("Second struct",))
-        self.assertEqual(a.field_list[0].docs, ("Field",))
-        self.assertEqual(expect(impl, ast.Impl).docs, ("Its methods",))
-        self.assertEqual(expect(impl, ast.Impl).def_list[0].docs, ("Method",))
+        self.assertEqual(a.comments, ("First struct",))
+        self.assertEqual(b.comments, ("Second struct",))
+        self.assertEqual(a.field_list[0].comments, ("Field",))
+        self.assertEqual(expect(impl, ast.Impl).comments, ("Its methods",))
+        self.assertEqual(expect(impl, ast.Impl).def_list[0].comments, ("Method",))
         self.assertEqual(len(a.field_list), 2)
         with self.assertRaises(ParseError):
             parse_text("struct A impl A = def f() = 1 late: Int32")
-        # A blank line detaches a preceding comment from a definition.
-        self.assertEqual(
-            expect(
-                parse_text("# detached\n\nstruct A").definitions[0], ast.Struct
-            ).docs,
-            (),
-        )
+        # A blank line before the first token attaches a header comment to the file.
+        detached = parse_text("# detached\n\nstruct A")
+        self.assertEqual(detached.comments, ("detached",))
+        self.assertEqual(expect(detached.definitions[0], ast.Struct).comments, ())
 
     def test_literal_values_and_locations(self) -> None:
         node = expression('[001, 2.5e2, true, false, "é\\n", ()]', ast.ArrayExpr)
@@ -224,7 +223,7 @@ class ParserTests(unittest.TestCase):
         impl = expect(file.definitions[1], ast.Impl)
         main = expect(file.definitions[2], ast.Impl)
         self.assertEqual([f.name for f in box.formals], ["T"])
-        self.assertEqual(box.docs, ("Box docs",))
+        self.assertEqual(box.comments, ("Box docs",))
         self.assertTrue(box.formals_trailing_comma)
         method = impl.def_list[0]
         self.assertEqual([f.name for f in method.formals], ["U"])
@@ -537,7 +536,7 @@ class ParserTests(unittest.TestCase):
         call = expression("(if c then a else b).f()", ast.MethodCallExpr)
         self.assertIsInstance(call.receiver, ast.ParenExpr)
 
-    def test_doc_comments_attach_to_what_follows(self) -> None:
+    def test_comments_attach_to_what_follows(self) -> None:
         file = parse_text(
             textwrap.dedent("""\
             impl A =
@@ -553,15 +552,15 @@ class ParserTests(unittest.TestCase):
             """)
         )
         impl, struct = file.definitions
-        self.assertEqual(expect(impl, ast.Impl).def_list[0].docs, ("Doubled.",))
+        self.assertEqual(expect(impl, ast.Impl).def_list[0].comments, ("Doubled.",))
         self.assertIsInstance(expect(impl, ast.Impl).def_list[0].body, ast.LidExpr)
         struct = expect(struct, ast.Struct)
         self.assertEqual(
-            struct.docs,
+            struct.comments,
             ("Not f's: a blank line or code would end the run.", "Equal by value."),
         )
         self.assertEqual([d.name for d in struct.derives], ["Eq"])
-        self.assertEqual(struct.field_list[0].docs, ("The count.",))
+        self.assertEqual(struct.field_list[0].comments, ("The count.",))
 
     def test_a_comment_in_a_list_is_not_an_item(self) -> None:
         record = expression("{ a = 1, # one\n b = 2 }", ast.RecordExpr)
@@ -569,7 +568,7 @@ class ParserTests(unittest.TestCase):
         call = expression("a.f(1, # one\n 2)", ast.MethodCallExpr)
         self.assertEqual(len(call.arguments), 2)
         module = parse_text(
-            "impl A = def f(x: Int32, # one\n r: { a: Int32, ## the a\n b: Int32 }) = r"
+            "impl A = def f(x: Int32, # one\n r: { a: Int32, # the a\n b: Int32 }) = r"
         )
         def_ = expect(module.definitions[0], ast.Impl).def_list[0]
         self.assertEqual([p.name for p in def_.params], ["x", "r"])

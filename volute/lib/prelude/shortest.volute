@@ -1,15 +1,15 @@
-#! The shortest decimal that reads back as a binary float.
-#!
-#! This is Schubfach, from Raffaello Giulietti, "The Schubfach way to render
-#! doubles" (2020), as Alexander Bolz wrote it out in Drachennest. A float is
-#! `c * 2^q`, and every number nearer to it than to its neighbours reads back
-#! as it. For the power of ten `10^k` just below the gap between floats there,
-#! at least one multiple of `10^k` is in that interval, and at most one
-#! multiple of `10^(k + 1)`. So the float and the two ends of the interval are
-#! scaled by `10^-k`, one 128-bit multiplication each, and the answer is the
-#! shorter multiple when there is one, or else the nearer of the two around
-#! the float. One routine serves both widths: a Float32 is a float with a
-#! shorter mantissa and a wider interval.
+# The shortest decimal that reads back as a binary float.
+#
+# This is Schubfach, from Raffaello Giulietti, "The Schubfach way to render
+# doubles" (2020), as Alexander Bolz wrote it out in Drachennest. A float is
+# `c * 2^q`, and every number nearer to it than to its neighbours reads back
+# as it. For the power of ten `10^k` just below the gap between floats there,
+# at least one multiple of `10^k` is in that interval, and at most one
+# multiple of `10^(k + 1)`. So the float and the two ends of the interval are
+# scaled by `10^-k`, one 128-bit multiplication each, and the answer is the
+# shorter multiple when there is one, or else the nearer of the two around
+# the float. One routine serves both widths: a Float32 is a float with a
+# shorter mantissa and a wider interval.
 
 export { Decimal, Shortest }
 
@@ -17,15 +17,15 @@ import {
   prelude.powers { Powers }
 }
 
-## A number in decimal: `digits * 10^exponent`.
+# A number in decimal: `digits * 10^exponent`.
 struct Decimal { digits: UInt64, exponent: Int32 }
 
 struct Shortest
-  ## The decimal of the fewest digits that reads back as a float, and of
-  ## those the nearest to it. The float is given as its mantissa and
-  ## exponent fields, with how many bits its mantissa has and what its
-  ## exponent is biased by: 52 and 1023 for Float64, 23 and 127 for Float32.
-  ## It is finite and not zero.
+  # The decimal of the fewest digits that reads back as a float, and of
+  # those the nearest to it. The float is given as its mantissa and
+  # exponent fields, with how many bits its mantissa has and what its
+  # exponent is biased by: 52 and 1023 for Float64, 23 and 127 for Float32.
+  # It is finite and not zero.
   def shortest(mantissa: UInt64, exponent: Int32, width: Int32, bias: Int32) noa -> Decimal =
     var c = if exponent == 0 then mantissa else (mantissa | (UInt64(1) << UInt64(width)));
     var q = (if exponent == 0 then 1 else exponent) - bias - width;

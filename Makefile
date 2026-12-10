@@ -33,6 +33,8 @@ check: sync
 	uv run --locked ruff check .
 	uv run --locked ruff format --check .
 	uv run --locked basedpyright
+	uv run --locked volute format --check
 
 format:
 	uv run --locked ruff format .
+	uv run --locked volute format

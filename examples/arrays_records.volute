@@ -1,4 +1,4 @@
-#! Summarize an array through a span, using a loop and a record.
+# Summarize an array through a span, using a loop and a record.
 
 struct CollectionDemo
   def main() =
@@ -6,11 +6,10 @@ struct CollectionDemo
     Print.print(fmt("first {}, total {}\n", first, total))
 
 struct ArrayMath
-  ## `[10, 20, 30].span()` passes a span over all three.
-  def summarize(values: []Int32) noa -> {first: Int32, total: Int32} =
-    { first = values[0], total = ArrayMath.sum(values) }
+  # `[10, 20, 30].span()` passes a span over all three.
+  def summarize(values: []Int32) noa -> { first: Int32, total: Int32 } = { first = values[0], total = ArrayMath.sum(values) }
 
-  ## Add each value to the total so far, from the first to the last.
+  # Add each value to the total so far, from the first to the last.
   def sum(values: []Int32) noa -> Int32 =
     var total = 0;
     var index: USize = 0;

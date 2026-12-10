@@ -1,17 +1,22 @@
-#! Raw memory intrinsics, `*T` pointer methods, and the coalescing free-list heap.
+# Raw memory intrinsics, `*T` pointer methods, and the coalescing free-list heap.
 
 export { Mem, Ptr, Heap }
 
-import { prelude.core { Any, PartialEq, Eq } }
+import {
+  prelude.core { Any, PartialEq, Eq }
+}
 
-## Low-level memory intrinsics.
+# Low-level memory intrinsics.
 struct Mem
   extern def size_of<T: Any>() noa -> USize from "volute_intrinsic__size_of"
+
   extern def align_of<T: Any>() noa -> USize from "volute_intrinsic__align_of"
+
   extern def copy(dst: USize, src: USize, n: USize) noa from "volute_intrinsic__mem_copy"
+
   extern def fill(dst: USize, value: UInt8, n: USize) noa from "volute_intrinsic__mem_fill"
 
-## Raw pointer construction.
+# Raw pointer construction.
 struct Ptr
   extern def from_addr<T: Any>(addr: USize) noa -> *T from "volute_intrinsic__id"
 
@@ -19,8 +24,7 @@ for<T: Any>
 impl *T =
   extern def addr(self) noa -> USize from "volute_intrinsic__id"
 
-  def offset(self, count: Int32) noa -> *T =
-    Ptr.from_addr<T>(self.addr() + USize(count) * Mem.size_of<T>())
+  def offset(self, count: Int32) noa -> *T = Ptr.from_addr<T>(self.addr() + USize(count) * Mem.size_of<T>())
 
 for<T: Any>
 impl *T: PartialEq =
@@ -29,29 +33,29 @@ impl *T: PartialEq =
 for<T: Any>
 impl *T: Eq
 
-## Coalescing free-list heap allocator over linear memory with power-of-two alignment.
+# Coalescing free-list heap allocator over linear memory with power-of-two alignment.
 struct Heap
   extern def base() noa -> USize from "volute_intrinsic__heap_base"
+
   extern def end() noa -> USize from "volute_intrinsic__heap_end"
+
   extern def set_end(addr: USize) noa from "volute_intrinsic__set_heap_end"
+
   extern def free_head() noa -> USize from "volute_intrinsic__free_head"
+
   extern def set_free_head(addr: USize) noa from "volute_intrinsic__set_free_head"
+
   extern def memory_size() noa -> USize from "volute_intrinsic__memory_size"
+
   extern def memory_grow(pages: USize) noa -> Int32 from "volute_intrinsic__memory_grow"
+
   extern def trap() noa -> Never from "volute_intrinsic__trap"
+
   extern def word(addr: USize) noa -> *UInt32 from "volute_intrinsic__id"
 
-  def link_prev(prev: USize, next: USize) noa =
-    if prev == 0 then
-      Heap.set_free_head(next)
-    else
-      *(Heap.word(prev).offset(1)) <- UInt32(next)
+  def link_prev(prev: USize, next: USize) noa = if prev == 0 then Heap.set_free_head(next) else *(Heap.word(prev).offset(1)) <- UInt32(next)
 
-  def align_prefix(blk: USize, eff_align: USize) noa -> USize =
-    if ((blk + 8) & (eff_align - 1)) == 0 then
-      0
-    else
-      (((blk + 24) + (eff_align - 1)) & ~(eff_align - 1)) - 8 - blk
+  def align_prefix(blk: USize, eff_align: USize) noa -> USize = if ((blk + 8) & (eff_align - 1)) == 0 then 0 else (((blk + 24) + (eff_align - 1)) & ~(eff_align - 1)) - 8 - blk
 
   def alloc(payload_size: USize, align: USize, type_id: UInt32) noa -> USize =
     var eff_align: USize = if align < 8 then 8 else align;
@@ -75,7 +79,8 @@ struct Heap
           ab <- cur + prefix;
           rem_size <- blk_size - prefix;
           link <- cur )
-        else ();
+        else
+          ();
         var aw = Heap.word(ab);
         if rem_size - total >= 16 then
         ( var suf = ab + total;
@@ -104,13 +109,15 @@ struct Heap
       if new_end > cur_bytes then
       ( var pages = ((new_end - cur_bytes) + 65535) >> 16;
         if Heap.memory_grow(pages) == -1 then Heap.trap() else () )
-      else ();
+      else
+        ();
       Heap.set_end(new_end);
       var ab = blk + prefix;
       if prefix > 0 then
       ( *Heap.word(blk) <- UInt32(prefix | 1);
         Heap.free(blk + 8) )
-      else ();
+      else
+        ();
       var aw = Heap.word(ab);
       *aw <- UInt32(total | 1);
       *(aw.offset(1)) <- type_id;
@@ -136,12 +143,15 @@ struct Heap
         blk_size <- blk_size + USize(*cw);
         *bw <- UInt32(blk_size);
         *(bw.offset(1)) <- *(cw.offset(1)) )
-      else ();
+      else
+        ();
       if prev != 0 then
       ( var pw = Heap.word(prev);
         var prev_size = USize(*pw);
         if prev + prev_size == blk then
         ( *pw <- UInt32(prev_size + blk_size);
           *(pw.offset(1)) <- *(bw.offset(1)) )
-        else () )
-      else () )
+        else
+          () )
+      else
+        () )

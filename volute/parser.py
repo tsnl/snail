@@ -1,10 +1,10 @@
 """Parse Volute source files and module graphs into immutable syntax trees."""
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left
 from collections import deque
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import cast
@@ -41,8 +41,7 @@ class Parser:
         """Parse one supplied source file without performing file I/O."""
         data = file.text.encode("utf-8")
         root = self.tree_sitter_parser.parse(data).root_node
-        notes = doc_comments(root)
-        builder = Builder(file, data, notes, tuple(n.end_byte for n in notes))
+        builder = Builder(file, place_comments(root))
         check_syntax(root, builder)
         result = builder.build(root)
         assert isinstance(result, ast.File)
@@ -145,19 +144,6 @@ def prelude() -> Mapping[str, ast.File]:
 #
 
 
-def doc_comments(root: tree_sitter.Node) -> tuple[tree_sitter.Node, ...]:
-    """Every `#` comment in the tree, in source order."""
-    found: list[tree_sitter.Node] = []
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        if node.type == "comment":
-            found.append(node)
-        pending.extend(node.children)
-    found.sort(key=lambda n: n.start_byte)
-    return tuple(found)
-
-
 def check_syntax(root: tree_sitter.Node, builder: Builder) -> None:
     """Raise a located error for the innermost invalid or missing node."""
     if not root.has_error:
@@ -175,33 +161,52 @@ def check_syntax(root: tree_sitter.Node, builder: Builder) -> None:
 
 @dataclass(frozen=True)
 class Builder:
-    """Build syntax nodes; `notes` holds every doc comment, in source order."""
+    """Build syntax nodes; `comments` holds each node's attached comment lines by id."""
 
     file: source.File
-    data: bytes
-    notes: tuple[tree_sitter.Node, ...]
-    note_ends: tuple[int, ...]
+    comments: Mapping[int, tuple[str, ...]]
 
     def build(self, node: tree_sitter.Node) -> ast.BaseNode:
+        built = self.build_node(node)
+        comments = self.comments.get(node.id)
+        if comments and isinstance(built, ast.Expr):
+            return replace(built, comments=comments)
+        return built
+
+    def build_node(self, node: tree_sitter.Node) -> ast.BaseNode:
         loc = self.loc(node)
         kind = node.type
         match kind:
             case "file":
+                import_node = node.child_by_field_name("import")
                 return ast.File(
                     loc=loc,
+                    comments=self.node_comments(node),
+                    import_comments=(
+                        self.node_comments(import_node)
+                        if import_node is not None
+                        else ()
+                    ),
                     definitions=tuple(
                         cast(ast.Definition, self.build(n))
                         for n in node.children_by_field_name("definition")
                     ),
                     exports=tuple(
-                        ast.Export(loc=self.loc(n), names=self.names(n))
+                        ast.Export(
+                            loc=self.loc(n),
+                            comments=self.node_comments(n),
+                            names=self.names(n),
+                            trailing_comma=self.trailing(n),
+                        )
                         for n in node.children_by_field_name("export")
                     ),
                     imports=tuple(
                         ast.Import(
                             loc=self.loc(g),
+                            comments=self.node_comments(g),
                             module=self.field_text(g, "module"),
                             names=self.names(g),
+                            trailing_comma=self.trailing(g),
                         )
                         for n in node.children_by_field_name("import")
                         for g in n.children_by_field_name("group")
@@ -214,10 +219,12 @@ class Builder:
                     is_extern=node.child_by_field_name("extern") is not None,
                     formals=self.formals(formals),
                     formals_trailing_comma=self.trailing(formals),
-                    docs=self.docs(node),
+                    comments=self.node_comments(node),
                     derives=self.derives(node),
+                    derives_trailing_comma=self.derives_trailing(node),
                     name=self.field_text(node, "name"),
                     field_list=self.children(node, "field", ast.Field),
+                    field_list_trailing_comma=self.trailing(node),
                     def_list=self.children(node, "def_list", ast.Def),
                 )
             case "enum":
@@ -226,8 +233,9 @@ class Builder:
                     loc=loc,
                     formals=self.formals(formals),
                     formals_trailing_comma=self.trailing(formals),
-                    docs=self.docs(node),
+                    comments=self.node_comments(node),
                     derives=self.derives(node),
+                    derives_trailing_comma=self.derives_trailing(node),
                     name=self.field_text(node, "name"),
                     cases=self.children(node, "case", ast.EnumCase),
                     def_list=self.children(node, "def_list", ast.Def),
@@ -235,13 +243,15 @@ class Builder:
             case "enum_case":
                 return ast.EnumCase(
                     loc=loc,
+                    comments=self.node_comments(node),
                     name=self.field_text(node, "name"),
                     fields=self.children(node, "field", ast.Field),
+                    trailing_comma=self.trailing(node),
                 )
             case "trait":
                 return ast.Trait(
                     loc=loc,
-                    docs=self.docs(node),
+                    comments=self.node_comments(node),
                     name=self.field_text(node, "name"),
                     supers=self.types(node, "super"),
                     body=self.children(node, "body", ast.Def),
@@ -252,7 +262,7 @@ class Builder:
                     loc=loc,
                     formals=self.formals(formals),
                     formals_trailing_comma=self.trailing(formals),
-                    docs=self.docs(node),
+                    comments=self.node_comments(node),
                     trait=self.optional_type(node, "trait"),
                     type=self.type(node, "type"),
                     def_list=self.children(node, "def_list", ast.Def),
@@ -266,7 +276,7 @@ class Builder:
             case "field_decl":
                 return ast.Field(
                     loc=loc,
-                    docs=self.docs(node),
+                    comments=self.node_comments(node),
                     declaration=self.child(node, "declaration", ast.Param),
                 )
             case "def" | "extern_def" | "abstract_def":
@@ -281,7 +291,7 @@ class Builder:
                     ),
                     formals=self.formals(formals),
                     formals_trailing_comma=self.trailing(formals),
-                    docs=self.docs(node),
+                    comments=self.node_comments(node),
                     name=self.field_text(node, "name"),
                     self_kind=self.self_kind(params),
                     noa=node.child_by_field_name("noa") is not None,
@@ -327,6 +337,7 @@ class Builder:
             case "record_field":
                 return ast.RecordField(
                     loc=loc,
+                    comments=self.node_comments(node),
                     name=self.field_text(node, "name"),
                     value=self.expr(node, "value"),
                 )
@@ -384,6 +395,7 @@ class Builder:
             case "match_arm":
                 return ast.MatchArm(
                     loc=loc,
+                    comments=self.node_comments(node),
                     pattern=self.pattern(node, "pattern"),
                     body=self.expr(node, "body"),
                 )
@@ -589,23 +601,8 @@ class Builder:
                 pieces[-1] += part
         return tuple(pieces)
 
-    def docs(self, node: tree_sitter.Node) -> tuple[str, ...]:
-        """Contiguous `#` lines right before a definition, with no blank line between."""
-        run: list[tree_sitter.Node] = []
-        end = node.start_byte
-        index = bisect_right(self.note_ends, end) - 1
-        while index >= 0:
-            doc = self.notes[index]
-            gap = self.data[doc.end_byte : end]
-            if gap.count(b"\n") > 1 or gap.strip() not in (b"", b"{", b","):
-                break
-            run.append(doc)
-            end = doc.start_byte
-            index -= 1
-        return tuple(self.note(doc) for doc in reversed(run))
-
-    def note(self, doc: tree_sitter.Node) -> str:
-        return self.text(doc)[1:].removeprefix(" ")
+    def node_comments(self, node: tree_sitter.Node) -> tuple[str, ...]:
+        return self.comments.get(node.id, ())
 
     def derives(self, node: tree_sitter.Node) -> tuple[ast.IdType, ...]:
         return tuple(
@@ -613,6 +610,9 @@ class Builder:
             for a in node.children_by_field_name("attribute")
             for t in a.children_by_field_name("trait")
         )
+
+    def derives_trailing(self, node: tree_sitter.Node) -> bool:
+        return any(self.trailing(a) for a in node.children_by_field_name("attribute"))
 
     def formals(self, node: tree_sitter.Node | None) -> tuple[ast.Formal, ...]:
         return self.children(node, "formal", ast.Formal) if node is not None else ()
@@ -724,6 +724,184 @@ class Builder:
     def text(node: tree_sitter.Node) -> str:
         assert node.text is not None
         return node.text.decode("utf-8")
+
+
+#
+# Comment placement
+#
+
+
+def place_comments(root: tree_sitter.Node) -> dict[int, tuple[str, ...]]:
+    """Map each node id to the lines of comments attached above it."""
+    starts = line_starts(root)
+    found = tuple(leaves(root))
+    tokens = tuple(leaf for leaf in found if leaf.type != "comment")
+    comment_nodes = tuple(leaf for leaf in found if leaf.type == "comment")
+    token_rows = {token.start_point.row for token in tokens}
+    placed: dict[int, tuple[str, ...]] = {}
+    for start_row, end_row, start_byte, lines in comment_blocks(
+        comment_nodes, token_rows
+    ):
+        owner = comment_owner(start_row, end_row, start_byte, tokens, starts) or root
+        placed[owner.id] = placed.get(owner.id, ()) + lines
+    return placed
+
+
+def comment_blocks(
+    comments: tuple[tree_sitter.Node, ...], token_rows: set[int]
+) -> Iterator[tuple[int, int, int, tuple[str, ...]]]:
+    """Group consecutive full-line `#` comments into blocks; trailing comments stand alone."""
+    index = 0
+    while index < len(comments):
+        first = comments[index]
+        start_row = first.start_point.row
+        end_row = first.end_point.row
+        lines = [comment_line_text(first)]
+        index += 1
+        if start_row not in token_rows:
+            while index < len(comments):
+                nxt = comments[index]
+                if (
+                    nxt.start_point.row != end_row + 1
+                    or nxt.start_point.row in token_rows
+                ):
+                    break
+                lines.append(comment_line_text(nxt))
+                end_row = nxt.end_point.row
+                index += 1
+        yield start_row, end_row, first.start_byte, tuple(lines)
+
+
+def comment_owner(
+    start_row: int,
+    end_row: int,
+    start_byte: int,
+    tokens: tuple[tree_sitter.Node, ...],
+    starts: dict[int, tree_sitter.Node],
+) -> tree_sitter.Node | None:
+    """The line start a comment block belongs to, or None for the file."""
+    first = bisect_left(tokens, start_row, key=lambda token: token.start_point.row)
+    if first == len(tokens):
+        return None
+    if first == 0 and tokens[0].start_point.row > end_row + 1:
+        return None
+    if tokens[first].start_point.row == start_row:
+        after_parens = skip_leading_block_parens(tokens, first, start_row, start_byte)
+        if after_parens is not None:
+            first = after_parens
+            if first == len(tokens):
+                return None
+    return line_start_around(tokens[first], starts)
+
+
+def skip_leading_block_parens(
+    tokens: tuple[tree_sitter.Node, ...],
+    first: int,
+    row: int,
+    comment_byte: int,
+) -> int | None:
+    """When a comment line has only opening `(` tokens before `#`, advance past them."""
+    index = first
+    saw_paren = False
+    while (
+        index < len(tokens)
+        and tokens[index].start_point.row == row
+        and tokens[index].start_byte < comment_byte
+    ):
+        token = tokens[index]
+        parent = token.parent
+        if (
+            token.type != "("
+            or parent is None
+            or parent.type != "paren_expr"
+            or parent.child_by_field_name("value") is None
+        ):
+            return None
+        saw_paren = True
+        index += 1
+    return index if saw_paren else None
+
+
+def line_start_around(
+    token: tree_sitter.Node, starts: dict[int, tree_sitter.Node]
+) -> tree_sitter.Node | None:
+    """The innermost line start containing `token`, including a leading `|` or `else`."""
+    leads = [
+        lead
+        for lead, node in starts.items()
+        if lead <= token.start_byte < node.end_byte
+    ]
+    return starts[max(leads)] if leads else None
+
+
+def line_starts(root: tree_sitter.Node) -> dict[int, tree_sitter.Node]:
+    """Nodes a formatter may start a line with, keyed by first-token byte offset."""
+    starts: dict[int, tree_sitter.Node] = {}
+    add_line_starts(root, starts)
+    return starts
+
+
+def add_line_starts(
+    node: tree_sitter.Node, starts: dict[int, tree_sitter.Node]
+) -> None:
+    before: tree_sitter.Node | None = None
+    for index, child in enumerate(node.children):
+        if starts_a_line(node, child, node.field_name_for_child(index)):
+            starts.setdefault(child.start_byte, child)
+            if before is not None and before.type in ("|", "else"):
+                starts.setdefault(before.start_byte, child)
+        before = before if child.is_extra else child
+        add_line_starts(child, starts)
+
+
+def starts_a_line(
+    node: tree_sitter.Node, child: tree_sitter.Node, field_name: str | None
+) -> bool:
+    if child.is_extra:
+        return False
+    match (node.type, field_name):
+        case ("file", "import"):
+            return child.child_by_field_name("group") is not None
+        case (
+            ("file", "export" | "definition")
+            | ("import", "group")
+            | ("struct", "field" | "def_list")
+            | ("enum", "case" | "def_list")
+            | ("enum_case", "field")
+            | ("trait", "body")
+            | ("impl", "def_list")
+            | ("def", "body")
+            | ("match_expr", "arm")
+            | ("match_arm", "body")
+            | ("paren_expr", "value")
+            | ("var_expr", "init" | "rest")
+            | ("sequence_expr", "rest")
+            | ("if_expr", "consequence" | "alternative")
+            | ("while_expr" | "loop_expr", "body")
+            | ("assign_expr", "value")
+        ):
+            return True
+        case (
+            ("array_expr", "element")
+            | ("construction_expr" | "case_expr", "field")
+            | ("fmt_expr" | "argument_list", "argument")
+        ):
+            return Builder.trailing(node)
+        case ("record_expr", None) if child.type == "record_field":
+            return Builder.trailing(node)
+        case _:
+            return False
+
+
+def leaves(node: tree_sitter.Node) -> Iterator[tree_sitter.Node]:
+    if not node.children:
+        yield node
+    for child in node.children:
+        yield from leaves(child)
+
+
+def comment_line_text(comment: tree_sitter.Node) -> str:
+    return Builder.text(comment).removeprefix("#").removeprefix(" ")
 
 
 #

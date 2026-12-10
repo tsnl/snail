@@ -1,4 +1,4 @@
-#! Traits, impl blocks, bounds, and a blanket impl.
+# Traits, impl blocks, bounds, and a blanket impl.
 
 struct TraitDemo
   def main() =
@@ -11,17 +11,18 @@ struct TraitDemo
 trait Shout =
   def shout(self) -> Text
 
-## Every Named type can shout its greeting.
+# Every Named type can shout its greeting.
 for<T: Named>
 impl T: Shout =
   def shout(self) -> Text = self.greeting()
 
 trait Named =
   def name(self) -> Text
-  ## A method with a body serves every impl, which cannot replace it.
+
+  # A method with a body serves every impl, which cannot replace it.
   def greeting(self) -> Text = self.name()
 
-## Composition over inheritance: a labelled point holds a point.
+# Composition over inheritance: a labelled point holds a point.
 struct LabelledPoint { point: Point, label: Text }
 
 impl LabelledPoint: Named =
@@ -29,7 +30,7 @@ impl LabelledPoint: Named =
 
 struct Point { x: Int32, y: Int32 }
 
-## A type displays itself through its parts.
+# A type displays itself through its parts.
 impl Point: Display =
   def display(self) -> Text = fmt("({}, {})", self.x, self.y)
 
