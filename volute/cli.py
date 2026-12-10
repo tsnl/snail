@@ -46,18 +46,20 @@ def main() -> None:
     )
     args = args_parser.parse_args()
     command = cast(str, args.command)
-    parser = Parser()
     try:
         if command == "format":
             targets = collect_volute_files(cast(list[Path], args.paths))
             check = cast(bool, args.check)
-            changed = format_files(parser, targets, check=check)
+            changed = format_files(Parser(), targets, check=check)
             if check and changed:
                 for path in changed:
                     print(path)
                 raise SystemExit(1)
             return
-        run_compiler(parser, args, command)
+        config = vocab.BuildConfig(
+            cast(vocab.Target, args.target), cast(vocab.Arch, args.arch)
+        )
+        run_compiler(Parser(config=config), args, command)
     except UserError as error:
         args_parser.exit(
             1, f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
@@ -85,13 +87,13 @@ def run_compiler(parser: Parser, args: argparse.Namespace, command: str) -> None
     write_output(
         output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
     )
-    checked = tir.elaborate(parsed, entry, cast(vocab.Arch, args.arch))
+    checked = tir.elaborate(parsed, entry)
     lowered = mir.lower(checked)
     binary = wasm.emit(lowered)
     bundle = dist.build(
         binary,
         output,
-        cast(vocab.Target, args.target),
+        parsed.config.host,
         cast(vocab.OptLevel, args.opt_level),
         entry_file.loc,
     )
@@ -154,10 +156,10 @@ SKIP_DIRS = frozenset({"build", "dist", "node_modules", "__pycache__"})
 def configure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
     parser.add_argument("entry", help="struct containing static main()")
-    parser.add_argument("--target", choices=("nodejs", "browser"), default="nodejs")
+    parser.add_argument("--target", choices=vocab.TARGETS, default="nodejs")
     parser.add_argument(
         "--arch",
-        choices=("wasm32", "wasm64"),
+        choices=vocab.ARCHES,
         default="wasm32",
         help="target WebAssembly architecture (default: wasm32)",
     )

@@ -28,6 +28,51 @@ HAS_TOOLS = NODE is not None
 
 
 class BackendTests(unittest.TestCase):
+    def test_cfg_selects_before_type_checking_and_specialization(self) -> None:
+        program = textwrap.dedent("""\
+            export { Platform }
+            struct Platform cfg(host = nodejs)
+            enum Platform cfg(host = browser) | Web
+            trait Value =
+              def get(self) noa -> Int32 cfg(host = nodejs)
+              def get(self) noa -> Int32 cfg(host = browser)
+            impl Platform: Value cfg(host = nodejs) =
+              def get(self) noa -> Int32 = Adapter::node()
+            impl Platform: Value cfg(host = browser) =
+              def get(self) noa -> Int32 = Adapter::web()
+            struct Adapter
+              extern def node() noa -> Int32 cfg(host = nodejs) from "node"
+              extern def web() noa -> Int32 cfg(host = browser) from "web"
+              extern def unused() from "unused"
+              def excluded(x: Absent) cfg(host = browser, arch = wasm64) = include_str("absent.txt")
+            struct Main
+              def main() cfg(host = nodejs) = Platform {}.get(); ()
+              def main() cfg(host = browser) = Platform::Web.get(); ()
+            """)
+        for config, symbol in (
+            (vocab.BuildConfig("nodejs", "wasm64"), "node"),
+            (vocab.BuildConfig("browser", "wasm32"), "web"),
+        ):
+            with self.subTest(config=config):
+                frontend = parser.Parser(config=config)
+                file = frontend.parse(source.File(Path("example.volute"), program))
+                lowered = mir.lower(
+                    tir.elaborate(frontend.program_from_file("app", file), "Main")
+                )
+                self.assertEqual(lowered.arch, config.arch)
+                self.assertEqual([e.link_name for e in lowered.externs], [symbol])
+                self.assertIn(symbol.encode(), wasm.emit(lowered))
+
+    def test_cfg_public_names_must_be_present_on_the_selected_host(self) -> None:
+        files = {
+            "src/adapter.volute": "export { Device } struct Device cfg(host = browser)",
+            "app/main.volute": "import { adapter { Device } } struct Main def main() = ()",
+        }
+        with self.assertRaises(UserError) as error:
+            load_program(files)
+        self.assertEqual(error.exception.id, "missing-symbol")
+        self.assertEqual(error.exception.message, "adapter does not export Device")
+
     def test_browser_runner(self) -> None:
         loc = parse("struct Main def main() = 0").loc
         bundle = dist.Bundle(Path("build/main.wasm"), Path("build/main.html"))

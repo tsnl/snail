@@ -23,6 +23,18 @@ __all__ = ["ParserTests"]
 
 
 class ParserTests(unittest.TestCase):
+    def test_cfg_diagnostics(self) -> None:
+        for tests, prefix in (
+            ("host = broser", "unknown host broser"),
+            ("cpu = wasm32", "unknown cfg key cpu"),
+            ("host = browser, arch = typo", "unknown arch typo"),
+            ("arch = wasm32, arch = wasm64", "duplicate cfg key arch"),
+        ):
+            with self.subTest(tests=tests), self.assertRaises(UserError) as caught:
+                parse_text(f"struct A cfg({tests})")
+            self.assertEqual(caught.exception.id, "invalid-cfg")
+            self.assertTrue(caught.exception.message.startswith(prefix))
+
     def test_parser_reuses_instance_and_keeps_sources_separate(self) -> None:
         reusable = Parser()
         engine = reusable.tree_sitter_parser

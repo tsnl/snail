@@ -94,8 +94,20 @@ __all__ = [
 #
 
 
-def elaborate(program: ast.Program, entry: str, arch: vocab.Arch = "wasm32") -> Program:
+def elaborate(
+    program: ast.Program, entry: str, arch: vocab.Arch | None = None
+) -> Program:
     """Elaborate `program` into a fully typed, resolved `tir.Program`."""
+    if arch is None:
+        arch = program.config.arch
+    elif arch != program.config.arch:
+        for module in program.modules.values():
+            if module.selected_for is not None:
+                raise UserError(
+                    module.loc,
+                    "invalid-cfg",
+                    f"module selected for {program.config.arch}, cannot elaborate for {arch}",
+                )
     el = Elaborator(program, arch)
     el.declare_modules()
     el.resolve_supertraits()

@@ -40,13 +40,14 @@ class Parser:
     """Reuse one Tree-sitter parser across source files and module graphs."""
 
     tree_sitter_parser: tree_sitter.Parser = field(default_factory=make_ts_parser)
+    config: vocab.BuildConfig = vocab.DEFAULT_CONFIG
 
     def parse(self, file: source.File) -> ast.File:
         """Parse one supplied source file into a desugared core `ast.File`."""
         data = file.text.encode("utf-8")
         root = self.tree_sitter_parser.parse(data).root_node
         check_syntax(root, file)
-        return Builder(file).build_file(root)
+        return Builder(file, self.config).build_file(root)
 
     def parse_program(self, entry: Path, src_root: Path | None = None) -> ast.Program:
         """Parse the entry module, every module its imports reach, and the prelude."""
@@ -55,14 +56,15 @@ class Parser:
         if is_stdlib_module(entry_name):
             loc = self.read_file(entry, None).loc
             raise reserved_namespace_error(loc, entry_name)
-        loaded = load_graph(self, root, entry_name, entry, initial=prelude())
-        return ast.Program(entry_name, loaded)
+        loaded = load_graph(self, root, entry_name, entry, initial=prelude(self.config))
+        return ast.Program(entry_name, loaded, self.config)
 
     def program_from_file(self, name: str, file: ast.File) -> ast.Program:
         """Wrap an already-parsed entry file with the prelude."""
         if is_stdlib_module(name):
             raise reserved_namespace_error(file.loc, name)
-        return ast.Program(name, {**prelude(), name: file})
+        config = file.selected_for or self.config
+        return ast.Program(name, {**prelude(config), name: file}, config)
 
     def read_file(self, path: Path, cause: ast.Import | None) -> ast.File:
         try:
@@ -77,9 +79,9 @@ class Parser:
 
 
 @cache
-def prelude() -> Mapping[str, ast.File]:
+def prelude(config: vocab.BuildConfig = vocab.DEFAULT_CONFIG) -> Mapping[str, ast.File]:
     return load_graph(
-        Parser(),
+        Parser(config=config),
         STDLIB_ROOT,
         "prelude",
         resolve_module_path("prelude", STDLIB_ROOT),
@@ -213,9 +215,11 @@ def resolve_module_path(name: str, src_root: Path) -> Path:
 #
 
 
-@dataclass(frozen=True)
+@dataclass
 class Builder:
     file: source.File
+    config: vocab.BuildConfig
+    selected_for: vocab.BuildConfig | None = None
 
     def loc(self, node: tree_sitter.Node) -> source.Loc:
         return node_loc(self.file, node)
@@ -237,14 +241,54 @@ class Builder:
             for g in n.children_by_field_name("group")
         )
         definitions: list[ast.Definition] = []
-        for node in root.children_by_field_name("definition"):
+        for node in self.selected(root, "definition"):
             definitions.extend(self.build_definitions(node))
         return ast.File(
             loc=self.loc(root),
             export=export,
             imports=imports,
             definitions=tuple(definitions),
+            selected_for=self.selected_for,
         )
+
+    def selected(self, node: tree_sitter.Node, name: str) -> list[tree_sitter.Node]:
+        return [
+            child
+            for child in node.children_by_field_name(name)
+            if self._enabled(child.child_by_field_name("cfg"))
+        ]
+
+    def _enabled(self, cfg: tree_sitter.Node | None) -> bool:
+        if cfg is None:
+            return True
+        self.selected_for = self.config
+        matched = True
+        seen: set[str] = set()
+        for test in cfg.children_by_field_name("test"):
+            key = self._field_text(test, "key")
+            value = self._field_text(test, "value")
+            if key in seen:
+                raise UserError(
+                    self.loc(test), "invalid-cfg", f"duplicate cfg key {key}"
+                )
+            seen.add(key)
+            match key:
+                case "host":
+                    choices, actual = vocab.TARGETS, self.config.host
+                case "arch":
+                    choices, actual = vocab.ARCHES, self.config.arch
+                case _:
+                    raise UserError(
+                        self.loc(test), "invalid-cfg", f"unknown cfg key {key}"
+                    )
+            if value not in choices:
+                raise UserError(
+                    self.loc(test),
+                    "invalid-cfg",
+                    f"unknown {key} {value}, expected {' or '.join(choices)}",
+                )
+            matched &= value == actual
+        return matched
 
     def build_definitions(self, node: tree_sitter.Node) -> list[ast.Definition]:
         loc = self.loc(node)
@@ -295,8 +339,7 @@ class Builder:
                             for s in node.children_by_field_name("super")
                         ),
                         body=tuple(
-                            self.build_def(d)
-                            for d in node.children_by_field_name("body")
+                            self.build_def(d) for d in self.selected(node, "body")
                         ),
                     )
                 ]
@@ -313,8 +356,7 @@ class Builder:
                             else None
                         ),
                         defs=tuple(
-                            self.build_def(d)
-                            for d in node.children_by_field_name("def_list")
+                            self.build_def(d) for d in self.selected(node, "def_list")
                         ),
                     )
                 ]
@@ -325,7 +367,7 @@ class Builder:
         self, node: tree_sitter.Node, data: ast.Data
     ) -> list[ast.Definition]:
         out: list[ast.Definition] = [data]
-        defs = tuple(self.build_def(d) for d in node.children_by_field_name("def_list"))
+        defs = tuple(self.build_def(d) for d in self.selected(node, "def_list"))
         if defs:
             target = ast.IdType(
                 loc=data.loc,

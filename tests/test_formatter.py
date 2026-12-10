@@ -20,6 +20,33 @@ __all__ = ["FormatterTests"]
 
 
 class FormatterTests(unittest.TestCase):
+    def test_formats_all_cfg_alternatives(self) -> None:
+        self.assert_formats(
+            """\
+            struct extern Handle cfg(host=browser)
+            struct A<T> cfg(arch=wasm64){x:T}
+            def cfg() cfg(host=browser,arch=wasm32)=()
+            enum A cfg(arch=wasm32)|Empty
+            trait Ready cfg(host=browser)=def ready(self) noa->Bool cfg(arch=wasm32)
+            impl A:Ready cfg(host=browser)=def ready(self) noa->Bool=true
+            """,
+            """\
+            struct extern Handle cfg(host = browser)
+
+            struct A<T> cfg(arch = wasm64) { x: T }
+              def cfg() cfg(host = browser, arch = wasm32) = ()
+
+            enum A cfg(arch = wasm32)
+              | Empty
+
+            trait Ready cfg(host = browser) =
+              def ready(self) noa -> Bool cfg(arch = wasm32)
+
+            impl A: Ready cfg(host = browser) =
+              def ready(self) noa -> Bool = true
+            """,
+        )
+
     def test_every_volute_source_is_formatted_with_standard_comments(self) -> None:
         self.assertTrue(SOURCES)
         for path in SOURCES:

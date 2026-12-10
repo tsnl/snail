@@ -25,6 +25,16 @@
     "type": "abstract_def",
     "named": true,
     "fields": {
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
+            "named": true
+          }
+        ]
+      },
       "formals": {
         "multiple": false,
         "required": false,
@@ -920,6 +930,58 @@
     }
   },
   {
+    "type": "cfg",
+    "named": true,
+    "fields": {
+      "test": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "cfg_test",
+            "named": true
+          }
+        ]
+      },
+      "trailing_comma": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": ",",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "cfg_test",
+    "named": true,
+    "fields": {
+      "key": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "lid",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "lid",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "const",
     "named": true,
     "fields": {
@@ -1211,6 +1273,16 @@
           }
         ]
       },
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
+            "named": true
+          }
+        ]
+      },
       "formals": {
         "multiple": false,
         "required": false,
@@ -1377,6 +1449,16 @@
           }
         ]
       },
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
+            "named": true
+          }
+        ]
+      },
       "def_list": {
         "multiple": true,
         "required": false,
@@ -1483,6 +1565,16 @@
     "type": "extern_def",
     "named": true,
     "fields": {
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
+            "named": true
+          }
+        ]
+      },
       "formals": {
         "multiple": false,
         "required": false,
@@ -2194,6 +2286,16 @@
     "type": "impl",
     "named": true,
     "fields": {
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
+            "named": true
+          }
+        ]
+      },
       "def_list": {
         "multiple": true,
         "required": false,
@@ -2524,6 +2626,16 @@
     "type": "intrinsic_def",
     "named": true,
     "fields": {
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
+            "named": true
+          }
+        ]
+      },
       "formals": {
         "multiple": false,
         "required": false,
@@ -3797,6 +3909,16 @@
           }
         ]
       },
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
+            "named": true
+          }
+        ]
+      },
       "def_list": {
         "multiple": true,
         "required": false,
@@ -3917,6 +4039,16 @@
           },
           {
             "type": "def",
+            "named": true
+          }
+        ]
+      },
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg",
             "named": true
           }
         ]
@@ -4678,6 +4810,10 @@
   {
     "type": "break_expr",
     "named": true
+  },
+  {
+    "type": "cfg",
+    "named": false
   },
   {
     "type": "comment",

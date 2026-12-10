@@ -80,6 +80,9 @@ export default grammar({
             ")",
         ),
 
+        cfg: $ => seq("cfg", "(", comma1(field("test", $.cfg_test)), ")"),
+        cfg_test: $ => seq(field("key", $.lid), "=", field("value", $.lid)),
+
         // A struct is its fields, in braces like a record type:
         // `struct Vec2 { x: Float32, y: Float32 }`, optionally followed by
         // its inherent methods. One with no fields has no braces: `struct Marker`.
@@ -89,10 +92,11 @@ export default grammar({
             repeat(field("attribute", $.attribute)),
             "struct",
             choice(
-                seq(field("extern", "extern"), field("name", $.tid)),
+                seq(field("extern", "extern"), field("name", $.tid), optional(field("cfg", $.cfg))),
                 seq(
                     field("name", $.tid),
                     optional(field("formals", $.formal_list)),
+                    optional(field("cfg", $.cfg)),
                     optional(seq("{", comma1(field("field", $.field_decl)), "}")),
                 ),
             ),
@@ -106,6 +110,7 @@ export default grammar({
             "enum",
             field("name", $.tid),
             optional(field("formals", $.formal_list)),
+            optional(field("cfg", $.cfg)),
             repeat1(seq("|", field("case", $.enum_case))),
             repeat(field("def_list", choice($.def, $.extern_def, $.intrinsic_def))),
         ),
@@ -126,6 +131,7 @@ export default grammar({
             "trait",
             field("name", $.tid),
             optional(seq(":", sep1(field("super", $.type), "+"))),
+            optional(field("cfg", $.cfg)),
             optional(seq("=", repeat1(field("body", choice($.def, $.abstract_def))))),
         ),
 
@@ -139,6 +145,7 @@ export default grammar({
             "impl",
             field("type", $.type),
             optional(seq(":", field("trait", $.type))),
+            optional(field("cfg", $.cfg)),
             optional(seq("=", field("def_list", repeat1(choice($.def, $.extern_def, $.intrinsic_def))))),
         ),
 
@@ -155,6 +162,7 @@ export default grammar({
             field("params", $.param_list),
             optional(field("noa", "noa")),
             optional(seq("->", field("return_type", $.type))),
+            optional(field("cfg", $.cfg)),
         ),
 
         def: $ => seq($._signature, "=", field("body", $._expr)),

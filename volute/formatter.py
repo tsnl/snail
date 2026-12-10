@@ -102,10 +102,10 @@ class Formatter:
         prefix = self.format_derives(node)
         name = self.field_text(node, "name")
         if node.child_by_field_name("extern") is not None:
-            head = f"struct extern {name}"
+            head = f"struct extern {name}{self.format_cfg(node)}"
         else:
             formals = self.format_formals(node.child_by_field_name("formals"))
-            head = f"struct {name}{formals}"
+            head = f"struct {name}{formals}{self.format_cfg(node)}"
             fields = node.children_by_field_name("field")
             if fields:
                 head += f" {self.format_fields(fields, has_trailing(node))}"
@@ -122,7 +122,7 @@ class Formatter:
         cases = "\n".join(
             self.format_enum_case(c) for c in node.children_by_field_name("case")
         )
-        text = f"{prefix}enum {name}{formals}\n{indent(cases)}"
+        text = f"{prefix}enum {name}{formals}{self.format_cfg(node)}\n{indent(cases)}"
         defs = node.children_by_field_name("def_list")
         if defs:
             text += f"\n\n{indent(self.format_defs(defs))}"
@@ -163,8 +163,10 @@ class Formatter:
         supers = " + ".join(
             self.format_type(s) for s in node.children_by_field_name("super")
         )
-        head = f"trait {self.field_text(node, 'name')}" + (
-            f": {supers}" if supers else ""
+        head = (
+            f"trait {self.field_text(node, 'name')}"
+            + (f": {supers}" if supers else "")
+            + self.format_cfg(node)
         )
         body = node.children_by_field_name("body")
         if body:
@@ -178,9 +180,8 @@ class Formatter:
         trait = f": {self.format_type(trait_node)}" if trait_node is not None else ""
         defs = node.children_by_field_name("def_list")
         body = f" =\n{indent(self.format_defs(defs))}" if defs else ""
-        return (
-            f"{head}impl {self.format_type(self.required(node, 'type'))}{trait}{body}"
-        )
+        ty = self.format_type(self.required(node, "type"))
+        return f"{head}impl {ty}{trait}{self.format_cfg(node)}{body}"
 
     def format_defs(self, defs: Sequence[tree_sitter.Node]) -> str:
         return "\n\n".join(self.format_def(d) for d in defs)
@@ -217,7 +218,18 @@ class Formatter:
             + listed("(", params, ")", has_trailing(params_node))
             + noa
             + returns
+            + self.format_cfg(node)
         )
+
+    def format_cfg(self, node: tree_sitter.Node) -> str:
+        cfg = node.child_by_field_name("cfg")
+        if cfg is None:
+            return ""
+        tests = [
+            f"{self.field_text(test, 'key')} = {self.field_text(test, 'value')}"
+            for test in cfg.children_by_field_name("test")
+        ]
+        return f" cfg{listed('(', tests, ')', has_trailing(cfg))}"
 
     def format_formals(self, node: tree_sitter.Node | None) -> str:
         if node is None:

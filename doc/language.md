@@ -311,6 +311,30 @@ operator operand or receiver.
 
 ## Externs and host interop
 
+Use `cfg(...)` on a struct, enum, trait, impl, or method to select its definition
+for a build. `host` comes from `--target` (`nodejs` or `browser`), and `arch`
+comes from `--arch` (`wasm32` or `wasm64`). The defaults are `nodejs` and
+`wasm32`. Comma-separated tests must all match.
+
+```volute
+struct Clock
+  extern def now() noa -> Float64 cfg(host = browser) from "performance_now"
+
+  extern def now() noa -> Float64 cfg(host = nodejs) from "node_now"
+```
+
+Write the clause after the declaration's signature, before its fields, cases,
+body, or `from` clause. A guard on a type or impl covers its methods. The parser
+checks the syntax of every alternative and builds definitions only for matching
+items. An inactive method can mention a type specific to another host or use
+`include_str` on a file absent from this build. The usual duplicate-name and
+impl coherence rules apply to the selected declarations.
+
+Module import and export lists apply to every build. To expose a common name,
+give it an active definition for each supported configuration, as with
+`Clock::now` above. Shared extern signatures can omit the guard entirely.
+Only externs reachable from emitted code become Wasm imports.
+
 Runtime-provided functions are declared as `extern def` inside a `struct` or
 non-generic `impl` and can satisfy trait requirements:
 

@@ -73,6 +73,7 @@ class Program:
 
     entry: str
     modules: Mapping[str, File]
+    config: vocab.BuildConfig = vocab.DEFAULT_CONFIG
 
 
 #
@@ -86,6 +87,7 @@ class File:
     export: Export | None = None
     imports: tuple[Import, ...] = ()
     definitions: tuple[Definition, ...] = ()
+    selected_for: vocab.BuildConfig | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
