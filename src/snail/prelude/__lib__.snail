@@ -1,0 +1,10 @@
+#! What every module sees without importing it.
+
+export { Any, Option, Text, PartialEq, Eq, Display }
+
+import {
+  prelude.core { Any, Option, PartialEq, Eq }
+  prelude.heap { Heap, Mem, Ptr }
+  prelude.arc { Arc }
+  prelude.text { Text, Display }
+}

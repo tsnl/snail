@@ -11,7 +11,7 @@ from itertools import count
 from typing import Literal
 
 from . import ast, vocab
-from .excepts import TypeCheckError, UserError
+from .excepts import InternalError, TypeCheckError, UserError
 from .source import Loc
 
 __all__ = [
@@ -21,7 +21,6 @@ __all__ = [
     "FLOAT64",
     "INT32",
     "NEVER",
-    "TEXT",
     "UINT8",
     "UNIT",
     "USIZE",
@@ -37,13 +36,11 @@ __all__ = [
     "Convert",
     "Decl",
     "Deref",
-    "Downgrade",
     "EnumDecl",
     "EnumType",
     "Expr",
     "Field",
     "FieldExpr",
-    "Fmt",
     "If",
     "ImplDecl",
     "Index",
@@ -59,6 +56,7 @@ __all__ = [
     "RecordType",
     "Seq",
     "Set",
+    "SpanOf",
     "SpanType",
     "StructDecl",
     "StructType",
@@ -70,8 +68,6 @@ __all__ = [
     "Unit",
     "Unreachable",
     "Var",
-    "ViewCall",
-    "ViewKind",
     "cases_of",
     "describe",
     "elaborate",
@@ -129,10 +125,8 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
             return fn(
                 RecordType(tuple(Field(f.name, map_types(f.type, fn)) for f in fields))
             )
-        case StructType(decl=decl, args=args):
-            return fn(StructType(decl, tuple(map_types(a, fn) for a in args)))
-        case EnumType(decl=decl, args=args):
-            return fn(EnumType(decl, tuple(map_types(a, fn) for a in args)))
+        case StructType(decl=decl, args=args) | EnumType(decl=decl, args=args):
+            return fn(nominal_type(decl, tuple(map_types(a, fn) for a in args)))
         case PtrType(kind=kind, target=target):
             return fn(PtrType(kind, map_types(target, fn)))
 
@@ -186,9 +180,10 @@ def unify(
             return bound if (not strict or bound[pattern] == actual) else None
         return {**bound, pattern: actual}
     match pattern, actual:
-        case StructType(decl=d1, args=a1), StructType(decl=d2, args=a2) if d1 is d2:
-            return many(a1, a2, bound)
-        case EnumType(decl=d1, args=a1), EnumType(decl=d2, args=a2) if d1 is d2:
+        case (
+            (StructType(decl=d1, args=a1) | EnumType(decl=d1, args=a1)),
+            (StructType(decl=d2, args=a2) | EnumType(decl=d2, args=a2)),
+        ) if d1 is d2:
             return many(a1, a2, bound)
         case ArrayType(element=e1, length=n1), ArrayType(element=e2, length=n2) if (
             not strict or n1 == n2
@@ -240,7 +235,7 @@ def resolve_trait_impl(
     """Find the concrete impl of `trait` for `receiver` during specialization."""
 
     def implements_concrete(ty: Type, tr: TraitDecl) -> bool:
-        if tr.qualified == "prelude.Any":
+        if tr.qualified == "prelude.core.Any":
             return True
         return any(
             match_impl(impl, ty, implements_concrete) is not None
@@ -254,7 +249,7 @@ def resolve_trait_impl(
         bindings = match_impl(impl, receiver, implements_concrete)
         if bindings is not None:
             return impl, bindings
-    raise AssertionError(f"missing impl of {trait.qualified} for {describe(receiver)}")
+    raise InternalError(f"missing impl of {trait.qualified} for {describe(receiver)}")
 
 
 def describe(type_: Type, qualified: bool = False) -> str:
@@ -397,6 +392,7 @@ class MethodDecl:
     params: tuple[tuple[str, Type], ...]
     result: Type
     self_ref: bool = False
+    noa: bool = False
     link_name: str | None = None
     body: Expr | None = None
     escaped: frozenset[int] = frozenset()
@@ -480,7 +476,6 @@ INT32 = PrimitiveType("Int32")
 USIZE = PrimitiveType("USize")
 FLOAT32 = PrimitiveType("Float32")
 FLOAT64 = PrimitiveType("Float64")
-TEXT = PrimitiveType("Text")
 UNIT = PrimitiveType("Unit")
 NEVER = PrimitiveType("Never")
 UINT8 = PrimitiveType("UInt8")
@@ -502,7 +497,7 @@ class Local:
 @dataclass(frozen=True)
 class Const:
     value: int | float | bool | bytes
-    type: PrimitiveType
+    type: PrimitiveType | SpanType
 
 
 @dataclass(frozen=True)
@@ -566,9 +561,9 @@ class AddrOf:
 
 
 @dataclass(frozen=True)
-class Downgrade:
+class SpanOf:
     operand: Expr
-    type: PtrType
+    type: SpanType
 
 
 @dataclass(frozen=True)
@@ -631,13 +626,6 @@ class Convert:
 
 
 @dataclass(frozen=True)
-class Fmt:
-    pieces: tuple[bytes, ...]
-    arguments: tuple[Expr, ...]
-    type: Type = field(default=TEXT, init=False)
-
-
-@dataclass(frozen=True)
 class Array:
     elements: tuple[Expr, ...]
     type: ArrayType
@@ -674,27 +662,6 @@ class TraitCall:
     type: Type
 
 
-type ViewKind = Literal[
-    "utf8",
-    "concat",
-    "len",
-    "span",
-    "subspan",
-    "upgrade",
-    "raw",
-    "offset",
-    "addr",
-]
-
-
-@dataclass(frozen=True)
-class ViewCall:
-    kind: ViewKind
-    receiver: Expr
-    arguments: tuple[Expr, ...]
-    type: Type
-
-
 type Expr = (
     Local
     | Const
@@ -707,7 +674,7 @@ type Expr = (
     | Unreachable
     | Set
     | AddrOf
-    | Downgrade
+    | SpanOf
     | Deref
     | FieldExpr
     | Tag
@@ -716,12 +683,10 @@ type Expr = (
     | Unary
     | Binary
     | Convert
-    | Fmt
     | Array
     | Build
     | Call
     | TraitCall
-    | ViewCall
 )
 
 
@@ -738,6 +703,7 @@ class Elaborator:
     enums: list[tuple[EnumDecl, ast.Enum]] = field(default_factory=list)
     traits: list[tuple[TraitDecl, ast.Trait]] = field(default_factory=list)
     impl_nodes: list[tuple[ImplDecl, ast.Impl]] = field(default_factory=list)
+    impl_defs: list[tuple[ImplDecl, tuple[ast.Def, ...]]] = field(default_factory=list)
     impls: list[ImplDecl] = field(default_factory=list)
     derived_eq: list[tuple[ImplDecl, StructDecl | EnumDecl]] = field(
         default_factory=list
@@ -747,6 +713,7 @@ class Elaborator:
 
     def declare_modules(self) -> None:
         own: dict[str, dict[str, Decl]] = {}
+        visible: dict[str, dict[str, Decl]] = {}
         exported: dict[str, dict[str, Decl]] = {}
         for name, file in self.program.modules.items():
             module = Module(name)
@@ -757,13 +724,53 @@ class Elaborator:
                 "definition",
             )
             own[name] = decls
-            exported[name] = self._exports(file, decls)
+            visible[name] = dict(decls)
+            exported[name] = {
+                sym: decls[sym]
+                for exp in file.exports
+                for sym in exp.names
+                if sym in decls
+            }
         prelude_file = self.program.modules["prelude"]
         prelude_names = tuple(n for e in prelude_file.exports for n in e.names)
+        changed = True
+        while changed:
+            changed = False
+            for name, file in self.program.modules.items():
+                seen = visible[name]
+                imports: list[tuple[str, tuple[str, ...], Loc | None]] = []
+                if not is_prelude(name):
+                    imports.append(("prelude", prelude_names, None))
+                imports.extend((i.module, i.names, i.loc) for i in file.imports)
+                for mod_name, names, loc in imports:
+                    if mod_name not in exported:
+                        continue
+                    for sym in names:
+                        if sym not in exported[mod_name]:
+                            continue
+                        target = exported[mod_name][sym]
+                        if sym in seen:
+                            if seen[sym] is target:
+                                continue
+                            if loc is None:
+                                raise TypeCheckError(
+                                    seen[sym].loc,
+                                    "duplicate-name",
+                                    f"{sym} is already named by the {mod_name}",
+                                )
+                            raise TypeCheckError(
+                                loc, "duplicate-name", f"{sym} is already named"
+                            )
+                        seen[sym] = target
+                        changed = True
+                for exp in file.exports:
+                    for sym in exp.names:
+                        if sym in seen and sym not in exported[name]:
+                            exported[name][sym] = seen[sym]
+                            changed = True
         for name, file in self.program.modules.items():
-            seen: dict[str, Decl] = dict(own[name])
-            imports: list[tuple[str, tuple[str, ...], Loc | None]] = []
-            if name != "prelude":
+            imports = []
+            if not is_prelude(name):
                 imports.append(("prelude", prelude_names, None))
             imports.extend((i.module, i.names, i.loc) for i in file.imports)
             for mod_name, names, loc in imports:
@@ -778,19 +785,15 @@ class Elaborator:
                             "missing-symbol",
                             f"{mod_name} does not export {sym}",
                         )
-                    if sym in seen and loc is None:
+            for exp in file.exports:
+                for sym in exp.names:
+                    if sym not in visible[name]:
                         raise TypeCheckError(
-                            seen[sym].loc,
-                            "duplicate-name",
-                            f"{sym} is already named by the {mod_name}",
+                            exp.loc,
+                            "missing-symbol",
+                            f"{sym} is not declared in this module",
                         )
-                    if sym in seen:
-                        assert loc is not None
-                        raise TypeCheckError(
-                            loc, "duplicate-name", f"{sym} is already named"
-                        )
-                    seen[sym] = exported[mod_name][sym]
-            self.modules[name].visible.update(seen)
+            self.modules[name].visible.update(visible[name])
 
     def _shell(self, node: ast.Struct | ast.Enum | ast.Trait, module: Module) -> Decl:
         check_type_name(node.name, node.loc)
@@ -807,19 +810,6 @@ class Elaborator:
                 decl = TraitDecl(node.name, module, node.loc)
                 self.traits.append((decl, node))
                 return decl
-
-    def _exports(self, file: ast.File, own: Mapping[str, Decl]) -> dict[str, Decl]:
-        found: dict[str, Decl] = {}
-        for export in file.exports:
-            for name in export.names:
-                if name not in own:
-                    raise TypeCheckError(
-                        export.loc,
-                        "missing-symbol",
-                        f"{name} is not declared in this module",
-                    )
-                found[name] = own[name]
-        return found
 
     def resolve_supertraits(self) -> None:
         direct: dict[TraitDecl, tuple[TraitDecl, ...]] = {}
@@ -888,6 +878,21 @@ class Elaborator:
                 *(tr for tr, _ in self.traits),
             )
         }
+        builtin_impls: list[ImplDecl] = []
+        for decl, node in (*self.structs, *self.enums):
+            if not node.def_list:
+                continue
+            self._check_impl_defs(node.def_list, decl.module, bool(decl.formals))
+            impl = ImplDecl(
+                decl.module,
+                node.loc,
+                decl.formals,
+                nominal_type(decl, decl.formals),
+                None,
+            )
+            self.impls.append(impl)
+            self.impl_defs.append((impl, node.def_list))
+            groups[decl].append(impl)
         for name, file in self.program.modules.items():
             module = self.modules[name]
             for node in file.definitions:
@@ -896,11 +901,13 @@ class Elaborator:
                 impl = self._declare_impl(node, module, trait_defs)
                 self.impls.append(impl)
                 self.impl_nodes.append((impl, node))
+                self.impl_defs.append((impl, node.def_list))
                 if impl.trait is not None:
                     groups[impl.trait].append(impl)
-                else:
-                    assert isinstance(node.type, ast.IdType)
+                elif isinstance(node.type, ast.IdType):
                     groups[module.visible[node.type.name]].append(impl)
+                else:
+                    builtin_impls.append(impl)
         for decl, node in (*self.structs, *self.enums):
             for trait_node in node.derives:
                 if trait_node.name not in ("PartialEq", "Eq"):
@@ -916,19 +923,41 @@ class Elaborator:
                     )
                     for f in decl.formals
                 )
-                target: Type = (
-                    StructType(decl, formals)
-                    if isinstance(decl, StructDecl)
-                    else EnumType(decl, formals)
-                )
+                target = nominal_type(decl, formals)
                 impl = ImplDecl(decl.module, trait_node.loc, formals, target, trait)
                 self.impls.append(impl)
                 groups[trait].append(impl)
                 if trait_node.name == "PartialEq":
                     self.derived_eq.append((impl, decl))
         for module in self.modules.values():
+            module.impls.extend(builtin_impls)
             for decl in dict.fromkeys(module.visible.values()):
                 module.impls.extend(groups[decl])
+
+    def _check_impl_defs(
+        self,
+        def_list: tuple[ast.Def, ...],
+        module: Module,
+        has_owner_formals: bool,
+    ) -> dict[str, ast.Def]:
+        defs = unique_map(((d.name, d.loc, d) for d in def_list), "method")
+        for d in defs.values():
+            is_intrinsic = (
+                is_prelude(module.name)
+                and d.link_name is not None
+                and d.link_name.startswith("snail_intrinsic__")
+            )
+            if (
+                d.link_name is not None
+                and not is_intrinsic
+                and (d.formals or has_owner_formals)
+            ):
+                raise TypeCheckError(
+                    d.loc,
+                    "extern-signature",
+                    "an extern def takes no type parameters, and neither does its impl",
+                )
+        return defs
 
     def _declare_impl(
         self,
@@ -936,14 +965,7 @@ class Elaborator:
         module: Module,
         trait_defs: Mapping[TraitDecl, Mapping[str, ast.Def]],
     ) -> ImplDecl:
-        defs = unique_map(((d.name, d.loc, d) for d in node.def_list), "method")
-        for d in defs.values():
-            if d.link_name is not None and (d.formals or node.formals):
-                raise TypeCheckError(
-                    d.loc,
-                    "extern-signature",
-                    "an extern def takes no type parameters, and neither does its impl",
-                )
+        defs = self._check_impl_defs(node.def_list, module, bool(node.formals))
         formals = self.make_formals(node.formals, module)
         trait = None if node.trait is None else trait_named(node.trait, module.visible)
         head = (
@@ -951,15 +973,35 @@ class Elaborator:
             if isinstance(node.type, ast.IdType)
             else None
         )
-        if not (
-            (isinstance(head, StructDecl | EnumDecl) and head.module is module)
-            or (trait is not None and trait.module is module)
-        ):
-            raise TypeCheckError(
-                node.loc,
-                "orphan-impl",
-                "an impl belongs in the module of its type or of its trait",
-            )
+        is_builtin_type = isinstance(
+            node.type, ast.ArrayType | ast.PtrType | ast.PrimitiveType
+        )
+        if trait is None:
+            if not (is_prelude(module.name) and is_builtin_type):
+                if isinstance(head, StructDecl | EnumDecl) and head.module is module:
+                    raise TypeCheckError(
+                        node.loc,
+                        "missing-trait",
+                        "impl requires a trait; put inherent methods directly under"
+                        " the struct or enum",
+                    )
+                raise TypeCheckError(
+                    node.loc,
+                    "orphan-impl",
+                    "an impl belongs in the module of its type or of its trait",
+                )
+        else:
+            is_prelude_builtin = is_prelude(module.name) and is_builtin_type
+            if not (
+                (isinstance(head, StructDecl | EnumDecl) and head.module is module)
+                or trait.module is module
+                or is_prelude_builtin
+            ):
+                raise TypeCheckError(
+                    node.loc,
+                    "orphan-impl",
+                    "an impl belongs in the module of its type or of its trait",
+                )
         if trait is not None:
             members = trait_defs[trait]
             for d in defs.values():
@@ -1017,10 +1059,10 @@ class Elaborator:
                 )
                 trait.methods[d.name] = method
                 self.ast_defs[method] = d
-        for impl, node in self.impl_nodes:
+        for impl, def_list in self.impl_defs:
             outer = frozenset(f.name for f in impl.formals)
             scope = type_scope(impl.module, impl.formals, impl.target)
-            for d in node.def_list:
+            for d in def_list:
                 method = self._resolve_method(
                     d, impl.module, impl, impl.target, scope, outer
                 )
@@ -1124,6 +1166,7 @@ class Elaborator:
             params=tuple(params_map.items()),
             result=result,
             self_ref=node.self_ref,
+            noa=node.noa,
             link_name=node.link_name,
         )
 
@@ -1137,6 +1180,7 @@ class Elaborator:
         ok = (
             written.has_self == required.has_self
             and written.self_ref == required.self_ref
+            and (written.noa or not required.noa)
             and len(written.formals) == len(required.formals)
             and len(written.params) == len(required.params)
             and all(
@@ -1162,10 +1206,11 @@ class Elaborator:
             describe(substitute(ty, env_display)) for _, ty in required.params
         )
         result = describe(substitute(required.result, env_display))
+        noa_part = " noa" if required.noa else ""
         raise TypeCheckError(
             written.loc,
             "signature-mismatch",
-            f"{written.name} must take ({spelled}) -> {result}"
+            f"{written.name} must take ({spelled}){noa_part} -> {result}"
             f" to implement {impl.trait.name}",
         )
 
@@ -1189,7 +1234,9 @@ class Elaborator:
                 values["self"] = self_local
             for p_name, p_type in method.params:
                 values[p_name] = Local(next(ids), p_name, p_type)
-            body_el = BodyElaborator(self, method.module, types, values, ids)
+            body_el = BodyElaborator(
+                self, method.module, types, values, ids, in_noa=method.noa
+            )
             method.body = body_el.check(ast_def.body, method.result)
             method.escaped = frozenset(body_el.escaped)
         for impl, decl in self.derived_eq:
@@ -1204,14 +1251,14 @@ class Elaborator:
         body_el = BodyElaborator(self, impl.module, impl.module.visible, {}, ids)
 
         def eq_all(pairs: Iterable[tuple[Expr, Expr]]) -> Expr:
-            expr: Expr = Const(True, BOOL)
-            for left, right in reversed(tuple(pairs)):
-                test = body_el.equality("==", left, right, impl.loc)
-                expr = (
-                    test
-                    if expr == Const(True, BOOL)
-                    else If(test, expr, Const(False, BOOL), BOOL)
-                )
+            tests = [
+                body_el.equality("==", left, right, impl.loc) for left, right in pairs
+            ]
+            if not tests:
+                return Const(True, BOOL)
+            expr = tests[-1]
+            for test in reversed(tests[:-1]):
+                expr = If(test, expr, Const(False, BOOL), BOOL)
             return expr
 
         if isinstance(decl, StructDecl):
@@ -1351,11 +1398,7 @@ class Elaborator:
                     )
                 if check_bounds:
                     self.check_bounds(found.formals, args, loc)
-                return (
-                    StructType(found, args)
-                    if isinstance(found, StructDecl)
-                    else EnumType(found, args)
-                )
+                return nominal_type(found, args)
             case TraitDecl():
                 raise TypeCheckError(
                     loc, "trait-as-type", f"{name} is a trait, not a type"
@@ -1389,7 +1432,7 @@ class Elaborator:
                     )
 
     def implements(self, type_: Type, trait: TraitDecl) -> bool:
-        if trait.qualified == "prelude.Any" or (
+        if trait.qualified == "prelude.core.Any" or (
             isinstance(type_, ParamType) and trait in type_.bounds
         ):
             return True
@@ -1421,12 +1464,8 @@ class Elaborator:
         module: Module,
         only: TraitDecl | None = None,
     ) -> LookupHit | None:
-        views = builtin_views(receiver, self.prelude_enum("Option"))
-        own: tuple[LookupHit, ...] = (
-            (views[name],) if name in views and only is None else ()
-        )
         for is_trait in (False, True):
-            found: list[LookupHit] = list(own)
+            found: list[LookupHit] = []
             for impl in module.impls:
                 if (impl.trait is not None) != is_trait:
                     continue
@@ -1462,7 +1501,6 @@ class Elaborator:
                 )
             if found:
                 return found[0]
-            own = ()
         return None
 
     def prelude_trait(self, name: str) -> TraitDecl:
@@ -1470,10 +1508,21 @@ class Elaborator:
         assert isinstance(decl, TraitDecl)
         return decl
 
-    def prelude_enum(self, name: str) -> EnumDecl:
+    def prelude_impl(self, name: str) -> ImplDecl:
         decl = self.modules["prelude"].visible[name]
-        assert isinstance(decl, EnumDecl)
-        return decl
+        for impl in self.impls:
+            if (
+                impl.trait is None
+                and isinstance(impl.target, StructType)
+                and impl.target.decl is decl
+            ):
+                return impl
+        raise InternalError(f"prelude.{name} impl is missing")
+
+    def text_type(self) -> StructType:
+        decl = self.modules["prelude"].visible["Text"]
+        assert isinstance(decl, StructDecl)
+        return StructType(decl)
 
 
 @dataclass(frozen=True)
@@ -1489,61 +1538,15 @@ class BoundCall:
     method: MethodDecl
 
 
-@dataclass(frozen=True)
-class ViewHit:
-    kind: ViewKind
-    params: tuple[Type, ...]
-    result: Type
-
-
-type LookupHit = ResolvedCall | BoundCall | ViewHit
+type LookupHit = ResolvedCall | BoundCall
 
 
 def hit_place(hit: LookupHit) -> str:
-    match hit:
-        case ResolvedCall(impl=impl):
-            return impl.loc.as_link()
-        case BoundCall(trait=trait):
-            return trait.loc.as_link()
-        case ViewHit():
-            return "builtin"
-
-
-def builtin_views(receiver: Type, option_decl: EnumDecl) -> Mapping[str, ViewHit]:
-    match receiver:
-        case PrimitiveType(name="Text"):
-            return {
-                "utf8": ViewHit("utf8", (), BYTES),
-                "concat": ViewHit("concat", (TEXT,), TEXT),
-            }
-        case ArrayType(element=element):
-            return {
-                "len": ViewHit("len", (), USIZE),
-                "span": ViewHit("span", (), SpanType(element)),
-            }
-        case SpanType(element=element):
-            return {
-                "len": ViewHit("len", (), USIZE),
-                "subspan": ViewHit("subspan", (USIZE, USIZE), receiver),
-                "raw": ViewHit("raw", (), PtrType("raw", element)),
-            }
-        case PtrType(kind="strong", target=target):
-            return {
-                "raw": ViewHit("raw", (), PtrType("raw", target)),
-            }
-        case PtrType(kind="weak", target=target):
-            return {
-                "upgrade": ViewHit(
-                    "upgrade", (), EnumType(option_decl, (PtrType("strong", target),))
-                ),
-            }
-        case PtrType(kind="raw"):
-            return {
-                "offset": ViewHit("offset", (INT32,), receiver),
-                "addr": ViewHit("addr", (), USIZE),
-            }
-        case _:
-            return {}
+    return (
+        hit.impl.loc.as_link()
+        if isinstance(hit, ResolvedCall)
+        else hit.trait.loc.as_link()
+    )
 
 
 #
@@ -1566,12 +1569,29 @@ class BodyElaborator:
     ids: Iterator[int]
     loop_frame: LoopFrame | None = None
     escaped: set[int] = field(default_factory=set)
+    in_noa: bool = False
+
+    def check_noa_call(self, method: MethodDecl, loc: Loc) -> None:
+        if not self.in_noa:
+            return
+        if not method.noa or is_heap_alloc(method):
+            raise TypeCheckError(
+                loc,
+                "noa-violation",
+                f"noa function cannot call allocating method {method.name!r}",
+            )
 
     def mark_escaped(self, expr: Expr) -> None:
         if (local_id := place_root_local(expr)) is not None:
             self.escaped.add(local_id)
 
-    def make_addr_of(self, operand: Expr) -> AddrOf:
+    def make_addr_of(self, operand: Expr, loc: Loc) -> AddrOf:
+        if self.in_noa and not is_arc_backed(operand):
+            raise TypeCheckError(
+                loc,
+                "noa-violation",
+                "cannot allocate or escape a value in a noa function",
+            )
         self.mark_escaped(operand)
         return AddrOf(operand, PtrType("strong", operand.type))
 
@@ -1612,7 +1632,7 @@ class BodyElaborator:
             case ast.UnaryExpr() if (lit := literal_value(node)) is not None:
                 return self.literal(lit, expected, node.loc)
             case ast.StringExpr(value=value):
-                return Const(value.encode("utf-8"), TEXT)
+                return self.text_const(value)
             case ast.LidExpr(name=name):
                 return self.lookup_value(name, node.loc)
             case ast.ParenExpr(value=value):
@@ -1810,7 +1830,7 @@ class BodyElaborator:
                 if isinstance(expected, PtrType) and expected.kind == "strong"
                 else None
             )
-            return self.make_addr_of(self.expr(node.operand, inner_expected))
+            return self.make_addr_of(self.expr(node.operand, inner_expected), node.loc)
         if node.operator == "^":
             inner_expected = (
                 PtrType("strong", expected.target)
@@ -1822,7 +1842,17 @@ class BodyElaborator:
                 isinstance(operand.type, PtrType) and operand.type.kind == "strong"
             ):
                 raise undefined("^", operand.type, node.loc)
-            return Downgrade(operand, PtrType("weak", operand.type.target))
+            arc_impl = self.elaborator.prelude_impl("Arc")
+            target = operand.type.target
+            return Call(
+                arc_impl.methods["downgrade"],
+                arc_impl,
+                (),
+                (target,),
+                None,
+                (operand,),
+                PtrType("weak", target),
+            )
         if node.operator == "*":
             return self.deref(node.operand, node.loc)
         operand = self.expr(node.operand)
@@ -1892,6 +1922,7 @@ class BodyElaborator:
         if isinstance(right, ast.Expr):
             return self._finish_call(hit, left.type, left, (), (right,), BOOL, loc)
         assert isinstance(hit, ResolvedCall | BoundCall)
+        self.check_noa_call(hit.method, loc)
         return call_hit(hit, left.type, (), left, (right,), BOOL)
 
     def conversion(self, node: ast.ConversionExpr) -> Convert:
@@ -1908,7 +1939,14 @@ class BodyElaborator:
             )
         return Convert(value, target)
 
-    def fmt(self, node: ast.FmtExpr) -> Fmt:
+    def text_const(self, value: str) -> Build:
+        return Build(
+            ((0, Const(value.encode("utf-8"), BYTES)),),
+            None,
+            self.elaborator.text_type(),
+        )
+
+    def fmt(self, node: ast.FmtExpr) -> Expr:
         holes = len(node.pieces) - 1
         if len(node.arguments) != holes:
             raise TypeCheckError(
@@ -1916,6 +1954,7 @@ class BodyElaborator:
                 "argument-count",
                 f"this format holds {holes} values, but {len(node.arguments)} follow",
             )
+        text_ty = self.elaborator.text_type()
         display_trait = self.elaborator.prelude_trait("Display")
         args: list[Expr] = []
         for arg_node in node.arguments:
@@ -1931,9 +1970,37 @@ class BodyElaborator:
                     " value in a format requires",
                 )
             args.append(
-                self._finish_call(hit, value.type, value, (), (), TEXT, arg_node.loc)
+                self._finish_call(hit, value.type, value, (), (), text_ty, arg_node.loc)
             )
-        return Fmt(tuple(p.encode("utf-8") for p in node.pieces), tuple(args))
+        if not args:
+            return self.text_const(node.pieces[0])
+        parts: list[Expr] = []
+        for i, arg in enumerate(args):
+            if node.pieces[i]:
+                parts.append(self.text_const(node.pieces[i]))
+            parts.append(arg)
+        if node.pieces[-1]:
+            parts.append(self.text_const(node.pieces[-1]))
+        if len(parts) == 1:
+            return parts[0]
+        text_impl = self.elaborator.prelude_impl("Text")
+        if len(parts) == 2:
+            concat_method = text_impl.methods["concat"]
+            self.check_noa_call(concat_method, node.loc)
+            return Call(
+                concat_method,
+                text_impl,
+                (),
+                (),
+                parts[0],
+                (parts[1],),
+                text_ty,
+            )
+        join_method = text_impl.methods["join"]
+        self.check_noa_call(join_method, node.loc)
+        arr = Array(tuple(parts), ArrayType(text_ty, len(parts)))
+        span = SpanOf(arr, SpanType(text_ty))
+        return Call(join_method, text_impl, (), (), None, (span,), text_ty)
 
     def instantiate(
         self,
@@ -2154,6 +2221,25 @@ class BodyElaborator:
         loc: Loc,
         only: TraitDecl | None = None,
     ) -> Expr:
+        if receiver is not None and only is None and name in ("len", "span"):
+            derefed = auto_deref(receiver)
+            if isinstance(derefed.type, ArrayType):
+                if type_args or arguments:
+                    raise TypeCheckError(
+                        loc,
+                        "argument-count",
+                        f"{name} takes a receiver and 0 arguments",
+                    )
+                if name == "len":
+                    return Seq(derefed, Const(derefed.type.length, USIZE), USIZE)
+                if self.in_noa and not is_arc_backed(derefed):
+                    raise TypeCheckError(
+                        loc,
+                        "noa-violation",
+                        "cannot allocate a span in a noa function",
+                    )
+                self.mark_escaped(derefed)
+                return SpanOf(derefed, SpanType(derefed.type.element))
         resolved = self._resolve_receiver(owner, receiver, name, loc, only)
         if resolved is None:
             raise TypeCheckError(
@@ -2175,7 +2261,7 @@ class BodyElaborator:
         hit = self.elaborator.lookup(owner, name, loc, self.module, only)
         if hit is not None:
             if receiver is not None and needs_self_ref(hit):
-                receiver = self.make_addr_of(receiver)
+                receiver = self.make_addr_of(receiver, loc)
             return hit, owner, receiver
         if receiver is None:
             return None
@@ -2185,7 +2271,7 @@ class BodyElaborator:
             if inner_hit is not None:
                 if needs_self_ref(inner_hit):
                     if isinstance(cur_owner, PtrType) and cur_owner.kind == "raw":
-                        cur_recv = self.make_addr_of(Deref(cur_recv, inner))
+                        cur_recv = self.make_addr_of(Deref(cur_recv, inner), loc)
                 else:
                     cur_recv = Deref(cur_recv, inner)
                 return inner_hit, inner, cur_recv
@@ -2203,20 +2289,8 @@ class BodyElaborator:
         expected: Type | None,
         loc: Loc,
     ) -> Expr:
-        if isinstance(hit, ViewHit):
-            if receiver is None or type_args or len(arguments) != len(hit.params):
-                raise TypeCheckError(
-                    loc,
-                    "argument-count",
-                    f"{hit.kind} takes a receiver and {len(hit.params)} arguments",
-                )
-            checked = tuple(
-                self.check(a, p) for a, p in zip(arguments, hit.params, strict=True)
-            )
-            if hit.kind == "span":
-                self.mark_escaped(receiver)
-            return ViewCall(hit.kind, receiver, checked, hit.result)
         method = hit.method
+        self.check_noa_call(method, loc)
         if method.has_self != (receiver is not None):
             message = (
                 "instance method requires a value receiver"
@@ -2365,7 +2439,9 @@ class BodyElaborator:
             occ_c = cur_occ[col]
             before, after = cur_occ[:col], cur_occ[col + 1 :]
             match occ_c.type:
-                case StructType() | RecordType() as ty:
+                case StructType() | RecordType() as ty if isinstance(
+                    first.pats[col], PatFields
+                ):
                     fields = fields_of(ty)
                     sub_occ = tuple(
                         FieldExpr(occ_c, i, f.type) for i, f in enumerate(fields)
@@ -2436,9 +2512,7 @@ class BodyElaborator:
                             ),
                         )
                         lit_branch = step(before + after, lit_rows)
-                        cond = self.equality(
-                            "==", occ_c, Const(lit.value, lit.type), loc
-                        )
+                        cond = self.equality("==", occ_c, lit.expr, loc)
                         chain = If(cond, lit_branch, chain, result_type)
                     return chain
 
@@ -2456,11 +2530,15 @@ class BodyElaborator:
             case ast.LiteralPattern(value=ast.ParenExpr()):
                 self.coerce(Unit(), subject, node.loc)
                 return PatWild(), ()
+            case ast.LiteralPattern(value=ast.StringExpr(value=value)):
+                expr = self.text_const(value)
+                self.coerce(expr, subject, node.loc)
+                return PatLit(value.encode("utf-8"), expr), ()
             case ast.LiteralPattern(value=value):
                 lit = self.expr(value, subject)
                 self.coerce(lit, subject, node.loc)
                 assert isinstance(lit, Const)
-                return PatLit(lit.value, lit.type), ()
+                return PatLit(lit.value, lit), ()
             case ast.CasePattern():
                 named = self._lookup_type(node.type, node.loc)
                 if not isinstance(subject, EnumType) or subject.decl is not named:
@@ -2547,7 +2625,7 @@ class PatBind:
 @dataclass(frozen=True)
 class PatLit:
     value: int | float | bool | bytes
-    type: PrimitiveType
+    expr: Expr
 
 
 @dataclass(frozen=True)
@@ -2643,8 +2721,41 @@ def call_hit(
     )
 
 
+def is_prelude(module_name: str) -> bool:
+    return module_name == "prelude" or module_name.startswith("prelude.")
+
+
+def is_heap_alloc(method: MethodDecl) -> bool:
+    return (
+        method.name == "alloc"
+        and isinstance(method.owner, ImplDecl)
+        and isinstance(method.owner.target, StructType)
+        and method.owner.target.decl.qualified == "prelude.heap.Heap"
+    )
+
+
+def is_arc_backed(expr: Expr) -> bool:
+    match expr:
+        case Deref(operand=op):
+            return isinstance(op.type, PtrType) and op.type.kind == "strong"
+        case FieldExpr(receiver=r):
+            return is_arc_backed(r)
+        case Index(receiver=r):
+            return isinstance(r.type, SpanType) or is_arc_backed(r)
+        case _:
+            return False
+
+
+def nominal_type(
+    decl: StructDecl | EnumDecl, args: tuple[Type, ...]
+) -> StructType | EnumType:
+    return (
+        StructType(decl, args) if isinstance(decl, StructDecl) else EnumType(decl, args)
+    )
+
+
 def needs_self_ref(hit: LookupHit) -> bool:
-    return isinstance(hit, ResolvedCall | BoundCall) and hit.method.self_ref
+    return hit.method.self_ref
 
 
 def place_root_local(expr: Expr) -> int | None:

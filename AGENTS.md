@@ -103,6 +103,20 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
     big_value
     ```
 
+-   (Snail) Write inherent methods directly under `struct` or `enum` (no `=`), indented by two spaces, and indent
+    `|` arms by two spaces under both `enum` and `match`:
+
+    ```snail
+    enum Shape
+      | Circle { radius: Float64 }
+      | Rect { width: Float64, height: Float64 }
+
+      def area(self) noa -> Float64 =
+        match self with
+          | Shape.Circle { radius } -> 3.14159 * radius * radius
+          | Shape.Rect { width, height } -> width * height
+    ```
+
 -   (Snail) Put an impl's `for<...>` clause on its own line, just before the `impl` line:
 
     ```snail

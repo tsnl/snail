@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from snail import cli, source
-from snail.excepts import TypeCheckError, UserError
+from snail.excepts import CompilerError, InternalError, TypeCheckError, UserError
 from snail.parser import ParseError, Parser
 
 __all__ = ["DiagnosticTests"]
@@ -32,6 +32,7 @@ class DiagnosticTests(unittest.TestCase):
         )
         for error_type in (UserError, ParseError, TypeCheckError):
             error = error_type(loc, "type-mismatch", "example diagnostic")
+            self.assertIsInstance(error, CompilerError)
             self.assertIs(error.loc, loc)
             self.assertEqual(error.id, "type-mismatch")
             stderr = io.StringIO()
@@ -49,6 +50,22 @@ class DiagnosticTests(unittest.TestCase):
                 stderr.getvalue(),
                 "input.snail:1:1: error[type-mismatch]: example diagnostic\n",
             )
+        ice = InternalError("broken invariant", loc)
+        self.assertIsInstance(ice, CompilerError)
+        stderr = io.StringIO()
+        with (
+            patch("sys.argv", ["snail", "build", "input.snail", "Main"]),
+            patch.object(Path, "read_bytes", return_value=b""),
+            patch.object(Parser, "parse", side_effect=ice),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            cli.main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(
+            stderr.getvalue(),
+            "input.snail:1:1: internal compiler error: broken invariant\n",
+        )
 
 
 if __name__ == "__main__":

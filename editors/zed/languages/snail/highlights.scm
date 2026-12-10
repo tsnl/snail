@@ -27,6 +27,7 @@
   "impl"
   "for"
   "def"
+  "noa"
   "var"
   "export"
   "import"

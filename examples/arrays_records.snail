@@ -1,21 +1,17 @@
 #! Summarize an array through a span, using a loop and a record.
 
 struct CollectionDemo
-
-impl CollectionDemo =
   def main() =
     var { first, total } = ArrayMath.summarize([10, 20, 30].span());
     Print.print(fmt("first {}, total {}\n", first, total))
 
 struct ArrayMath
-
-impl ArrayMath =
   ## `[10, 20, 30].span()` passes a span over all three.
-  def summarize(values: []Int32) -> {first: Int32, total: Int32} =
+  def summarize(values: []Int32) noa -> {first: Int32, total: Int32} =
     { first = values[0], total = ArrayMath.sum(values) }
 
   ## Add each value to the total so far, from the first to the last.
-  def sum(values: []Int32) -> Int32 =
+  def sum(values: []Int32) noa -> Int32 =
     var total = 0;
     var index: USize = 0;
     while index < values.len() do
@@ -24,6 +20,4 @@ impl ArrayMath =
     total
 
 struct Print
-
-impl Print =
-  extern def print(text: Text) from "snail_runtime__print_utf8"
+  extern def print(text: Text) noa from "snail_runtime__print_utf8"

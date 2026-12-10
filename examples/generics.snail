@@ -1,8 +1,6 @@
 #! Polymorphic structs, methods, and named construction.
 
 struct GenericDemo
-
-impl GenericDemo =
   def main() =
     var box = Box<Int32> { value = 42 };
     var nested: Box<Box<Int32>> = Box { value = box };
@@ -12,20 +10,13 @@ impl GenericDemo =
 
 ## A value with its type preserved.
 struct Box<T: Any> { value: T }
-
-for<T: Any>
-impl Box<T> =
-  def get(self) -> T = self.value
+  def get(self) noa -> T = self.value
 
   ## A method with its own type parameter.
-  def keep<U: Any>(self, other: U) -> U = other
+  def keep<U: Any>(self, other: U) noa -> U = other
 
 struct Identity
-
-impl Identity =
-  def apply<T: Any>(value: T) -> T = value
+  def apply<T: Any>(value: T) noa -> T = value
 
 struct Print
-
-impl Print =
-  extern def print(text: Text) from "snail_runtime__print_utf8"
+  extern def print(text: Text) noa from "snail_runtime__print_utf8"

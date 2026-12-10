@@ -458,6 +458,26 @@
               "type": "BLANK"
             }
           ]
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "FIELD",
+            "name": "def_list",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "def"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "extern_def"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -504,53 +524,44 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": "="
+          "type": "REPEAT1",
+          "content": {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "|"
+              },
+              {
+                "type": "FIELD",
+                "name": "case",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "enum_case"
+                }
+              }
+            ]
+          }
         },
         {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "STRING",
-              "value": "|"
-            },
-            {
-              "type": "BLANK"
+          "type": "REPEAT",
+          "content": {
+            "type": "FIELD",
+            "name": "def_list",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "def"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "extern_def"
+                }
+              ]
             }
-          ]
-        },
-        {
-          "type": "SEQ",
-          "members": [
-            {
-              "type": "FIELD",
-              "name": "case",
-              "content": {
-                "type": "SYMBOL",
-                "name": "enum_case"
-              }
-            },
-            {
-              "type": "REPEAT",
-              "content": {
-                "type": "SEQ",
-                "members": [
-                  {
-                    "type": "STRING",
-                    "value": "|"
-                  },
-                  {
-                    "type": "FIELD",
-                    "name": "case",
-                    "content": {
-                      "type": "SYMBOL",
-                      "name": "enum_case"
-                    }
-                  }
-                ]
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -896,6 +907,22 @@
             "type": "SYMBOL",
             "name": "param_list"
           }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "noa",
+              "content": {
+                "type": "STRING",
+                "value": "noa"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "CHOICE",
@@ -3458,10 +3485,6 @@
         },
         {
           "type": "STRING",
-          "value": "Text"
-        },
-        {
-          "type": "STRING",
           "value": "Bool"
         },
         {
@@ -4113,6 +4136,10 @@
       {
         "type": "STRING",
         "value": "def"
+      },
+      {
+        "type": "STRING",
+        "value": "noa"
       },
       {
         "type": "STRING",

@@ -3,6 +3,7 @@
 import re
 from bisect import bisect_right
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -12,7 +13,7 @@ import tree_sitter
 import tree_sitter_snail
 
 from . import ast, source, vocab
-from .excepts import UserError
+from .excepts import InternalError, UserError
 
 __all__ = ["ParseError", "Parser", "prelude"]
 
@@ -49,42 +50,26 @@ class Parser:
 
     def parse_program(self, entry: Path) -> ast.Program:
         """Parse the entry module, every module its imports reach, and the prelude."""
-        root = entry.parent
-        loaded: dict[str, ast.File] = {"prelude": prelude()}
-        pending: deque[tuple[str, Path, ast.Import | None]] = deque(
-            [(entry.stem, entry, None)]
-        )
-        while pending:
-            name, path, cause = pending.popleft()
-            if name == "prelude":
-                loc = cause.loc if cause is not None else self._read(path, None).loc
-                raise UserError(
-                    loc,
-                    "duplicate-name",
-                    "a module cannot be named prelude: that names what every"
-                    " module imports without saying so",
-                )
-            if name in loaded:
-                continue
-            parsed = self._read(path, cause)
-            loaded[name] = parsed
-            for imp in parsed.imports:
-                target = root.joinpath(*imp.module.split(".")).with_suffix(".snail")
-                pending.append((imp.module, target, imp))
-        return ast.Program(entry.stem, loaded)
+        if entry.stem == "__lib__":
+            entry_name, root = entry.parent.name, entry.parent.parent
+        else:
+            entry_name, root = entry.stem, entry.parent
+        loaded = dict(prelude())
+        loaded.update(load_graph(self, root, entry_name, entry, allow_prelude=False))
+        return ast.Program(entry_name, loaded)
 
     def program_from_file(self, name: str, file: ast.File) -> ast.Program:
         """Wrap an already-parsed entry file with the prelude."""
-        if name == "prelude":
+        if name == "prelude" or name.startswith("prelude."):
             raise UserError(
                 file.loc,
                 "duplicate-name",
                 "a module cannot be named prelude: that names what every"
                 " module imports without saying so",
             )
-        return ast.Program(name, {"prelude": prelude(), name: file})
+        return ast.Program(name, {**prelude(), name: file})
 
-    def _read(self, path: Path, cause: ast.Import | None) -> ast.File:
+    def read_file(self, path: Path, cause: ast.Import | None) -> ast.File:
         try:
             text = path.read_bytes().decode("utf-8")
         except FileNotFoundError:
@@ -96,10 +81,59 @@ class Parser:
         return self.parse(source.File(path, text))
 
 
+def load_graph(
+    parser: Parser,
+    root: Path,
+    entry_name: str,
+    entry_path: Path,
+    *,
+    allow_prelude: bool,
+) -> dict[str, ast.File]:
+    loaded: dict[str, ast.File] = {}
+    pending: deque[tuple[str, Path, ast.Import | None]] = deque(
+        [(entry_name, entry_path, None)]
+    )
+    while pending:
+        name, path, cause = pending.popleft()
+        if not allow_prelude and (name == "prelude" or name.startswith("prelude.")):
+            loc = cause.loc if cause is not None else parser.read_file(path, None).loc
+            raise UserError(
+                loc,
+                "duplicate-name",
+                "a module cannot be named prelude: that names what every"
+                " module imports without saying so",
+            )
+        if name in loaded:
+            continue
+        parsed = parser.read_file(path, cause)
+        loaded[name] = parsed
+        for imp in parsed.imports:
+            target = resolve_module_path(root, imp.module)
+            pending.append((imp.module, target, imp))
+    return loaded
+
+
+def resolve_module_path(root: Path, name: str) -> Path:
+    parts = name.split(".")
+    file_path = root.joinpath(*parts).with_suffix(".snail")
+    if file_path.exists():
+        return file_path
+    lib_path = root.joinpath(*parts, "__lib__.snail")
+    if lib_path.exists():
+        return lib_path
+    return file_path
+
+
 @cache
-def prelude() -> ast.File:
-    path = Path(__file__).with_name("prelude.snail")
-    return Parser().parse(source.File(path, path.read_bytes().decode("utf-8")))
+def prelude() -> Mapping[str, ast.File]:
+    root = Path(__file__).parent
+    return load_graph(
+        Parser(),
+        root,
+        "prelude",
+        resolve_module_path(root, "prelude"),
+        allow_prelude=True,
+    )
 
 
 #
@@ -179,6 +213,7 @@ class Builder:
                     derives=self.derives(node),
                     name=self.field_text(node, "name"),
                     field_list=self.children(node, "field", ast.Field),
+                    def_list=self.children(node, "def_list", ast.Def),
                 )
             case "enum":
                 formals = node.child_by_field_name("formals")
@@ -190,6 +225,7 @@ class Builder:
                     derives=self.derives(node),
                     name=self.field_text(node, "name"),
                     cases=self.children(node, "case", ast.EnumCase),
+                    def_list=self.children(node, "def_list", ast.Def),
                 )
             case "enum_case":
                 return ast.EnumCase(
@@ -244,6 +280,7 @@ class Builder:
                     name=self.field_text(node, "name"),
                     has_self=params.child_by_field_name("self") is not None,
                     self_ref=params.child_by_field_name("self_ref") is not None,
+                    noa=node.child_by_field_name("noa") is not None,
                     params=self.items(params, ast.Param),
                     params_trailing_comma=self.trailing(params),
                     return_type=self.optional_type(node, "return_type"),
@@ -499,7 +536,7 @@ class Builder:
             case "const":
                 return ast.Const(loc=loc, value=int(self.field_text(node, "value")))
             case _:
-                raise AssertionError(f"unexpected grammar node {kind!r}")
+                raise InternalError(f"unexpected grammar node {kind!r}", loc)
 
     def literal(self, node: tree_sitter.Node, loc: source.Loc) -> ast.ExprNode:
         value = node.child_by_field_name("value")
@@ -610,12 +647,17 @@ class Builder:
             else ()
         )
 
+    def optional_child[T: ast.BaseNode](
+        self, node: tree_sitter.Node, name: str, cls: type[T]
+    ) -> T | None:
+        raw = node.child_by_field_name(name)
+        return self.build_as(raw, cls) if raw else None
+
     def expr(self, node: tree_sitter.Node, name: str) -> ast.ExprNode:
         return cast(ast.ExprNode, self.child(node, name, ast.Expr))
 
     def optional_expr(self, node: tree_sitter.Node, name: str) -> ast.ExprNode | None:
-        raw = node.child_by_field_name(name)
-        return cast(ast.ExprNode, self.build_as(raw, ast.Expr)) if raw else None
+        return cast(ast.ExprNode | None, self.optional_child(node, name, ast.Expr))
 
     def exprs(self, node: tree_sitter.Node, name: str) -> tuple[ast.ExprNode, ...]:
         return cast(tuple[ast.ExprNode, ...], self.children(node, name, ast.Expr))
@@ -627,8 +669,7 @@ class Builder:
         return cast(ast.TypeNode, self.child(node, name, ast.Type))
 
     def optional_type(self, node: tree_sitter.Node, name: str) -> ast.TypeNode | None:
-        raw = node.child_by_field_name(name)
-        return cast(ast.TypeNode, self.build_as(raw, ast.Type)) if raw else None
+        return cast(ast.TypeNode | None, self.optional_child(node, name, ast.Type))
 
     def types(self, node: tree_sitter.Node, name: str) -> tuple[ast.TypeNode, ...]:
         return cast(tuple[ast.TypeNode, ...], self.children(node, name, ast.Type))
@@ -642,8 +683,9 @@ class Builder:
     def optional_pattern(
         self, node: tree_sitter.Node, name: str
     ) -> ast.PatternNode | None:
-        raw = node.child_by_field_name(name)
-        return cast(ast.PatternNode, self.build_as(raw, ast.Pattern)) if raw else None
+        return cast(
+            ast.PatternNode | None, self.optional_child(node, name, ast.Pattern)
+        )
 
     def build_as[T: ast.BaseNode](self, node: tree_sitter.Node, cls: type[T]) -> T:
         value = self.build(node)

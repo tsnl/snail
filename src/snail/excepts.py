@@ -5,7 +5,13 @@ from typing import Literal
 
 from .source import Loc
 
-__all__ = ["DiagnosticId", "TypeCheckError", "UserError"]
+__all__ = [
+    "CompilerError",
+    "DiagnosticId",
+    "InternalError",
+    "TypeCheckError",
+    "UserError",
+]
 
 
 #
@@ -13,13 +19,25 @@ __all__ = ["DiagnosticId", "TypeCheckError", "UserError"]
 #
 
 
+class CompilerError(Exception):
+    """Base exception for all Snail compiler errors."""
+
+
 @dataclass(frozen=True)
-class UserError(Exception):
+class UserError(CompilerError):
     """A located error, identified by a stable ID that tests and tools match on."""
 
     loc: Loc
     id: DiagnosticId
     message: str
+
+
+@dataclass(frozen=True)
+class InternalError(CompilerError):
+    """An internal compiler invariant violation (bug in the compiler)."""
+
+    message: str
+    loc: Loc | None = None
 
 
 class TypeCheckError(UserError):
@@ -54,6 +72,8 @@ type DiagnosticId = Literal[
     "missing-method",
     "missing-module",
     "missing-symbol",
+    "missing-trait",
+    "noa-violation",
     "non-exhaustive-match",
     "not-a-struct",
     "not-a-trait",

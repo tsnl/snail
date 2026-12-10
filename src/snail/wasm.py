@@ -3,8 +3,8 @@
 Values are densely packed in linear memory with C-style alignment. Local variables
 whose address or span is taken are promoted into ARC heap boxes; `&T` and `^T` are
 fat `(data_ptr, ctrl_ptr)` pointers supporting interior pointers, and `*T` is a raw
-address. Both the heap allocator (`prelude.Heap`) and ARC control-block helpers
-(`prelude.Arc`) are written in Snail and verified never to allocate in drop paths.
+address. Both the heap allocator (`prelude.heap.Heap`) and ARC control-block helpers
+(`prelude.arc.Arc`) live in Snail and enforce non-allocation via `noa`.
 """
 
 import struct
@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from . import tir, vocab
-from .excepts import TypeCheckError
+from .excepts import InternalError, TypeCheckError
 
 __all__ = ["emit"]
 
@@ -288,6 +288,7 @@ class Compiler:
     data_index: dict[bytes, int] = field(default_factory=dict)
     type_ids: dict[str, int] = field(default_factory=dict)
     type_names: list[str] = field(default_factory=list)
+    arc_helpers: dict[tuple[tir.Type, bool], str] = field(default_factory=dict)
     drop_fns: dict[tir.Type, int] = field(default_factory=dict)
     drop_table: list[str] = field(default_factory=list)
     imports: list[CompiledFunc] = field(default_factory=list)
@@ -302,24 +303,20 @@ class Compiler:
         root = Spec(main, main.owner, main.self_type, (), ())
         impls = {
             q: self._prelude_impl(q)
-            for q in dict.fromkeys(q for q, _, _, _ in RUNTIME_FUNCS)
+            for q in dict.fromkeys(q for q, _, _ in RUNTIME_FUNCS)
         }
         exports: dict[str, str] = {root.name: "main"}
-        no_alloc: list[str] = []
         self.pending.append(root)
-        for qual, method_name, export, forbid_alloc in RUNTIME_FUNCS:
+        for qual, method_name, export in RUNTIME_FUNCS:
             impl = impls[qual]
             spec = Spec(impl.methods[method_name], impl, impl.target, (), ())
             self.pending.append(spec)
             if export is not None:
                 exports[spec.name] = export
-            if forbid_alloc:
-                no_alloc.append(spec.name)
         while self.pending:
             spec = self.pending.pop()
             if spec.name not in self.started:
                 self._specialize(spec, export=exports.get(spec.name))
-        self._check_no_alloc(tuple(no_alloc))
         self._emit_global_exports()
         return self._encode_module()
 
@@ -331,30 +328,7 @@ class Compiler:
                 and impl.target.decl.qualified == qualified
             ):
                 return impl
-        raise AssertionError(f"{qualified} impl is missing")
-
-    def _check_no_alloc(self, roots: tuple[str, ...]) -> None:
-        """Verify allocator and ARC retain/release functions never allocate."""
-        by_name = {fn.name: fn for fn in self.defined}
-        forbidden = {FN_ALLOC, FN_ARC_ALLOC}
-        for root in roots:
-            visited: set[str] = set()
-            stack = [root]
-            while stack:
-                cur = stack.pop()
-                fn = by_name.get(cur)
-                if fn is None:
-                    continue
-                for part in fn.parts:
-                    if not isinstance(part, str):
-                        continue
-                    if part in forbidden:
-                        raise AssertionError(
-                            f"runtime function {cur} must not allocate (calls {part})"
-                        )
-                    if part not in visited:
-                        visited.add(part)
-                        stack.append(part)
+        raise InternalError(f"{qualified} impl is missing")
 
     def _emit_global_exports(self) -> None:
         for name, global_idx in (
@@ -369,9 +343,11 @@ class Compiler:
                 CompiledFunc(name, (), "i32", (), b.finish(), export=name)
             )
 
-    def _intrinsic_body(self, link_name: str) -> bytes | None:
+    def _intrinsic_body(self, spec: Spec, link_name: str) -> bytes | None:
         if link_name == "snail_intrinsic__bytes_type_id":
             return b"\x41" + sleb(self.type_id("[]UInt8")) + b"\x0b"
+        if link_name == "snail_intrinsic__size_of":
+            return b"\x41" + sleb(self.layout_of(spec.method_args[0]).size) + b"\x0b"
         return INTRINSICS.get(link_name)
 
     def request(self, spec: Spec) -> str:
@@ -398,8 +374,6 @@ class Compiler:
         match type_:
             case tir.PrimitiveType(name="Unit" | "Never"):
                 lay = Layout(0, 1, None, False)
-            case tir.PrimitiveType(name="Text"):
-                lay = Layout(SPAN_SIZE, 4, None, True)
             case tir.PrimitiveType(name=name):
                 vt, size, _, _ = PRIMS[name]
                 lay = Layout(size, size, vt, False)
@@ -435,7 +409,7 @@ class Compiler:
                 finally:
                     self.visiting.discard(type_)
             case _:
-                raise AssertionError(f"cannot lay out {type_}")
+                raise InternalError(f"cannot lay out {type_}")
         self.layouts[type_] = lay
         return lay
 
@@ -483,16 +457,14 @@ class Compiler:
             tag_size=tag_size,
         )
 
-    def drop_fn_index(self, type_: tir.Type) -> int:
-        """Return table index of `drop(ptr: i32)` for `type_`, or 0 if no inner ARC."""
-        if not self.layout_of(type_).has_arc:
-            return 0
-        if type_ in self.drop_fns:
-            return self.drop_fns[type_]
-        idx = len(self.drop_table) + 1
-        fn_name = f"__drop.{tir.describe(type_, qualified=True)}"
-        self.drop_fns[type_] = idx
-        self.drop_table.append(fn_name)
+    def arc_helper(self, type_: tir.Type, *, retain: bool) -> str:
+        """Emit and cache `__retain.<T>(ptr)` or `__drop.<T>(ptr)`."""
+        key = (type_, retain)
+        if key in self.arc_helpers:
+            return self.arc_helpers[key]
+        prefix = "__retain" if retain else "__drop"
+        fn_name = f"{prefix}.{tir.describe(type_, qualified=True)}"
+        self.arc_helpers[key] = fn_name
         em = FnEmitter(
             compiler=self,
             env={},
@@ -500,13 +472,24 @@ class Compiler:
             locals_map={},
             escaped=frozenset(),
         )
-        em.emit_drop_mem(type_, 0)
+        em.emit_arc_body(type_, 0, retain=retain)
         em.buf.end()
         self.defined.append(
             CompiledFunc(
                 fn_name, ("i32",), None, tuple(em.extra_locals), em.buf.finish()
             )
         )
+        return fn_name
+
+    def drop_fn_index(self, type_: tir.Type) -> int:
+        """Return table index of `drop(ptr: i32)` for `type_`, or 0 if no inner ARC."""
+        if not self.layout_of(type_).has_arc:
+            return 0
+        if type_ in self.drop_fns:
+            return self.drop_fns[type_]
+        idx = len(self.drop_table) + 1
+        self.drop_fns[type_] = idx
+        self.drop_table.append(self.arc_helper(type_, retain=False))
         return idx
 
     def _specialize(self, spec: Spec, export: str | None = None) -> None:
@@ -558,7 +541,7 @@ class Compiler:
 
         if method.body is None:
             intrinsic = (
-                self._intrinsic_body(method.link_name)
+                self._intrinsic_body(spec, method.link_name)
                 if method.link_name is not None
                 else None
             )
@@ -809,8 +792,24 @@ class FnEmitter:
             if p_lay.has_arc:
                 self.scope_drops.append((p_ty, wasm_idx, False))
 
-    def emit_drop_mem(self, type_: tir.Type, addr_loc: int) -> None:
-        self._emit_arc_op(type_, addr_loc, retain=False)
+    def emit_arc_body(self, concrete: tir.Type, addr_loc: int, *, retain: bool) -> None:
+        lay = self.compiler.layout_of(concrete)
+        match concrete:
+            case tir.PtrType() | tir.SpanType():
+                self._emit_arc_op(concrete, addr_loc, retain=retain)
+            case tir.StructType() | tir.RecordType():
+                self._walk_fields_arc(
+                    addr_loc,
+                    tuple(f.type for f in tir.fields_of(concrete)),
+                    lay.field_offsets,
+                    retain=retain,
+                )
+            case tir.ArrayType(element=element, length=length):
+                self._walk_array_arc(addr_loc, element, length, retain=retain)
+            case tir.EnumType():
+                self._walk_enum_arc(addr_loc, concrete, lay, retain=retain)
+            case _:
+                pass
 
     def _finalize_frame(self, wasm_result: ValType | None) -> tuple[bytes | str, ...]:
         if self.frame_size == 0 or self.fp_local is None:
@@ -845,15 +844,15 @@ class FnEmitter:
     # ARC retain / release emission
     #
 
-    def _arc_alloc(self, concrete_ty: tir.Type, flags: int = 0) -> int:
+    def _arc_alloc(self, concrete_ty: tir.Type) -> int:
         lay = self.compiler.layout_of(concrete_ty)
         ctrl_loc = self.alloc_local("i32")
         self.buf.i32_const(lay.size)
+        self.buf.i32_const(lay.align)
         self.buf.i32_const(self.compiler.drop_fn_index(concrete_ty))
         self.buf.i32_const(
             self.compiler.type_id(tir.describe(concrete_ty, qualified=True))
         )
-        self.buf.i32_const(flags)
         self.buf.call(FN_ARC_ALLOC)
         self.buf.local_set(ctrl_loc)
         return ctrl_loc
@@ -882,8 +881,7 @@ class FnEmitter:
 
     def _emit_arc_op(self, type_: tir.Type, addr_loc: int, *, retain: bool) -> None:
         concrete = self.sub(type_)
-        lay = self.compiler.layout_of(concrete)
-        if not lay.has_arc:
+        if not self.compiler.layout_of(concrete).has_arc:
             return
         strong_fn = FN_ARC_RETAIN_STRONG if retain else FN_ARC_RELEASE_STRONG
         weak_fn = FN_ARC_RETAIN_WEAK if retain else FN_ARC_RELEASE_WEAK
@@ -894,22 +892,13 @@ class FnEmitter:
             case tir.PtrType(kind="weak"):
                 self.buf.load_word(addr_loc, 4)
                 self.buf.call(weak_fn)
-            case tir.SpanType() | tir.PrimitiveType(name="Text"):
+            case tir.SpanType():
                 self.buf.load_word(addr_loc, 8)
                 self.buf.call(strong_fn)
-            case tir.StructType() | tir.RecordType():
-                self._walk_fields_arc(
-                    addr_loc,
-                    tuple(f.type for f in tir.fields_of(concrete)),
-                    lay.field_offsets,
-                    retain=retain,
-                )
-            case tir.ArrayType(element=element, length=length):
-                self._walk_array_arc(addr_loc, element, length, retain=retain)
-            case tir.EnumType():
-                self._walk_enum_arc(addr_loc, concrete, lay, retain=retain)
             case _:
-                pass
+                self.buf.call_local(
+                    self.compiler.arc_helper(concrete, retain=retain), addr_loc
+                )
 
     def _walk_fields_arc(
         self,
@@ -1046,8 +1035,9 @@ class FnEmitter:
             case tir.Const(value=value, type=ty):
                 if isinstance(value, bytes):
                     assert dst_loc is not None
-                    self._emit_text(value, dst_loc)
+                    self._emit_bytes(value, dst_loc)
                 else:
+                    assert isinstance(ty, tir.PrimitiveType)
                     self.buf.const(
                         PRIMS[ty.name][0],
                         int(value) if isinstance(value, bool) else value,
@@ -1106,14 +1096,19 @@ class FnEmitter:
                 assert dst_loc is not None
                 data_loc, ctrl_loc = self._emit_arc_place(operand)
                 self.buf.store_words(dst_loc, data_loc, ctrl_loc)
-            case tir.Downgrade(operand=operand):
+            case tir.SpanOf(operand=operand):
                 assert dst_loc is not None
-                tmp = self.alloc_slot(PTR_SIZE, 4)
-                self._emit(operand, tmp)
-                data_loc, ctrl_loc = self._load_fat_ptr(tmp)
-                self.buf.call_local(FN_ARC_RETAIN_WEAK, ctrl_loc)
-                self.buf.call_local(FN_ARC_RELEASE_STRONG, ctrl_loc)
-                self.buf.store_words(dst_loc, data_loc, ctrl_loc)
+                recv_ty = self.sub(operand.type)
+                assert isinstance(recv_ty, tir.ArrayType)
+                if self.compiler.layout_of(recv_ty).zero_size:
+                    self._emit_drop(operand)
+                    self.buf.store_const_words(dst_loc, 0, recv_ty.length, 0)
+                else:
+                    data_loc, ctrl_loc = self._emit_arc_place(operand)
+                    len_loc = self.alloc_local("i32")
+                    self.buf.i32_const(recv_ty.length)
+                    self.buf.local_set(len_loc)
+                    self.buf.store_words(dst_loc, data_loc, len_loc, ctrl_loc)
             case tir.Deref() | tir.FieldExpr() | tir.Index():
                 self._emit_place_read(node, dst_loc)
             case tir.Tag(subject=subject):
@@ -1137,17 +1132,31 @@ class FnEmitter:
             case tir.Convert(value=value, type=target):
                 assert isinstance(value.type, tir.PrimitiveType)
                 self._convert(value.type.name, target.name, value)
-            case tir.Fmt(pieces=pieces, arguments=arguments):
-                assert dst_loc is not None
-                self._emit_join(pieces, arguments, dst_loc)
             case tir.Array(elements=elements, type=ty):
                 self._emit_array(elements, self.sub(ty), dst_loc)
             case tir.Build(fields=fields, tag=tag, type=ty):
                 self._emit_build(fields, tag, self.sub(ty), dst_loc)
             case tir.Call() | tir.TraitCall():
                 self._emit_call(node, dst_loc)
-            case tir.ViewCall():
-                self._emit_view(node, dst_loc)
+
+    def _eval_held(
+        self, node: tir.Expr, concrete_ty: tir.Type, *, track_drop: bool = False
+    ) -> int | None:
+        """Evaluate `node` into a fresh local/slot and return its index (None if zero-size)."""
+        lay = self.compiler.layout_of(concrete_ty)
+        if lay.zero_size:
+            self._emit_drop(node)
+            return None
+        if lay.scalar is not None:
+            self._emit(node, None)
+            loc = self.alloc_local(lay.scalar)
+            self.buf.local_set(loc)
+            return loc
+        slot = self.alloc_slot(lay.size, lay.align)
+        self._emit(node, slot)
+        if track_drop and lay.has_arc:
+            self.scope_drops.append((concrete_ty, slot, False))
+        return slot
 
     def _emit_var(
         self,
@@ -1160,34 +1169,18 @@ class FnEmitter:
         lay = self.compiler.layout_of(local_ty)
         rest_scalar = self.layout_of(rest.type).scalar
         mark = len(self.scope_drops)
-        if local.id in self.escaped:
-            if lay.zero_size:
-                self._emit_drop(init)
-                src_loc: int | None = None
-            elif lay.scalar is not None:
-                self._emit(init, None)
-                src_loc = self.alloc_local(lay.scalar)
-                self.buf.local_set(src_loc)
-            else:
-                src_loc = self.alloc_slot(lay.size, lay.align)
-                self._emit(init, src_loc)
-            ctrl_loc = self._box_into_arc(local_ty, src_loc)
+        escaped = local.id in self.escaped
+        held = self._eval_held(init, local_ty, track_drop=not escaped)
+        if escaped:
+            ctrl_loc = self._box_into_arc(local_ty, held)
             self.locals_map[local.id] = EscapedSlot(ctrl_loc)
             self.scope_drops.append((local_ty, ctrl_loc, True))
-        elif lay.zero_size:
-            self._emit_drop(init)
+        elif held is None:
             self.locals_map[local.id] = ZeroSlot()
         elif lay.scalar is not None:
-            loc = self.alloc_local(lay.scalar)
-            self._emit(init, None)
-            self.buf.local_set(loc)
-            self.locals_map[local.id] = ScalarSlot(loc)
+            self.locals_map[local.id] = ScalarSlot(held)
         else:
-            slot_loc = self.alloc_slot(lay.size, lay.align)
-            self._emit(init, slot_loc)
-            self.locals_map[local.id] = MemSlot(slot_loc)
-            if lay.has_arc:
-                self.scope_drops.append((local_ty, slot_loc, False))
+            self.locals_map[local.id] = MemSlot(held)
         self._emit(rest, dst_loc)
         if rest.type == tir.NEVER:
             del self.scope_drops[mark:]
@@ -1215,7 +1208,7 @@ class FnEmitter:
                 case _:
                     pass
         mark = len(self.scope_drops)
-        addr_loc = self._emit_place_addr(target, for_write=True)
+        addr_loc = self._emit_place_addr(target)
         if lay.zero_size:
             self._emit_drop(value)
             self._pop_drops(mark)
@@ -1235,7 +1228,7 @@ class FnEmitter:
     ) -> None:
         concrete = self.sub(node.type)
         mark = len(self.scope_drops)
-        addr_loc = self._emit_place_addr(node, for_write=False)
+        addr_loc = self._emit_place_addr(node)
         if self.compiler.layout_of(concrete).zero_size:
             self._pop_drops(mark)
             return
@@ -1247,7 +1240,6 @@ class FnEmitter:
         recv_ty: tir.SpanType,
         index: tir.Expr,
         *,
-        for_write: bool = False,
         retain_span: bool = True,
     ) -> tuple[int, int]:
         """Evaluate `receiver[index]` on a span, returning `(elem_addr, span_tmp)`."""
@@ -1260,22 +1252,16 @@ class FnEmitter:
         self.buf.load_word(span_tmp, 4)
         self.buf.op(OP_I32_GE_U)
         self.buf.trap_if()
-        stride = self.compiler.layout_of(recv_ty.element).stride
-        if for_write and stride:
-            self.buf.load_word(span_tmp, 8)
-            self.buf.call(FN_ARC_CHECK_MUTABLE)
         if not retain_span:
             del self.scope_drops[mark:]
         base = self.alloc_local("i32")
         self.buf.load_into(base, span_tmp, 0)
+        stride = self.compiler.layout_of(recv_ty.element).stride
         addr = self._index_addr(base, idx_loc, stride) if stride else base
         return addr, span_tmp
 
     def _emit_place_addr(
-        self,
-        node: tir.Local | tir.FieldExpr | tir.Index | tir.Deref,
-        *,
-        for_write: bool,
+        self, node: tir.Local | tir.FieldExpr | tir.Index | tir.Deref
     ) -> int:
         match node:
             case tir.Local(id=local_id):
@@ -1287,7 +1273,7 @@ class FnEmitter:
                     case EscapedSlot(ctrl_local=ctrl):
                         return self._add_offset(ctrl, ARC_HEADER_SIZE)
                     case _:
-                        raise AssertionError("scalar local has no address")
+                        raise InternalError("scalar local has no address")
             case tir.Deref(operand=operand):
                 op_ty = self.sub(operand.type)
                 assert isinstance(op_ty, tir.PtrType)
@@ -1302,14 +1288,12 @@ class FnEmitter:
             case tir.FieldExpr(receiver=receiver, index=index):
                 recv_ty = self.sub(receiver.type)
                 recv_lay = self.compiler.layout_of(recv_ty)
-                base = self._emit_aggregate_addr(receiver, recv_ty, recv_lay, for_write)
+                base = self._emit_aggregate_addr(receiver, recv_ty, recv_lay)
                 return self._add_offset(base, recv_lay.field_offsets[index])
             case tir.Index(receiver=receiver, index=index):
                 recv_ty = self.sub(receiver.type)
                 if isinstance(recv_ty, tir.SpanType):
-                    addr, _ = self._emit_span_index(
-                        receiver, recv_ty, index, for_write=for_write
-                    )
+                    addr, _ = self._emit_span_index(receiver, recv_ty, index)
                     return addr
                 assert isinstance(recv_ty, tir.ArrayType)
                 recv_lay = self.compiler.layout_of(recv_ty)
@@ -1317,17 +1301,15 @@ class FnEmitter:
                     self._emit_drop(receiver)
                     self._emit_bounds_check(self._eval_i32(index), recv_ty.length)
                     return self.alloc_local("i32")
-                base = self._emit_aggregate_addr(receiver, recv_ty, recv_lay, for_write)
+                base = self._emit_aggregate_addr(receiver, recv_ty, recv_lay)
                 idx_loc = self._eval_i32(index)
                 self._emit_bounds_check(idx_loc, recv_ty.length)
                 stride = self.compiler.layout_of(recv_ty.element).stride
                 return self._index_addr(base, idx_loc, stride)
 
-    def _emit_aggregate_addr(
-        self, expr: tir.Expr, ty: tir.Type, lay: Layout, for_write: bool
-    ) -> int:
+    def _emit_aggregate_addr(self, expr: tir.Expr, ty: tir.Type, lay: Layout) -> int:
         if isinstance(expr, tir.Local | tir.FieldExpr | tir.Index | tir.Deref):
-            return self._emit_place_addr(expr, for_write=for_write)
+            return self._emit_place_addr(expr)
         if lay.zero_size:
             self._emit_drop(expr)
             return self.alloc_local("i32")
@@ -1354,7 +1336,10 @@ class FnEmitter:
             case tir.Deref(operand=op) if self._is_strong_ptr(op.type):
                 tmp = self.alloc_slot(PTR_SIZE, 4)
                 self._emit(op, tmp)
-                return self._load_fat_ptr(tmp)
+                data_loc, ctrl_loc = self.alloc_local("i32"), self.alloc_local("i32")
+                self.buf.load_into(data_loc, tmp, 0)
+                self.buf.load_into(ctrl_loc, tmp, 4)
+                return data_loc, ctrl_loc
             case tir.FieldExpr(receiver=r, index=index):
                 inner = self._try_arc_place(r)
                 if inner is None:
@@ -1405,7 +1390,7 @@ class FnEmitter:
             self.buf.i32_const(0)
             return
         mark = len(self.scope_drops)
-        addr = self._emit_aggregate_addr(subject, subj_ty, lay, False)
+        addr = self._emit_aggregate_addr(subject, subj_ty, lay)
         self.buf.load_word(addr, 0)
         self._pop_drops(mark, keep_scalar="i32")
 
@@ -1422,7 +1407,7 @@ class FnEmitter:
             self._emit_drop(subject)
             return
         mark = len(self.scope_drops)
-        base = self._emit_aggregate_addr(subject, subj_ty, lay, False)
+        base = self._emit_aggregate_addr(subject, subj_ty, lay)
         addr = self._add_offset(base, lay.case_offsets[tag][index])
         self._read_from_addr(field_ty, addr, dst_loc, mark=mark)
 
@@ -1480,193 +1465,9 @@ class FnEmitter:
             dst_loc, ((e, concrete.element, i * stride) for i, e in enumerate(elements))
         )
 
-    def _emit_text(self, content: bytes, dst_loc: int) -> None:
+    def _emit_bytes(self, content: bytes, dst_loc: int) -> None:
         addr = self.compiler.constant(content) if content else 0
         self.buf.store_const_words(dst_loc, addr, len(content), 0)
-
-    def _emit_join(
-        self,
-        literals: tuple[bytes, ...],
-        arguments: tuple[tir.Expr, ...],
-        dst_loc: int,
-    ) -> None:
-        if not arguments:
-            self._emit_text(literals[0], dst_loc)
-            return
-        if len(arguments) == 1 and not any(literals):
-            self._emit(arguments[0], dst_loc)
-            return
-        mark = len(self.scope_drops)
-        held: list[int] = []
-        for a in arguments:
-            slot = self.alloc_slot(SPAN_SIZE, 4)
-            self._emit(a, slot)
-            self.scope_drops.append((tir.TEXT, slot, False))
-            held.append(slot)
-        self._join_slots(literals, tuple(held), dst_loc)
-        self._pop_drops(mark)
-
-    def _join_slots(
-        self, literals: tuple[bytes, ...], held: tuple[int, ...], dst_loc: int
-    ) -> None:
-        lit_addrs = tuple(self.compiler.constant(p) if p else 0 for p in literals)
-        total = self.alloc_local("i32")
-        self.buf.i32_const(sum(len(p) for p in literals))
-        for h in held:
-            self.buf.load_word(h, 4)
-            self.buf.op(OP_I32_ADD)
-        self.buf.local_set(total)
-
-        cursor = self.alloc_local("i32")
-        self.buf.local_get(dst_loc)
-        self.buf.local_get(total)
-        self.buf.call(FN_BYTES_NEW)
-        self.buf.local_set(cursor)
-
-        def copy_lit(idx: int) -> None:
-            length = len(literals[idx])
-            if not length:
-                return
-            self.buf.local_get(cursor)
-            self.buf.i32_const(lit_addrs[idx])
-            self.buf.i32_const(length)
-            self.buf.mem_copy()
-            self.buf.add_const(cursor, cursor, length)
-
-        copy_lit(0)
-        for i, h in enumerate(held):
-            seg_len = self.alloc_local("i32")
-            self.buf.load_into(seg_len, h, 4)
-            self.buf.local_get(cursor)
-            self.buf.load_word(h, 0)
-            self.buf.local_get(seg_len)
-            self.buf.mem_copy()
-            self.buf.local_get(cursor)
-            self.buf.local_get(seg_len)
-            self.buf.op(OP_I32_ADD)
-            self.buf.local_set(cursor)
-            copy_lit(i + 1)
-
-    def _emit_view(self, node: tir.ViewCall, dst_loc: int | None) -> None:
-        recv_ty = self.sub(node.receiver.type)
-        match node.kind:
-            case "utf8":
-                assert dst_loc is not None
-                self._emit(node.receiver, dst_loc)
-            case "len":
-                if isinstance(recv_ty, tir.ArrayType):
-                    self._emit_drop(node.receiver)
-                    self.buf.i32_const(recv_ty.length)
-                else:
-                    self._emit_span_word(node.receiver, recv_ty, SPAN_SIZE, 4)
-            case "raw":
-                size = PTR_SIZE if isinstance(recv_ty, tir.PtrType) else SPAN_SIZE
-                self._emit_span_word(node.receiver, recv_ty, size, 0)
-            case "span":
-                assert isinstance(recv_ty, tir.ArrayType)
-                assert dst_loc is not None
-                if self.compiler.layout_of(recv_ty).zero_size:
-                    self._emit_drop(node.receiver)
-                    self.buf.store_const_words(dst_loc, 0, recv_ty.length, 0)
-                    return
-                data_loc, ctrl_loc = self._emit_arc_place(node.receiver)
-                len_loc = self.alloc_local("i32")
-                self.buf.i32_const(recv_ty.length)
-                self.buf.local_set(len_loc)
-                self.buf.store_words(dst_loc, data_loc, len_loc, ctrl_loc)
-            case "subspan":
-                assert isinstance(recv_ty, tir.SpanType)
-                assert dst_loc is not None
-                elem_lay = self.compiler.layout_of(recv_ty.element)
-                mark = len(self.scope_drops)
-                held = self.alloc_slot(SPAN_SIZE, 4)
-                self._emit(node.receiver, held)
-                self.scope_drops.append((recv_ty, held, False))
-                start = self._eval_i32(node.arguments[0])
-                count = self._eval_i32(node.arguments[1])
-                self.buf.load_word(held, 4)
-                self.buf.local_get(start)
-                self.buf.local_get(count)
-                self.buf.call(FN_ARC_CHECK_SUBSPAN)
-                del self.scope_drops[mark:]
-                base = self.alloc_local("i32")
-                ctrl = self.alloc_local("i32")
-                self.buf.load_into(base, held, 0)
-                self.buf.load_into(ctrl, held, 8)
-                sub_data = (
-                    self._index_addr(base, start, elem_lay.stride)
-                    if elem_lay.stride
-                    else base
-                )
-                self.buf.store_words(dst_loc, sub_data, count, ctrl)
-            case "concat":
-                assert dst_loc is not None
-                mark = len(self.scope_drops)
-                a = self.alloc_slot(SPAN_SIZE, 4)
-                self._emit(node.receiver, a)
-                self.scope_drops.append((tir.TEXT, a, False))
-                b = self.alloc_slot(SPAN_SIZE, 4)
-                self._emit(node.arguments[0], b)
-                self.scope_drops.append((tir.TEXT, b, False))
-                self.buf.load_word(a, 4)
-                self.buf.op(OP_I32_EQZ)
-                self.buf.if_()
-                self._read_from_addr(tir.TEXT, b, dst_loc)
-                self.buf.else_()
-                self.buf.load_word(b, 4)
-                self.buf.op(OP_I32_EQZ)
-                self.buf.if_()
-                self._read_from_addr(tir.TEXT, a, dst_loc)
-                self.buf.else_()
-                self._join_slots((b"", b"", b""), (a, b), dst_loc)
-                self.buf.end()
-                self.buf.end()
-                self._pop_drops(mark)
-            case "upgrade":
-                assert isinstance(recv_ty, tir.PtrType) and recv_ty.kind == "weak"
-                assert dst_loc is not None
-                res_ty = self.sub(node.type)
-                assert isinstance(res_ty, tir.EnumType)
-                res_lay = self.compiler.layout_of(res_ty)
-                cases = {n: t for n, t, _ in tir.cases_of(res_ty)}
-                none_tag, some_tag = cases["None"], cases["Some"]
-                some_off = res_lay.case_offsets[some_tag][0]
-                tmp = self.alloc_slot(PTR_SIZE, 4)
-                self._emit(node.receiver, tmp)
-                data_loc, ctrl_loc = self._load_fat_ptr(tmp)
-                self.buf.call_local(FN_ARC_TRY_UPGRADE, ctrl_loc)
-                self.buf.if_()
-                self.buf.store_const(dst_loc, some_tag, 0)
-                self.buf.store_words(
-                    self._add_offset(dst_loc, some_off), data_loc, ctrl_loc
-                )
-                self.buf.else_()
-                self.buf.store_const(dst_loc, none_tag, 0)
-                self.buf.end()
-            case "addr":
-                self._emit(node.receiver, None)
-            case "offset":
-                assert isinstance(recv_ty, tir.PtrType) and recv_ty.kind == "raw"
-                target_lay = self.compiler.layout_of(recv_ty.target)
-                self._emit(node.receiver, None)
-                if target_lay.zero_size:
-                    self._emit_drop(node.arguments[0])
-                else:
-                    self._emit(node.arguments[0], None)
-                    if target_lay.stride != 1:
-                        self.buf.i32_const(target_lay.stride)
-                        self.buf.op(OP_I32_MUL)
-                    self.buf.op(OP_I32_ADD)
-
-    def _emit_span_word(
-        self, receiver: tir.Expr, recv_ty: tir.Type, size: int, offset: int
-    ) -> None:
-        tmp = self.alloc_slot(size, 4)
-        self._emit(receiver, tmp)
-        out = self.alloc_local("i32")
-        self.buf.load_into(out, tmp, offset)
-        self._emit_arc_op(recv_ty, tmp, retain=False)
-        self.buf.local_get(out)
 
     def _emit_call(self, node: tir.Call | tir.TraitCall, dst_loc: int | None) -> None:
         method_args = tuple(self.sub(a) for a in node.method_args)
@@ -1694,21 +1495,9 @@ class FnEmitter:
         mark = len(self.scope_drops)
         arg_locals: list[int] = []
         for arg in all_args:
-            arg_ty = self.sub(arg.type)
-            lay = self.compiler.layout_of(arg_ty)
-            if lay.zero_size:
-                self._emit_drop(arg)
-            elif lay.scalar is not None:
-                self._emit(arg, None)
-                loc = self.alloc_local(lay.scalar)
-                self.buf.local_set(loc)
-                arg_locals.append(loc)
-            else:
-                slot = self.alloc_slot(lay.size, lay.align)
-                self._emit(arg, slot)
-                if lay.has_arc:
-                    self.scope_drops.append((arg_ty, slot, False))
-                arg_locals.append(slot)
+            held = self._eval_held(arg, self.sub(arg.type), track_drop=True)
+            if held is not None:
+                arg_locals.append(held)
 
         # Normal Snail callees take ownership of aggregate args; externs do not.
         if not is_extern:
@@ -1756,13 +1545,6 @@ class FnEmitter:
         self.buf.op(OP_I32_ADD)
         self.buf.local_set(out)
         return out
-
-    def _load_fat_ptr(self, slot_loc: int) -> tuple[int, int]:
-        data_loc = self.alloc_local("i32")
-        ctrl_loc = self.alloc_local("i32")
-        self.buf.load_into(data_loc, slot_loc, 0)
-        self.buf.load_into(ctrl_loc, slot_loc, 4)
-        return data_loc, ctrl_loc
 
     def _emit_bounds_check(self, idx_loc: int, length: int) -> None:
         self.buf.local_get(idx_loc)
@@ -1818,7 +1600,7 @@ class FnEmitter:
                 self._emit(operand, None)
                 self.buf.op(OP_I32_EQZ)
             case _:
-                raise AssertionError(f"unexpected unary op {op}")
+                raise InternalError(f"unexpected unary op {op}")
 
     def _binary(
         self,
@@ -1903,30 +1685,22 @@ GLOBAL_STACK_BASE = 3
 GLOBAL_HEAP_BASE = 4
 GLOBAL_TYPE_NAMES = 5
 
-FN_ALLOC = "prelude.Heap.alloc"
-FN_ARC_ALLOC = "prelude.Arc.alloc"
-FN_ARC_RETAIN_STRONG = "prelude.Arc.retain_strong"
-FN_ARC_RETAIN_WEAK = "prelude.Arc.retain_weak"
-FN_ARC_RELEASE_WEAK = "prelude.Arc.release_weak"
-FN_ARC_RELEASE_STRONG = "prelude.Arc.release_strong"
-FN_ARC_TRY_UPGRADE = "prelude.Arc.try_upgrade"
-FN_ARC_CHECK_MUTABLE = "prelude.Arc.check_mutable"
-FN_ARC_CHECK_SUBSPAN = "prelude.Arc.check_subspan"
-FN_BYTES_NEW = "prelude.Arc.bytes_new"
+FN_ARC_ALLOC = "prelude.arc.Arc.alloc"
+FN_ARC_RETAIN_STRONG = "prelude.arc.Arc.retain_strong"
+FN_ARC_RETAIN_WEAK = "prelude.arc.Arc.retain_weak"
+FN_ARC_RELEASE_WEAK = "prelude.arc.Arc.release_weak"
+FN_ARC_RELEASE_STRONG = "prelude.arc.Arc.release_strong"
 
-# (prelude_struct, method_name, wasm_export, check_no_alloc)
-RUNTIME_FUNCS: tuple[tuple[str, str, str | None, bool], ...] = (
-    ("prelude.Heap", "alloc", None, True),
-    ("prelude.Heap", "free", None, True),
-    ("prelude.Arc", "alloc", None, False),
-    ("prelude.Arc", "retain_strong", None, True),
-    ("prelude.Arc", "retain_weak", None, True),
-    ("prelude.Arc", "release_weak", None, True),
-    ("prelude.Arc", "release_strong", None, True),
-    ("prelude.Arc", "try_upgrade", None, True),
-    ("prelude.Arc", "check_mutable", None, True),
-    ("prelude.Arc", "check_subspan", None, True),
-    ("prelude.Arc", "bytes_new", "snail_bytes_new", False),
+# (prelude_struct, method_name, wasm_export)
+RUNTIME_FUNCS: tuple[tuple[str, str, str | None], ...] = (
+    ("prelude.heap.Heap", "alloc", None),
+    ("prelude.heap.Heap", "free", None),
+    ("prelude.arc.Arc", "alloc", None),
+    ("prelude.arc.Arc", "retain_strong", None),
+    ("prelude.arc.Arc", "retain_weak", None),
+    ("prelude.arc.Arc", "release_weak", None),
+    ("prelude.arc.Arc", "release_strong", None),
+    ("prelude.arc.Arc", "bytes_new", "snail_bytes_new"),
 )
 
 OP_UNREACHABLE = 0x00
@@ -1953,6 +1727,12 @@ INTRINSICS: Mapping[str, bytes] = {
     "snail_intrinsic__memory_grow": b"\x20\x00\x40\x00\x0b",
     "snail_intrinsic__trap": b"\x00\x0b",
     "snail_intrinsic__id": b"\x20\x00\x0b",
+    "snail_intrinsic__mem_copy": b"\x20\x00\x20\x01\x20\x02\xfc\x0a\x00\x00\x0b",
+    "snail_intrinsic__word0": b"\x20\x00\x28\x02\x00\x0b",
+    "snail_intrinsic__word1": b"\x20\x00\x28\x02\x04\x0b",
+    "snail_intrinsic__word2": b"\x20\x00\x28\x02\x08\x0b",
+    "snail_intrinsic__store2": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x0b",
+    "snail_intrinsic__store3": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x20\x00\x20\x03\x36\x02\x08\x0b",
     "snail_intrinsic__call_drop": b"\x20\x00\x20\x01\x11"
     + bytes((DROP_SIG_INDEX,))
     + b"\x00\x0b",

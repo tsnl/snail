@@ -37,9 +37,11 @@ Binaryen's `wasm-opt` on `PATH`).
 ## The language
 
 Each file is a module, named by its path from the entry file's directory:
-`geo/points.snail` is `geo.points`. A file starts with what it exports, then
-what it imports, then its definitions. A file that exports or imports nothing
-leaves that clause out.
+`geo/points.snail` is `geo.points`, and a directory module `geo/__lib__.snail`
+is `geo` (like Rust's `lib.rs` or Python's `__init__.py`). A file starts with
+what it exports (including re-exports of imported symbols), then what it
+imports, then its definitions. A file that exports or imports nothing leaves
+that clause out.
 
 ```snail
 export { Point, Area }
@@ -51,14 +53,16 @@ import {
 Exporting a struct, enum or trait exports its bundle: the declaration and the
 impls under it. Every impl of a trait is under the trait, wherever it is
 written, so a trait's methods are in scope wherever the trait is; a type's own
-impl is under the type. A call finds methods only among the impls in scope where
-it is written. An impl must be in the module that declares its type or its
+methods are under the type. A call finds methods only among the impls in scope
+where it is written. An impl must be in the module that declares its type or its
 trait, so every module sees the same impls of a trait. The prelude,
-`src/snail/prelude.snail`, is imported whole by every module.
+`src/snail/prelude/` (entry `src/snail/prelude/__lib__.snail`), is imported
+whole by every module using the same module loader as user code.
 
 A struct is its fields, written in braces like a record type, `struct Vec2 {
-x: Float32, y: Float32 }`; methods live in `impl` blocks. `impl Point =` gives a
-type methods of its own, and `impl Point: Shape =` implements a trait. What has
+x: Float32, y: Float32 }`, optionally followed directly by its own `def` and
+`extern def` methods. `impl Point: Shape =` implements a trait; every `impl`
+names a trait (except prelude built-in pointer/span types). What has
 nothing in it is written without the braces or the `=`: `struct Marker`,
 `trait Any`, `impl Int8: Eq`. A value of a struct with no fields is still
 `Marker {}`. A trait's
@@ -84,8 +88,9 @@ a type a method of one name, `Trait.method(value, ...)` says which is meant.
 There are no trait objects: every call is resolved when the caller is
 specialized.
 
-An enum is one of its cases, each with fields of its own, named as a struct's
-are: `enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }`. There are no
+An enum is one of its cases, each introduced by `|` with fields of its own,
+named as a struct's are, and may carry its own methods directly underneath:
+`enum List<T: Any> | Nil | Cons { head: T, tail: &List<T> }`. There are no
 tuples. A case is written with its enum, `List.Cons { head = 1, tail = &List.Nil }`,
 in expressions and in `match` arms, which test literals, cases
 (`List.Cons { head, tail }`), struct fields (`Point { x, y = 0 }`) and record
@@ -159,11 +164,13 @@ supporting interior pointers (`&p.x`, `&a[i]`) that retain the root allocation;
 a raw uncounted pointer (`p.raw()`, `s.raw()`, `.offset(n)`, `.addr()`). Taking
 the address or span of a local promotes it to an ARC heap allocation. `.` and
 `[]` auto-dereference `&T` and `*T`; a method declared `def f(&self, ...)`
-receives `&Self` and auto-promotes a local value receiver. The coalescing
-free-list heap allocator lives in `prelude.snail` (`Heap`) and is verified by
-the compiler never to allocate; the runtime reports any leaked allocations
-after `main` returns. A field is set through `self`, as `self.x <- 0`, not by
-its bare name.
+receives `&Self` and auto-promotes a local value receiver. The coalescing free-list heap allocator lives in `src/snail/prelude/heap.snail`
+(`Heap`), supports power-of-two alignments, and is checked statically via `noa`;
+the runtime reports any leaked allocations after `main` returns. A `def` (or
+trait/`extern` method signature) annotated `noa`, e.g.
+`def dot(self, other: Vec2) noa -> Float32 = ...`, is statically verified by the
+type checker never to heap-allocate or call non-`noa` functions. A field is set
+through `self`, as `self.x <- 0`, not by its bare name.
 
 Parameters and fields state their types. A `var` may leave its type to be
 inferred; a method that states no result returns `Unit`.
@@ -209,15 +216,13 @@ that no `break` leaves is `Never` too, and so is a call to a method that answers
 it: `def serve() -> Never = loop (...)`. Every call grows the stack, in tail
 position too, so recursion is as deep as the stack allows; a loop is not.
 
-A method the runtime supplies is an `extern def` in an impl block, with the name
-the runtime knows it by. It is called like any method,
-`Print.print(fmt("n = {}\n", n))`, and it can be the method a trait requires. A
-struct holds fields alone, so it imports nothing itself.
+A method the runtime supplies is an `extern def` under a struct (or in an
+`impl` block), with the name the runtime knows it by. It is called like any
+method, `Print.print(fmt("n = {}\n", n))`, and it can be the method a trait
+requires.
 
 ```snail
 struct Print
-
-impl Print =
   extern def print(text: Text) from "snail_runtime__print_utf8"
 ```
 
@@ -233,24 +238,26 @@ fails on an import the runtime does not supply.
 same array, and traps unless they are all within `s`. Indexing a span checks
 its count. Both have `len()`; spans compare with `==`.
 
-`Text` is an immutable UTF-8 span, `[]UInt8`, whose literals live in static data
-with zero heap allocation (`ctrl = 0`); `text.utf8()` views its bytes without
-copying, and writing through a `Text`'s bytes traps. A string literal's escapes are
+`Text` is an immutable UTF-8 struct defined in `src/snail/prelude/text.snail`
+wrapping `[]UInt8`,
+whose literals live in static data with zero heap allocation (`ctrl = 0`);
+`text.len()` and `text.byte(i)` inspect its bytes without copying, and
+`text.utf8()` returns a fresh mutable `[]UInt8` copy. A string literal's escapes are
 `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, and `\u{1F40C}` for the Unicode scalar value
 in the braces; any other is an error. The JS runtime reads and writes UTF-8
 directly over exported linear memory.
 
 ## Compiler passes
 
-- `parser.py` parses a module graph (including `prelude.snail`) into the
+- `parser.py` parses a module graph (including `src/snail/prelude/`) into the
   immutable `ast.Program` of `ast.py` from Tree-sitter's parse trees.
 - `tir.py` defines the typed IR and `elaborate()`s `ast.Program -> tir.Program`,
-  resolving every module, declaration, bound, impl, escape set, and pattern
-  decision tree once.
+  resolving every module, declaration, bound, impl, `noa` constraint, escape
+  set, and pattern decision tree once.
 - `wasm.py` lowers `tir.Program` directly to a Wasm32 linear-memory `.wasm`
   binary with densely packed value layouts, a shadow stack, ARC
-  retain/release/drop glue, and leak exports (using `prelude.Heap` for
-  allocation).
+  retain/release/drop glue, and leak exports (using `prelude.heap.Heap` for
+  aligned allocation).
 - `dist.py` writes the bundle and runs it on NodeJS or serves it to a browser.
 
 Run `make test` (or `uv run pytest tests/`). Backend execution tests require

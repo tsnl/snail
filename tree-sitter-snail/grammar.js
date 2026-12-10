@@ -26,7 +26,7 @@ export default grammar({
     // Formers delimit definitions and expressions even without newlines.
     reserved: {
         global: _ => [
-            "struct", "enum", "self", "trait", "impl", "for", "def", "var",
+            "struct", "enum", "self", "trait", "impl", "for", "def", "noa", "var",
             "export", "import", "derive", "fmt",
             "match", "with", "and", "or",
             "if", "then", "else", "true", "false", "extern", "from",
@@ -81,26 +81,26 @@ export default grammar({
         ),
 
         // A struct is its fields, in braces like a record type:
-        // `struct Vec2 { x: Float32, y: Float32 }`. One with no fields has no
-        // braces either: `struct Marker`. Its methods are in impl blocks.
+        // `struct Vec2 { x: Float32, y: Float32 }`, optionally followed by
+        // its inherent methods. One with no fields has no braces: `struct Marker`.
         struct: $ => seq(
             repeat(field("attribute", $.attribute)),
             "struct",
             field("name", $.tid),
             optional(field("formals", $.formal_list)),
             optional(seq("{", comma1(field("field", $.field_decl)), "}")),
+            repeat(field("def_list", choice($.def, $.extern_def))),
         ),
 
-        // `enum Color = Red | Green | Rgb { r: UInt8, g: UInt8, b: UInt8 }`,
-        // the first bar optional, so each case may start a line.
+        // `enum Color | Red | Green | Rgb { r: UInt8, g: UInt8, b: UInt8 }`,
+        // optionally followed by its inherent methods.
         enum: $ => seq(
             repeat(field("attribute", $.attribute)),
             "enum",
             field("name", $.tid),
             optional(field("formals", $.formal_list)),
-            "=",
-            optional("|"),
-            sep1(field("case", $.enum_case), "|"),
+            repeat1(seq("|", field("case", $.enum_case))),
+            repeat(field("def_list", choice($.def, $.extern_def))),
         ),
 
         // A case holds its values as named fields, like a struct, and one
@@ -139,12 +139,13 @@ export default grammar({
         ),
 
         // A def, an abstract def and an extern def share their signature.
-        // An omitted return type is Unit.
+        // An omitted return type is Unit. `noa` forbids allocation inside the body.
         _signature: $ => seq(
             "def",
             field("name", $.lid),
             optional(field("formals", $.formal_list)),
             field("params", $.param_list),
+            optional(field("noa", "noa")),
             optional(seq("->", field("return_type", $.type))),
         ),
 
@@ -497,7 +498,7 @@ export default grammar({
         primitive_type: _ => choice(
             "Int8", "Int16", "Int32", "Int64",
             "UInt8", "UInt16", "UInt32", "UInt64", "USize",
-            "Float32", "Float64", "Text", "Bool", "Unit", "Never",
+            "Float32", "Float64", "Bool", "Unit", "Never",
         ),
 
         // `[3]Int32` holds three; `[]Int32` is a span, a view of any count.

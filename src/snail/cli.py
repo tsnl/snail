@@ -7,7 +7,7 @@ from pprint import pformat
 from typing import cast
 
 from . import dist, tir, vocab, wasm
-from .excepts import UserError
+from .excepts import InternalError, UserError
 from .parser import Parser
 
 __all__ = ["main"]
@@ -58,6 +58,9 @@ def main() -> None:
         args_parser.exit(
             1, f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
         )
+    except InternalError as error:
+        where = f"{error.loc.as_link()}: " if error.loc is not None else ""
+        args_parser.exit(2, f"{where}internal compiler error: {error.message}\n")
     except (OSError, UnicodeError) as error:
         args_parser.exit(1, f"{error}\n")
 

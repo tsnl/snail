@@ -130,6 +130,7 @@ class Struct(BaseNode):
     derives: tuple[IdType, ...] = ()
     name: str
     field_list: tuple[Field, ...] = ()
+    def_list: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -140,6 +141,7 @@ class Enum(BaseNode):
     derives: tuple[IdType, ...] = ()
     name: str
     cases: tuple[EnumCase, ...]
+    def_list: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -183,6 +185,7 @@ class Def(BaseNode):
     link_name: str | None = None
     has_self: bool = False
     self_ref: bool = False
+    noa: bool = False
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     params_trailing_comma: bool = False

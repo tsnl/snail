@@ -1,8 +1,6 @@
 #! Traits, impl blocks, bounds, and a blanket impl.
 
 struct TraitDemo
-
-impl TraitDemo =
   def main() =
     var point = Point { x = 2, y = 3 };
     var labelled = LabelledPoint { point = point, label = "origin-ish" };
@@ -36,6 +34,4 @@ impl Point: Display =
   def display(self) -> Text = fmt("({}, {})", x, y)
 
 struct Print
-
-impl Print =
-  extern def print(text: Text) from "snail_runtime__print_utf8"
+  extern def print(text: Text) noa from "snail_runtime__print_utf8"

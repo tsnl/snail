@@ -130,7 +130,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(array.length, ast.Const).value, 3)
         record = expect(array.element, ast.RecordType)
         self.assertTrue(record.trailing_comma)
-        self.assertEqual(expect(record.fields[0].type, ast.PrimitiveType).name, "Text")
+        self.assertEqual(expect(record.fields[0].type, ast.IdType).name, "Text")
         self.assertEqual(expect(impl.trait, ast.IdType).name, "J")
         self.assertEqual(expect(impl.type, ast.IdType).name, "Pair")
         (formal,) = impl.formals
@@ -309,13 +309,18 @@ class ParserTests(unittest.TestCase):
     def test_enums_and_matches(self) -> None:
         file = parse_text(
             textwrap.dedent("""\
-            enum List<T: Any> =
-            | Empty
-            | Cons { head: T, tail: List<T> }
-            impl A = def f() = match List.Empty with
-              | List.Cons { head = -1, tail } -> (1 | 2)
-              | Point { x, y = () } -> x
-              | other -> List<Int32>.Cons { head = 1, tail = List.Empty }
+            enum List<T: Any>
+              | Empty
+              | Cons { head: T, tail: List<T> }
+              def is_empty(self) noa -> Bool =
+                match self with
+                  | List.Empty -> true
+                  | _ -> false
+            struct A
+              def f() = match List.Empty with
+                | List.Cons { head = -1, tail } -> (1 | 2)
+                | Point { x, y = () } -> x
+                | other -> List<Int32>.Cons { head = 1, tail = List.Empty }
             """)
         )
         list_ = expect(file.definitions[0], ast.Enum)
@@ -324,8 +329,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             [f.declaration.name for f in list_.cases[1].fields], ["head", "tail"]
         )
+        self.assertEqual(len(list_.def_list), 1)
+        self.assertTrue(list_.def_list[0].noa)
         body = expect(
-            expect(file.definitions[1], ast.Impl).def_list[0].body, ast.MatchExpr
+            expect(file.definitions[1], ast.Struct).def_list[0].body, ast.MatchExpr
         )
         self.assertIsInstance(body.value, ast.CaseExpr)
         first, second, third = body.arms
@@ -724,7 +731,7 @@ class ParserTests(unittest.TestCase):
                 path = root / parent / "example.part.snail"
                 path.parent.mkdir()
                 path.write_text(
-                    "struct Main impl Main = def main() = () struct Other impl Other = def main() = ()"
+                    "struct Main def main() = () struct Other def main() = ()"
                 )
                 digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
                 for entry in ("Main", "Other"):
@@ -760,7 +767,7 @@ class ParserTests(unittest.TestCase):
                     source.File(path, path.read_bytes().decode("utf-8"))
                 ).definitions
             ),
-            4,
+            2,
         )
         result = subprocess.run(
             [

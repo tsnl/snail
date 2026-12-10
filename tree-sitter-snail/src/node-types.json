@@ -49,6 +49,16 @@
           }
         ]
       },
+      "noa": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "noa",
+            "named": false
+          }
+        ]
+      },
       "params": {
         "multiple": false,
         "required": true,
@@ -1225,6 +1235,16 @@
           }
         ]
       },
+      "noa": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "noa",
+            "named": false
+          }
+        ]
+      },
       "params": {
         "multiple": false,
         "required": true,
@@ -1361,6 +1381,20 @@
           }
         ]
       },
+      "def_list": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "def",
+            "named": true
+          },
+          {
+            "type": "extern_def",
+            "named": true
+          }
+        ]
+      },
       "formals": {
         "multiple": false,
         "required": false,
@@ -1476,6 +1510,16 @@
           {
             "type": "lid",
             "named": true
+          }
+        ]
+      },
+      "noa": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "noa",
+            "named": false
           }
         ]
       },
@@ -3739,6 +3783,20 @@
           }
         ]
       },
+      "def_list": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "def",
+            "named": true
+          },
+          {
+            "type": "extern_def",
+            "named": true
+          }
+        ]
+      },
       "field": {
         "multiple": true,
         "required": false,
@@ -4558,10 +4616,6 @@
     "named": false
   },
   {
-    "type": "Text",
-    "named": false
-  },
-  {
     "type": "UInt16",
     "named": false
   },
@@ -4692,6 +4746,10 @@
   },
   {
     "type": "match",
+    "named": false
+  },
+  {
+    "type": "noa",
     "named": false
   },
   {

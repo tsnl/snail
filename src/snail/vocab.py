@@ -45,7 +45,6 @@ type PrimitiveType = Literal[
     "USize",
     "Float32",
     "Float64",
-    "Text",
     "Bool",
     "Unit",
     "Never",
@@ -86,7 +85,7 @@ INTEGERS: tuple[PrimitiveType, ...] = SIGNED + UNSIGNED
 FLOATS: tuple[PrimitiveType, ...] = ("Float32", "Float64")
 NUMBERS: tuple[PrimitiveType, ...] = INTEGERS + FLOATS
 BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(
-    (*NUMBERS, "Text", "Bool", "Unit", "Never", "Self")
+    (*NUMBERS, "Bool", "Unit", "Never", "Self")
 )
 
 # Integers narrower than the 32-bit Wasm scalar holding them.

@@ -15,12 +15,6 @@ export async function instantiate(bytes, write) {
             snail_runtime__print_utf8(spanPtr) {
                 write(decodeUtf8(spanPtr, instance.exports));
             },
-            snail_runtime__format_int64(retPtr, value) {
-                encodeUtf8(retPtr, String(value), instance.exports);
-            },
-            snail_runtime__format_uint64(retPtr, value) {
-                encodeUtf8(retPtr, String(BigInt.asUintN(64, value)), instance.exports);
-            },
             snail_runtime__format_float32(retPtr, value) {
                 encodeUtf8(retPtr, formatFloat32(value), instance.exports);
             },

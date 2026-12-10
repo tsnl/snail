@@ -1,0 +1,83 @@
+#! Core traits, Option, and primitive equality implementations.
+
+export { Any, Option, PartialEq, Eq }
+
+## Every type implements Any, so `T: Any` asks nothing of T.
+trait Any
+
+## A value, or none.
+derive(PartialEq, Eq)
+enum Option<T: Any>
+  | None
+  | Some { value: T }
+
+## `==` and `!=`: `a == b` calls `a.eq(b)` unless the builtins compare a and b
+## with one instruction.
+trait PartialEq =
+  def eq(self, other: Self) -> Bool
+  def ne(self, other: Self) -> Bool = !self.eq(other)
+
+## An equality that is reflexive: every value equals itself. Floats are only
+## PartialEq, since NaN is not equal to NaN.
+trait Eq: PartialEq
+
+impl Int8: PartialEq =
+  def eq(self, other: Int8) noa -> Bool = self == other
+
+impl Int16: PartialEq =
+  def eq(self, other: Int16) noa -> Bool = self == other
+
+impl Int32: PartialEq =
+  def eq(self, other: Int32) noa -> Bool = self == other
+
+impl Int64: PartialEq =
+  def eq(self, other: Int64) noa -> Bool = self == other
+
+impl UInt8: PartialEq =
+  def eq(self, other: UInt8) noa -> Bool = self == other
+
+impl UInt16: PartialEq =
+  def eq(self, other: UInt16) noa -> Bool = self == other
+
+impl UInt32: PartialEq =
+  def eq(self, other: UInt32) noa -> Bool = self == other
+
+impl UInt64: PartialEq =
+  def eq(self, other: UInt64) noa -> Bool = self == other
+
+impl USize: PartialEq =
+  def eq(self, other: USize) noa -> Bool = self == other
+
+impl Bool: PartialEq =
+  def eq(self, other: Bool) noa -> Bool = self == other
+
+impl Float32: PartialEq =
+  def eq(self, other: Float32) noa -> Bool = self == other
+
+impl Float64: PartialEq =
+  def eq(self, other: Float64) noa -> Bool = self == other
+
+impl Int8: Eq
+
+impl Int16: Eq
+
+impl Int32: Eq
+
+impl Int64: Eq
+
+impl UInt8: Eq
+
+impl UInt16: Eq
+
+impl UInt32: Eq
+
+impl UInt64: Eq
+
+impl USize: Eq
+
+impl Bool: Eq
+
+impl Unit: PartialEq =
+  def eq(self, other: Unit) noa -> Bool = true
+
+impl Unit: Eq
