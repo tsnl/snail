@@ -1077,7 +1077,7 @@ class Elaborator:
                     raise TypeCheckError(
                         d.loc,
                         "override",
-                        f"{d.name} would override {trait.name}.{d.name}",
+                        f"{d.name} would override {trait.name}::{d.name}",
                     )
             for m_name, member in members.items():
                 if member.body is None and m_name not in defs:
@@ -1576,7 +1576,7 @@ class Elaborator:
                 raise TypeCheckError(
                     loc,
                     "ambiguous-method",
-                    f"{describe(receiver)}.{name} is ambiguous: {places}",
+                    f"{describe(receiver)}::{name} is ambiguous: {places}",
                 )
             if found:
                 return found[0]
@@ -2330,7 +2330,7 @@ class BodyElaborator:
             raise TypeCheckError(
                 node.loc,
                 "receiver-mismatch",
-                f"write {trait.name}.{node.method}(value, ...) to call the"
+                f"write {trait.name}::{node.method}(value, ...) to call the"
                 " trait's method on a value",
             )
         receiver = self.expr(node.arguments[0])
@@ -2743,7 +2743,7 @@ class BodyElaborator:
                     )
                 tag, fields = cases[node.case]
                 return self._field_patterns(
-                    node.fields, fields, tag, f"{node.type}.{node.case}"
+                    node.fields, fields, tag, f"{node.type}::{node.case}"
                 )
             case ast.StructPattern():
                 if node.type is None:

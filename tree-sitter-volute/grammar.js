@@ -361,7 +361,7 @@ export default grammar({
             field("body", $._arm_expr),
         ),
 
-        // A case is always written with its enum: `List.Cons { head, tail }`.
+        // A case is always written with its enum: `List::Cons { head, tail }`.
         // A bare name binds.
         pattern: $ => choice(
             $.hole,
@@ -378,11 +378,11 @@ export default grammar({
             seq("(", ")"),
         ),
 
-        // `Color.Rgb { r, g = 0 }` tests the case and the fields it names; a
-        // case alone, `Color.Rgb`, matches whatever its fields hold.
+        // `Color::Rgb { r, g = 0 }` tests the case and the fields it names; a
+        // case alone, `Color::Rgb`, matches whatever its fields hold.
         case_pattern: $ => seq(
             field("type", $.tid),
-            ".",
+            "::",
             field("case", $.tid),
             optional(seq("{", comma1(field("field", $.field_pattern)), "}")),
         ),
@@ -442,10 +442,10 @@ export default grammar({
             ")",
         ),
 
-        // `Color.Red`, or with its fields `Color.Rgb { r = 1, g = 2, b = 3 }`.
+        // `Color::Red`, or with its fields `Color::Rgb { r = 1, g = 2, b = 3 }`.
         case_expr: $ => seq(
             field("type", $.id_type),
-            ".",
+            "::",
             field("case", $.tid),
             optional(seq("{", comma1(field("field", $.record_field)), "}")),
         ),
@@ -475,7 +475,7 @@ export default grammar({
 
         static_method_call_expr: $ => seq(
             field("receiver", $.id_type),
-            ".",
+            "::",
             field("method", $.lid),
             optional(field("type_arguments", $.type_argument_list)),
             field("arguments", $.argument_list),

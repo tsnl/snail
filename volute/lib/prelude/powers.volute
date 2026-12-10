@@ -1,6 +1,6 @@
 # Powers of ten to 128 bits, which `prelude.shortest` multiplies by.
 #
-# `Powers.ten(e + 292)` is `10^e` for `e` from -292 to 324: scaled by the
+# `Powers::ten(e + 292)` is `10^e` for `e` from -292 to 324: scaled by the
 # power of two that puts it from `2^127` up to `2^128`, and rounded up.
 # An f64 needs every entry: its least value is scaled by `10^324`, and its
 # greatest by `10^-292`.

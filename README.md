@@ -22,8 +22,8 @@ enum Shape
 impl Shape: Area =
   def area(self) noa -> Float32 =
     match self with
-      | Shape.Circle { radius } -> 3.14159 * radius * radius
-      | Shape.Rect { size } -> size.x * size.y
+      | Shape::Circle { radius } -> 3.14159 * radius * radius
+      | Shape::Rect { size } -> size.x * size.y
 
 enum List<T: Any>
   | Nil
@@ -32,15 +32,15 @@ enum List<T: Any>
 struct Demo
   def total<T: Area>(items: List<T>, acc: Float32) noa -> Float32 =
     match items with
-      | List.Nil -> acc
-      | List.Cons { head, tail } -> Demo.total(*tail, acc + head.area())
+      | List::Nil -> acc
+      | List::Cons { head, tail } -> Demo::total(*tail, acc + head.area())
 
   def main() =
     var size = Vec2 { x = 3.0, y = 4.0 };
     size.scale(2.0);
-    var rest = List.Cons { head = Shape.Rect { size = size }, tail = &List.Nil };
-    var shapes = List.Cons { head = Shape.Circle { radius = 2.0 }, tail = &rest };
-    Print.print(fmt("size={} total={}\n", size, Demo.total(shapes, 0.0)))
+    var rest = List::Cons { head = Shape::Rect { size = size }, tail = &List::Nil };
+    var shapes = List::Cons { head = Shape::Circle { radius = 2.0 }, tail = &rest };
+    Print::print(fmt("size={} total={}\n", size, Demo::total(shapes, 0.0)))
 
 struct Print
   extern def print(text: Text) noa from "volute_runtime__print_utf8"

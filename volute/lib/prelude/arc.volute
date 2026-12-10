@@ -31,62 +31,62 @@ struct Arc
 
   def alloc(payload_size: USize, align: USize, drop_fn: UInt32, type_id: UInt32) -> USize =
     var header: USize = if align > 16 then align else 16;
-    var ctrl = Heap.alloc(payload_size + header, align, type_id);
-    var w = Heap.word(ctrl);
+    var ctrl = Heap::alloc(payload_size + header, align, type_id);
+    var w = Heap::word(ctrl);
     *w <- 1;
     *(w.offset(1)) <- 1;
     *(w.offset(2)) <- drop_fn;
     *(w.offset(3)) <- UInt32(header);
     ctrl
 
-  def payload(ctrl: USize) noa -> USize = ctrl + USize(*(Heap.word(ctrl).offset(3)))
+  def payload(ctrl: USize) noa -> USize = ctrl + USize(*(Heap::word(ctrl).offset(3)))
 
   def retain_strong(ctrl: USize) noa =
     if ctrl != 0 then
-    ( var w = Heap.word(ctrl);
+    ( var w = Heap::word(ctrl);
       *w <- *w + 1 )
     else
       ()
 
   def retain_weak(ctrl: USize) noa =
     if ctrl != 0 then
-    ( var w = Heap.word(ctrl).offset(1);
+    ( var w = Heap::word(ctrl).offset(1);
       *w <- *w + 1 )
     else
       ()
 
   def release_weak(ctrl: USize) noa =
     if ctrl != 0 then
-    ( var w = Heap.word(ctrl).offset(1);
+    ( var w = Heap::word(ctrl).offset(1);
       var next = *w - 1;
       *w <- next;
-      if next == 0 then Heap.free(ctrl) else () )
+      if next == 0 then Heap::free(ctrl) else () )
     else
       ()
 
   def release_strong(ctrl: USize) noa =
     if ctrl != 0 then
-    ( var w = Heap.word(ctrl);
+    ( var w = Heap::word(ctrl);
       var next = *w - 1;
       *w <- next;
       if next == 0 then
       ( var df = *(w.offset(2));
-        if df != 0 then Arc.call_drop(Arc.payload(ctrl), df) else ();
-        Arc.release_weak(ctrl) )
+        if df != 0 then Arc::call_drop(Arc::payload(ctrl), df) else ();
+        Arc::release_weak(ctrl) )
       else
         () )
     else
       ()
 
   def downgrade<T: Any>(ptr: &T) noa -> ^T =
-    var ctrl = Arc.word1<&T>(ptr);
-    Arc.retain_weak(ctrl);
-    Arc.make_weak<T>(Arc.word0<&T>(ptr), ctrl)
+    var ctrl = Arc::word1<&T>(ptr);
+    Arc::retain_weak(ctrl);
+    Arc::make_weak<T>(Arc::word0<&T>(ptr), ctrl)
 
   def bytes_new(ret_ptr: USize, length: USize) -> USize =
-    var ctrl = Arc.alloc(length, 8, 0, Arc.bytes_type_id());
+    var ctrl = Arc::alloc(length, 8, 0, Arc::bytes_type_id());
     var data = ctrl + 16;
-    var out = Heap.word(ret_ptr);
+    var out = Heap::word(ret_ptr);
     *out <- UInt32(data);
     *(out.offset(1)) <- UInt32(length);
     *(out.offset(2)) <- UInt32(ctrl);
@@ -95,12 +95,12 @@ struct Arc
 # Heap-allocated runtime-sized spans backed by ARC.
 struct Span
   def alloc<T: Any>(count: USize, fill: T) -> []T =
-    var stride = Mem.size_of<T>();
+    var stride = Mem::size_of<T>();
     if count == 0 or stride == 0 then
-      Arc.make_span<T>(0, count, 0)
+      Arc::make_span<T>(0, count, 0)
     else
-    ( var align = Mem.align_of<T>();
-      var df = Arc.span_drop_fn<T>();
+    ( var align = Mem::align_of<T>();
+      var df = Arc::span_drop_fn<T>();
       var prefix: USize =
         if df == 0 then
           0
@@ -108,19 +108,19 @@ struct Span
           align
         else
           4;
-      if count > (2147483647 - prefix) / stride then Heap.trap() else ();
+      if count > (2147483647 - prefix) / stride then Heap::trap() else ();
       var total = count * stride;
-      var ctrl = Arc.alloc(prefix + total, align, df, Arc.span_type_id<T>());
-      var base = Arc.payload(ctrl);
-      if df != 0 then *Heap.word(base) <- UInt32(count) else ();
+      var ctrl = Arc::alloc(prefix + total, align, df, Arc::span_type_id<T>());
+      var base = Arc::payload(ctrl);
+      if df != 0 then *Heap::word(base) <- UInt32(count) else ();
       var data = base + prefix;
-      Mem.fill(data, 0, total);
-      var ptr = Ptr.from_addr<T>(data);
+      Mem::fill(data, 0, total);
+      var ptr = Ptr::from_addr<T>(data);
       var i: USize = 0;
       while i < count do
       ( *(ptr.offset(Int32(i))) <- fill;
         i <- i + 1 );
-      Arc.make_span<T>(data, count, ctrl) )
+      Arc::make_span<T>(data, count, ctrl) )
 
 for<T: Any>
 impl []T =
@@ -130,11 +130,11 @@ impl []T =
 
   def subspan(self, start: USize, count: USize) noa -> []T =
     var length = self.len();
-    if start > length or count > length - start then Heap.trap() else ();
-    var ctrl = Arc.word2<[]T>(self);
-    Arc.retain_strong(ctrl);
+    if start > length or count > length - start then Heap::trap() else ();
+    var ctrl = Arc::word2<[]T>(self);
+    Arc::retain_strong(ctrl);
     var data = self.raw().offset(Int32(start)).addr();
-    Arc.make_span<T>(data, count, ctrl)
+    Arc::make_span<T>(data, count, ctrl)
 
 # Spans are equal when their elements are, in order.
 for<T: PartialEq>
@@ -164,9 +164,9 @@ impl &T: Eq
 for<T: Any>
 impl ^T =
   def upgrade(self) noa -> Option<&T> =
-    var ctrl = Arc.word1<^T>(self);
-    if ctrl != 0 and *Heap.word(ctrl) > 0 then
-    ( Arc.retain_strong(ctrl);
-      Option.Some { value = Arc.make_ptr<T>(Arc.word0<^T>(self), ctrl) } )
+    var ctrl = Arc::word1<^T>(self);
+    if ctrl != 0 and *Heap::word(ctrl) > 0 then
+    ( Arc::retain_strong(ctrl);
+      Option::Some { value = Arc::make_ptr<T>(Arc::word0<^T>(self), ctrl) } )
     else
-      Option.None
+      Option::None
