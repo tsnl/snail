@@ -59,6 +59,7 @@ type DiagnosticId = Literal[
     "extern-signature",
     "extern-struct-construction",
     "field-mismatch",
+    "include-failed",
     "infinite-size",
     "invalid-conversion",
     "invalid-entry",

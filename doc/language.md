@@ -274,6 +274,10 @@ Unicode scalar values.
 values via `Display::display(self) -> Text` (implemented by numbers, `Bool`, and
 `Text`), and builds the result in one allocation.
 
+`include_str("shader.wgsl")` reads a UTF-8 file relative to the including source
+file at compile time and embeds its contents as a static `Text` value with zero
+heap allocation (so it is allowed in `noa` functions).
+
 ## Grammar and operator precedence
 
 Volute's grammar is conflict-free LR(1) structured as a precedence ladder (like

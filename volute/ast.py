@@ -44,6 +44,7 @@ __all__ = [
     "IfExpr",
     "Impl",
     "Import",
+    "IncludeStrExpr",
     "IndexExpr",
     "IntExpr",
     "LidExpr",
@@ -346,6 +347,12 @@ class FmtExpr(Expr):
 
 
 @dataclass(frozen=True, kw_only=True)
+class IncludeStrExpr(Expr):
+    path: str
+    trailing_comma: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
 class ConstructionExpr(Expr):
     type: IdType
     fields: tuple[RecordField, ...] = ()
@@ -417,6 +424,7 @@ type ExprNode = (
     | CaseExpr
     | ConversionExpr
     | FmtExpr
+    | IncludeStrExpr
     | ConstructionExpr
     | IndexExpr
     | MethodCallExpr

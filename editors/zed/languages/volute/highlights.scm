@@ -33,6 +33,7 @@
   "import"
   "derive"
   "fmt"
+  "include_str"
   "match"
   "with"
   "and"
