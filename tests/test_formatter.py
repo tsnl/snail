@@ -172,6 +172,7 @@ class FormatterTests(unittest.TestCase):
             struct Box<T: Any> { value: T }
               def get(self) noa -> T = self.value
               extern def raw(self) noa -> *T from "raw_ptr"
+              intrinsic def size() noa -> USize from "size_of"
             enum Color
               | Red
               | Rgb { r: UInt8, g: UInt8, b: UInt8 }
@@ -192,6 +193,8 @@ class FormatterTests(unittest.TestCase):
               def get(self) noa -> T = self.value
 
               extern def raw(self) noa -> *T from "raw_ptr"
+
+              intrinsic def size() noa -> USize from "size_of"
 
             enum Color
               | Red

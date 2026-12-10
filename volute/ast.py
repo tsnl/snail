@@ -195,6 +195,7 @@ class Field(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Def(BaseNode):
+    is_intrinsic: bool = False
     link_name: str | None = None
     self_kind: vocab.SelfKind | None = None
     noa: bool = False

@@ -1428,6 +1428,10 @@
           {
             "type": "extern_def",
             "named": true
+          },
+          {
+            "type": "intrinsic_def",
+            "named": true
           }
         ]
       },
@@ -2257,6 +2261,10 @@
           {
             "type": "extern_def",
             "named": true
+          },
+          {
+            "type": "intrinsic_def",
+            "named": true
           }
         ]
       },
@@ -2570,6 +2578,76 @@
         "types": [
           {
             "type": "int_literal",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "intrinsic_def",
+    "named": true,
+    "fields": {
+      "formals": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "formal_list",
+            "named": true
+          }
+        ]
+      },
+      "link_name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string_literal",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "lid",
+            "named": true
+          }
+        ]
+      },
+      "noa": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "noa",
+            "named": false
+          }
+        ]
+      },
+      "params": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "plain_param_list",
+            "named": true
+          },
+          {
+            "type": "self_param_list",
+            "named": true
+          }
+        ]
+      },
+      "return_type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type",
             "named": true
           }
         ]
@@ -3916,6 +3994,10 @@
           {
             "type": "extern_def",
             "named": true
+          },
+          {
+            "type": "intrinsic_def",
+            "named": true
           }
         ]
       },
@@ -4891,6 +4973,10 @@
   {
     "type": "int_literal",
     "named": true
+  },
+  {
+    "type": "intrinsic",
+    "named": false
   },
   {
     "type": "lid",

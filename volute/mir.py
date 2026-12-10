@@ -706,7 +706,7 @@ class Lowerer:
 
         if method.body is None:
             link_name = method.link_name or ""
-            if link_name.startswith("volute_intrinsic__"):
+            if method.is_intrinsic:
                 for a in spec.method_args:
                     self.layout_of(a)
                 self.intrinsics.append(

@@ -912,7 +912,32 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(gpu_buf.name, "GpuBuffer")
         self.assertEqual(gpu_buf.field_list, ())
         self.assertEqual(len(gpu_buf.def_list), 2)
+        self.assertFalse(gpu_buf.def_list[0].is_intrinsic)
         self.assertFalse(plain.is_extern)
+
+    def test_intrinsic_def(self) -> None:
+        file = parse_text(
+            textwrap.dedent("""\
+            struct Mem
+              intrinsic def size_of<T: Any>() noa -> USize from "size_of"
+            enum E
+              | A
+              intrinsic def tag(self) noa -> UInt32 from "word0"
+            for<T: Any>
+            impl *T =
+              intrinsic def addr(self) noa -> USize from "id"
+            """)
+        )
+        mem = expect(file.definitions[0], ast.Struct)
+        enum_decl = expect(file.definitions[1], ast.Enum)
+        impl_decl = expect(file.definitions[2], ast.Impl)
+        self.assertTrue(mem.def_list[0].is_intrinsic)
+        self.assertEqual(mem.def_list[0].link_name, "size_of")
+        self.assertIsNone(mem.def_list[0].body)
+        self.assertTrue(enum_decl.def_list[0].is_intrinsic)
+        self.assertEqual(enum_decl.def_list[0].link_name, "word0")
+        self.assertTrue(impl_decl.def_list[0].is_intrinsic)
+        self.assertEqual(impl_decl.def_list[0].link_name, "id")
 
 
 #

@@ -148,7 +148,8 @@ def format_defs(defs: tuple[ast.Def, ...]) -> str:
 def format_def(node: ast.Def) -> str:
     text = format_signature(node)
     if node.link_name is not None:
-        text = f"extern {text} from {string_literal(node.link_name)}"
+        keyword = "intrinsic" if node.is_intrinsic else "extern"
+        text = f"{keyword} {text} from {string_literal(node.link_name)}"
     elif node.body is not None:
         body = format_expr(node.body)
         text += f" =\n{indent(body)}" if "\n" in body else f" = {body}"

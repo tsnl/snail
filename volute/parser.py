@@ -279,14 +279,15 @@ class Builder:
                     comments=self.node_comments(node),
                     declaration=self.child(node, "declaration", ast.Param),
                 )
-            case "def" | "extern_def" | "abstract_def":
+            case "def" | "extern_def" | "intrinsic_def" | "abstract_def":
                 formals = node.child_by_field_name("formals")
                 params = self.required(node, "params")
                 return ast.Def(
                     loc=loc,
+                    is_intrinsic=kind == "intrinsic_def",
                     link_name=(
                         self.string(self.field_text(node, "link_name"), loc)
-                        if kind == "extern_def"
+                        if kind in ("extern_def", "intrinsic_def")
                         else None
                     ),
                     formals=self.formals(formals),

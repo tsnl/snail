@@ -42,6 +42,7 @@
   "then"
   "else"
   "extern"
+  "intrinsic"
   "from"
   "while"
   "do"
@@ -130,6 +131,9 @@
   name: (lid) @function)
 
 (extern_def
+  name: (lid) @function)
+
+(intrinsic_def
   name: (lid) @function)
 
 (method_call_expr

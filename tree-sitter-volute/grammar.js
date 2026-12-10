@@ -29,7 +29,7 @@ export default grammar({
             "struct", "enum", "self", "trait", "impl", "for", "def", "noa", "var",
             "export", "import", "derive", "fmt", "include_str",
             "match", "with", "and", "or",
-            "if", "then", "else", "true", "false", "extern", "from",
+            "if", "then", "else", "true", "false", "extern", "intrinsic", "from",
             "while", "do", "loop", "break", "continue",
         ],
     },
@@ -96,7 +96,7 @@ export default grammar({
                     optional(seq("{", comma1(field("field", $.field_decl)), "}")),
                 ),
             ),
-            repeat(field("def_list", choice($.def, $.extern_def))),
+            repeat(field("def_list", choice($.def, $.extern_def, $.intrinsic_def))),
         ),
 
         // `enum Color | Red | Green | Rgb { r: UInt8, g: UInt8, b: UInt8 }`,
@@ -107,7 +107,7 @@ export default grammar({
             field("name", $.tid),
             optional(field("formals", $.formal_list)),
             repeat1(seq("|", field("case", $.enum_case))),
-            repeat(field("def_list", choice($.def, $.extern_def))),
+            repeat(field("def_list", choice($.def, $.extern_def, $.intrinsic_def))),
         ),
 
         // A case holds its values as named fields, like a struct, and one
@@ -132,20 +132,21 @@ export default grammar({
         // `impl T =` gives T methods of its own; `impl T: Trait =` implements
         // a trait for it. Type parameters come first: `for<T: Show> impl ...`.
         // An impl with no methods has no `=` either: `impl Int8: Eq`. A method
-        // is defined here or, as an `extern def`, imported from the host.
+        // is defined here, imported from the host as an `extern def`, or bound
+        // to a compiler intrinsic as an `intrinsic def`.
         impl: $ => seq(
             optional(seq("for", field("formals", $.formal_list))),
             "impl",
             field("type", $.type),
             optional(seq(":", field("trait", $.type))),
-            optional(seq("=", field("def_list", repeat1(choice($.def, $.extern_def))))),
+            optional(seq("=", field("def_list", repeat1(choice($.def, $.extern_def, $.intrinsic_def))))),
         ),
 
         field_decl: $ => seq(
             field("declaration", $.param),
         ),
 
-        // A def, an abstract def and an extern def share their signature.
+        // A def, abstract def, extern def and intrinsic def share their signature.
         // An omitted return type is Unit. `noa` forbids allocation inside the body.
         _signature: $ => seq(
             "def",
@@ -165,6 +166,14 @@ export default grammar({
         // no type parameters.
         extern_def: $ => seq(
             "extern",
+            $._signature,
+            "from",
+            field("link_name", $.string_literal),
+        ),
+
+        // A compiler-supplied intrinsic, bound by its intrinsic name (stdlib only).
+        intrinsic_def: $ => seq(
+            "intrinsic",
             $._signature,
             "from",
             field("link_name", $.string_literal),

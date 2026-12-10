@@ -120,9 +120,9 @@ impl &T: Display =
 
 # A number's decimal digits, formatted in pure Volute.
 struct Digits
-  extern def f32_bits(value: Float32) noa -> UInt32 from "volute_intrinsic__f32_bits"
+  intrinsic def f32_bits(value: Float32) noa -> UInt32 from "f32_bits"
 
-  extern def f64_bits(value: Float64) noa -> UInt64 from "volute_intrinsic__f64_bits"
+  intrinsic def f64_bits(value: Float64) noa -> UInt64 from "f64_bits"
 
   def float32(value: Float32) -> Text =
     var bits = Digits::f32_bits(value);

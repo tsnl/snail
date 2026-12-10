@@ -107,9 +107,12 @@ class BackendTests(unittest.TestCase):
         # Fields stay in braces, and a trait declares no imports.
         for text in (
             'struct A { extern def f() from "f" }',
+            'struct A { intrinsic def f() from "f" }',
             'trait T = extern def f() from "f"',
+            'trait T = intrinsic def f() from "f"',
             'struct A extern def f(x) from "f"',
             'struct A extern f(x: Int32) from "f"',
+            'struct A intrinsic f(x: Int32) from "f"',
             "struct A def f() = A.field",
             "extern Print = print(text: Text)",
         ):
@@ -119,10 +122,19 @@ class BackendTests(unittest.TestCase):
         for text in (
             'struct A extern def f<T: Any>(x: T) from "f"',
             'struct A<T: Any> { x: T } extern def f() from "f"',
+            'struct A extern def f<T: Any>(x: T) from "volute_intrinsic__id"',
         ):
             with self.subTest(text=text), self.assertRaises(UserError) as raised:
                 compile_text(text + " struct Main def main() = ()")
             self.assertEqual(raised.exception.id, "extern-signature")
+        # `intrinsic def` is reserved for stdlib (`prelude` and `std`) modules.
+        for text in (
+            'struct A intrinsic def f() noa -> USize from "heap_base"',
+            'struct A intrinsic def f<T: Any>() noa -> USize from "size_of"',
+        ):
+            with self.subTest(text=text), self.assertRaises(UserError) as raised:
+                compile_text(text + " struct Main def main() = ()")
+            self.assertEqual(raised.exception.id, "intrinsic-outside-stdlib")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_an_extern_def_is_a_method(self) -> None:

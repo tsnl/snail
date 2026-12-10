@@ -8,21 +8,21 @@ import {
 
 # Low-level memory intrinsics.
 struct Mem
-  extern def size_of<T: Any>() noa -> USize from "volute_intrinsic__size_of"
+  intrinsic def size_of<T: Any>() noa -> USize from "size_of"
 
-  extern def align_of<T: Any>() noa -> USize from "volute_intrinsic__align_of"
+  intrinsic def align_of<T: Any>() noa -> USize from "align_of"
 
-  extern def copy(dst: USize, src: USize, n: USize) noa from "volute_intrinsic__mem_copy"
+  intrinsic def copy(dst: USize, src: USize, n: USize) noa from "mem_copy"
 
-  extern def fill(dst: USize, value: UInt8, n: USize) noa from "volute_intrinsic__mem_fill"
+  intrinsic def fill(dst: USize, value: UInt8, n: USize) noa from "mem_fill"
 
 # Raw pointer construction.
 struct Ptr
-  extern def from_addr<T: Any>(addr: USize) noa -> *T from "volute_intrinsic__id"
+  intrinsic def from_addr<T: Any>(addr: USize) noa -> *T from "id"
 
 for<T: Any>
 impl *T =
-  extern def addr(self) noa -> USize from "volute_intrinsic__id"
+  intrinsic def addr(self) noa -> USize from "id"
 
   def offset(self, count: Int32) noa -> *T = Ptr::from_addr<T>(self.addr() + USize(count) * Mem::size_of<T>())
 
@@ -35,23 +35,23 @@ impl *T: Eq
 
 # Coalescing free-list heap allocator over linear memory with power-of-two alignment.
 struct Heap
-  extern def base() noa -> USize from "volute_intrinsic__heap_base"
+  intrinsic def base() noa -> USize from "heap_base"
 
-  extern def end() noa -> USize from "volute_intrinsic__heap_end"
+  intrinsic def end() noa -> USize from "heap_end"
 
-  extern def set_end(addr: USize) noa from "volute_intrinsic__set_heap_end"
+  intrinsic def set_end(addr: USize) noa from "set_heap_end"
 
-  extern def free_head() noa -> USize from "volute_intrinsic__free_head"
+  intrinsic def free_head() noa -> USize from "free_head"
 
-  extern def set_free_head(addr: USize) noa from "volute_intrinsic__set_free_head"
+  intrinsic def set_free_head(addr: USize) noa from "set_free_head"
 
-  extern def memory_size() noa -> USize from "volute_intrinsic__memory_size"
+  intrinsic def memory_size() noa -> USize from "memory_size"
 
-  extern def memory_grow(pages: USize) noa -> Int32 from "volute_intrinsic__memory_grow"
+  intrinsic def memory_grow(pages: USize) noa -> Int32 from "memory_grow"
 
-  extern def trap() noa -> Never from "volute_intrinsic__trap"
+  intrinsic def trap() noa -> Never from "trap"
 
-  extern def word(addr: USize) noa -> *UInt32 from "volute_intrinsic__id"
+  intrinsic def word(addr: USize) noa -> *UInt32 from "id"
 
   def link_prev(prev: USize, next: USize) noa = if prev == 0 then Heap::set_free_head(next) else *(Heap::word(prev).offset(1)) <- UInt32(next)
 

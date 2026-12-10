@@ -9,25 +9,25 @@ import {
 
 # Reference-counted control blocks: `[strong, weak, drop_fn, payload_offset, ...pad..., payload...]`.
 struct Arc
-  extern def call_drop(ptr: USize, fn_idx: UInt32) noa from "volute_intrinsic__call_drop"
+  intrinsic def call_drop(ptr: USize, fn_idx: UInt32) noa from "call_drop"
 
-  extern def bytes_type_id() noa -> UInt32 from "volute_intrinsic__bytes_type_id"
+  intrinsic def bytes_type_id() noa -> UInt32 from "bytes_type_id"
 
-  extern def span_drop_fn<T: Any>() noa -> UInt32 from "volute_intrinsic__span_drop_fn"
+  intrinsic def span_drop_fn<T: Any>() noa -> UInt32 from "span_drop_fn"
 
-  extern def span_type_id<T: Any>() noa -> UInt32 from "volute_intrinsic__span_type_id"
+  intrinsic def span_type_id<T: Any>() noa -> UInt32 from "span_type_id"
 
-  extern def word0<T: Any>(value: T) noa -> USize from "volute_intrinsic__word0"
+  intrinsic def word0<T: Any>(value: T) noa -> USize from "word0"
 
-  extern def word1<T: Any>(value: T) noa -> USize from "volute_intrinsic__word1"
+  intrinsic def word1<T: Any>(value: T) noa -> USize from "word1"
 
-  extern def word2<T: Any>(value: T) noa -> USize from "volute_intrinsic__word2"
+  intrinsic def word2<T: Any>(value: T) noa -> USize from "word2"
 
-  extern def make_ptr<T: Any>(data: USize, ctrl: USize) noa -> &T from "volute_intrinsic__store2"
+  intrinsic def make_ptr<T: Any>(data: USize, ctrl: USize) noa -> &T from "store2"
 
-  extern def make_weak<T: Any>(data: USize, ctrl: USize) noa -> ^T from "volute_intrinsic__store2"
+  intrinsic def make_weak<T: Any>(data: USize, ctrl: USize) noa -> ^T from "store2"
 
-  extern def make_span<T: Any>(data: USize, length: USize, ctrl: USize) noa -> []T from "volute_intrinsic__store3"
+  intrinsic def make_span<T: Any>(data: USize, length: USize, ctrl: USize) noa -> []T from "store3"
 
   def alloc(payload_size: USize, align: USize, drop_fn: UInt32, type_id: UInt32) -> USize =
     var header: USize = if align > 16 then align else 16;
@@ -124,9 +124,9 @@ struct Span
 
 for<T: Any>
 impl []T =
-  extern def len(self) noa -> USize from "volute_intrinsic__word1"
+  intrinsic def len(self) noa -> USize from "word1"
 
-  extern def raw(self) noa -> *T from "volute_intrinsic__word0"
+  intrinsic def raw(self) noa -> *T from "word0"
 
   def subspan(self, start: USize, count: USize) noa -> []T =
     var length = self.len();
@@ -152,7 +152,7 @@ impl []T: Eq
 
 for<T: Any>
 impl &T =
-  extern def raw(self) noa -> *T from "volute_intrinsic__word0"
+  intrinsic def raw(self) noa -> *T from "word0"
 
 for<T: PartialEq>
 impl &T: PartialEq =
