@@ -164,7 +164,7 @@ class ParserTests(unittest.TestCase):
     def test_calls_indices_and_records(self) -> None:
         node = expression(
             textwrap.dedent("""\
-            Factory.make(
+            Factory::make(
               T {
                 v=1,
               },
@@ -212,7 +212,7 @@ class ParserTests(unittest.TestCase):
             ) -> Box<U> = Box<U> {
               value=x,
             }
-            impl Main = def main() = Factory.make<
+            impl Main = def main() = Factory::make<
               Box<Box<Int32>>,
             >(
               Box {value=1},
@@ -234,6 +234,12 @@ class ParserTests(unittest.TestCase):
         outer = expect(call.type_arguments[0], ast.IdType)
         inner = expect(outer.arguments[0], ast.IdType)
         self.assertEqual(expect(inner.arguments[0], ast.PrimitiveType).name, "Int32")
+        generic_recv = expression("Span<Int32>::name()", ast.StaticMethodCallExpr)
+        self.assertEqual(generic_recv.receiver.name, "Span")
+        self.assertEqual(
+            expect(generic_recv.receiver.arguments[0], ast.PrimitiveType).name, "Int32"
+        )
+        self.assertEqual(generic_recv.method, "name")
 
     def test_generic_parameter_suffixes(self) -> None:
         file = parse_text(
@@ -282,6 +288,8 @@ class ParserTests(unittest.TestCase):
         for text in (
             "module M =",
             "struct A impl A = def f() = A.x",
+            "struct A impl A = def f() = A::x",
+            "struct A impl A = def f() = A.g()",
             "struct A impl A = def f(x, self) = x",
             "struct A impl A = def f(self: A) = self",
             "struct A impl A = def f(self, self) = self",
@@ -313,13 +321,13 @@ class ParserTests(unittest.TestCase):
               | Cons { head: T, tail: List<T> }
               def is_empty(self) noa -> Bool =
                 match self with
-                  | List.Empty -> true
+                  | List::Empty -> true
                   | _ -> false
             struct A
-              def f() = match List.Empty with
-                | List.Cons { head = -1, tail } -> (1 | 2)
+              def f() = match List::Empty with
+                | List::Cons { head = -1, tail } -> (1 | 2)
                 | Point { x, y = () } -> x
-                | other -> List<Int32>.Cons { head = 1, tail = List.Empty }
+                | other -> List<Int32>::Cons { head = 1, tail = List::Empty }
             """)
         )
         list_ = expect(file.definitions[0], ast.Enum)
@@ -356,9 +364,11 @@ class ParserTests(unittest.TestCase):
         for text in (
             "enum E = A(Int32)",
             "enum E = A {}",
-            "enum E = A struct S impl S = def f() = E.A(1)",
-            "enum E = A struct S impl S = def f() = E.A {}",
-            "enum E = A struct S impl S = def f(e: E) = match e with | E.A(x) -> ()",
+            "enum E | A struct S impl S = def f() = E::A(1)",
+            "enum E | A struct S impl S = def f() = E::A {}",
+            "enum E | A struct S impl S = def f(e: E) = match e with | E::A(x) -> ()",
+            "enum E | A struct S impl S = def f() = E.A",
+            "enum E | A struct S impl S = def f(e: E) = match e with | E.A -> ()",
         ):
             with self.subTest(text=text), self.assertRaises(ParseError):
                 parse_text(text)
@@ -655,7 +665,7 @@ class ParserTests(unittest.TestCase):
         # The innermost error is reported: the line of the mistake, not the
         # def the parser gave up on, and a token it skipped by name.
         places = {
-            "struct A\nimpl A =\n  def f() =\n    var x = 1\n    A.g(x)\n": (
+            "struct A\nimpl A =\n  def f() =\n    var x = 1\n    A::g(x)\n": (
                 4,
                 "invalid syntax",
             ),
@@ -663,7 +673,7 @@ class ParserTests(unittest.TestCase):
                 4,
                 "unexpected |",
             ),
-            "struct A\nimpl A =\n  def f() = A.g(1": (
+            "struct A\nimpl A =\n  def f() = A::g(1": (
                 3,
                 "expected )",
             ),
@@ -789,7 +799,7 @@ class ParserTests(unittest.TestCase):
             )
             entry = root / "app/math.volute"
             entry.write_text(
-                "import { math { Adder } } struct Main def main() -> Int32 = Adder.one(41)\n"
+                "import { math { Adder } } struct Main def main() -> Int32 = Adder::one(41)\n"
             )
             result = subprocess.run(
                 [

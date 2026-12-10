@@ -234,7 +234,7 @@ def format_expr(node: ast.ExprNode) -> str:
         case ast.CaseExpr():
             fields = [format_record_field(f) for f in node.fields]
             suffix = f" {braces(fields, node.trailing_comma)}" if fields else ""
-            text = f"{format_type(node.type)}.{node.case}{suffix}"
+            text = f"{format_type(node.type)}::{node.case}{suffix}"
         case ast.ConversionExpr():
             text = f"{node.type.name}({format_expr(node.value)})"
         case ast.FmtExpr():
@@ -257,7 +257,7 @@ def format_expr(node: ast.ExprNode) -> str:
                 node.type_arguments, node.type_arguments_trailing_comma
             )
             args = format_arguments(node.arguments, node.arguments_trailing_comma)
-            text = f"{format_type(node.receiver)}.{node.method}{types}{args}"
+            text = f"{format_type(node.receiver)}::{node.method}{types}{args}"
         case ast.DotExpr():
             text = f"{format_expr(node.receiver)}.{node.member}"
         case ast.UnaryExpr():
@@ -386,7 +386,7 @@ def format_pattern(node: ast.PatternNode) -> str:
         case ast.CasePattern():
             fields = [format_field_pattern(f) for f in node.fields]
             suffix = f" {braces(fields, node.trailing_comma)}" if fields else ""
-            return f"{node.type}.{node.case}{suffix}"
+            return f"{node.type}::{node.case}{suffix}"
         case ast.StructPattern():
             fields = braces(
                 [format_field_pattern(f) for f in node.fields], node.trailing_comma

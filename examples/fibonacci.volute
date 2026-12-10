@@ -2,16 +2,16 @@
 
 struct Fibonacci
   def main() =
-    var f0 = Fibonacci.fn(42);
-    var f1 = Fibonacci.fn(44);
-    Print.print(fmt("{}\n", f0 + f1))
+    var f0 = Fibonacci::fn(42);
+    var f1 = Fibonacci::fn(44);
+    Print::print(fmt("{}\n", f0 + f1))
 
   def fn(n: Int32) noa -> Int32 =
     if n <= 1 then
       n
     else
-    ( var f0 = Fibonacci.fn(n - 1);
-      var f1 = Fibonacci.fn(n - 2);
+    ( var f0 = Fibonacci::fn(n - 1);
+      var f1 = Fibonacci::fn(n - 2);
       f0 + f1 )
 
 struct Print

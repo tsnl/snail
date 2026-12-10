@@ -113,8 +113,8 @@ All advice applies to both Python and Volute unless explicitly specified or inap
 
       def area(self) noa -> Float64 =
         match self with
-          | Shape.Circle { radius } -> 3.14159 * radius * radius
-          | Shape.Rect { width, height } -> width * height
+          | Shape::Circle { radius } -> 3.14159 * radius * radius
+          | Shape::Rect { width, height } -> width * height
     ```
 
 -   (Volute) Put an impl's `for<...>` clause on its own line, just before the `impl` line:

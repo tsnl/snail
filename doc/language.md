@@ -47,21 +47,21 @@ enum Shape
 
   def area(self) noa -> Float32 =
     match self with
-      | Shape.Circle { radius } -> 3.14159 * radius * radius
-      | Shape.Rect { width, height } -> width * height
-      | Shape.Empty -> 0.0
+      | Shape::Circle { radius } -> 3.14159 * radius * radius
+      | Shape::Rect { width, height } -> width * height
+      | Shape::Empty -> 0.0
 ```
 
-Cases are always qualified by their enum name (`Shape.Circle { radius = 2.0 }`,
-`Shape.Empty`) in both expressions and patterns.
+Cases are always qualified by their enum name (`Shape::Circle { radius = 2.0 }`,
+`Shape::Empty`) in both expressions and patterns.
 
 ## Pattern matching, blocks, and control flow
 
 ### `match` and `var` patterns
 
-`match` tests literals, enum cases (`List.Cons { head, tail }`), struct fields
+`match` tests literals, enum cases (`List::Cons { head, tail }`), struct fields
 (`Point { x, y = 0 }`), and record fields (`{ x, y = 0 }`). Any field omitted
-from a pattern is ignored, so `List.Cons` matches any `Cons`. Types named in
+from a pattern is ignored, so `List::Cons` matches any `Cons`. Types named in
 patterns must be in scope. Matches must be exhaustive, and any arm made
 unreachable by earlier arms is an error.
 
@@ -69,7 +69,7 @@ unreachable by earlier arms is an error.
 
 ```volute
 var Point { x, y } = p;
-var { first, total } = ArrayMath.summarize(xs);
+var { first, total } = ArrayMath::summarize(xs);
 var count: USize = 0;
 ```
 
@@ -111,8 +111,8 @@ do infinite `loop` expressions without `break` and calls to `-> Never` methods:
 
 ```volute
 var v = match next with
-  | Option.Some { value } -> value
-  | Option.None -> break;
+  | Option::Some { value } -> value
+  | Option::None -> break;
 ```
 
 Every call grows the stack (including tail calls); use loops for unbounded
@@ -205,23 +205,23 @@ declared.
 There are no trait objects: every generic call is monomorphized at
 specialization time. Method lookup checks inherent methods first, then in-scope
 trait impls; two matching candidates in the same tier are an ambiguity error.
-Disambiguate with `Trait.method(value, ...)`. Explicit type arguments follow
+Disambiguate with `Trait::method(value, ...)`. Explicit type arguments follow
 `::` on method calls (`x.f::<Int32>(y)`, since `x.f < y` compares) and `<...>`
-on static calls (`T.f<U>()`).
+on static calls (`T::f<U>()`).
 
 ### Operator overloading, equality, and `derive`
 
 Operators dispatch to prelude traits whenever their operands are not primitives
 (primitives lower directly to single instructions):
 
-- `==` / `!=` call `PartialEq.eq` / `PartialEq.ne`; `Eq: PartialEq` adds
+- `==` / `!=` call `PartialEq::eq` / `PartialEq::ne`; `Eq: PartialEq` adds
   reflexivity (floats implement `PartialEq` only). Nothing compares by identity.
-- `<`, `<=`, `>`, `>=` call `PartialOrd.lt` / `le` / `gt` / `ge` (implementing
+- `<`, `<=`, `>`, `>=` call `PartialOrd::lt` / `le` / `gt` / `ge` (implementing
   `lt` provides the other three); `Ord: PartialOrd + Eq` adds total ordering.
-- `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>` call `Add.add`, `Sub.sub`,
-  `Mul.mul`, `Div.div`, `Rem.rem`, `BitAnd.bit_and`, `BitOr.bit_or`,
-  `BitXor.bit_xor`, `Shl.shl`, and `Shr.shr`.
-- Unary `-`, `!`, `~` call `Neg.neg`, `Not.not`, and `BitNot.bit_not`.
+- `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>` call `Add::add`,
+  `Sub::sub`, `Mul::mul`, `Div::div`, `Rem::rem`, `BitAnd::bit_and`,
+  `BitOr::bit_or`, `BitXor::bit_xor`, `Shl::shl`, and `Shr::shr`.
+- Unary `-`, `!`, `~` call `Neg::neg`, `Not::not`, and `BitNot::bit_not`.
 
 `derive(PartialEq, Eq)` on a `struct` or `enum` generates field-by-field (or
 case-then-fields) impls, bounding each type parameter by the derived trait.
@@ -254,7 +254,7 @@ integers drop high bits.
 
 `[N]T` is a fixed-length array whose count `N` is part of the type. `[]T` is a
 bounds-checked span over elements of an array or a heap-allocated buffer. Call
-`xs.span()` explicitly to create a span over an array, `Span.alloc(count, fill)`
+`xs.span()` explicitly to create a span over an array, `Span::alloc(count, fill)`
 to allocate a runtime-sized ARC-backed span of `count` elements initialized from
 `fill`, `s.subspan(start, count)` to slice it (trapping if out of bounds), and
 `.len()` for its `USize` length. Spans compare by element with `==`; compare
@@ -271,7 +271,7 @@ Unicode scalar values.
 
 `fmt("first {}, total {}\n", first, total)` requires a string literal format
 (`{{` and `}}` escape braces), checks argument count at compile time, formats
-values via `Display.display(self) -> Text` (implemented by numbers, `Bool`, and
+values via `Display::display(self) -> Text` (implemented by numbers, `Bool`, and
 `Text`), and builds the result in one allocation.
 
 ## Grammar and operator precedence
@@ -282,7 +282,7 @@ left-associative:
 
 | Tier | Operators | Notes |
 | --- | --- | --- |
-| 1 (tightest) | `.`, `[]`, `()`, `::<T>` | Postfix access and calls |
+| 1 (tightest) | `.`, `::`, `[]`, `()`, `::<T>` | Qualification, postfix access, and calls |
 | 2 | `+`, `-`, `!`, `~`, `&`, `^`, `*` | Unary prefix |
 | 3 | `*`, `/`, `%` | Multiplicative |
 | 4 | `+`, `-` | Additive |

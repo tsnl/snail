@@ -2,15 +2,15 @@
 
 struct ShapeDemo
   def main() =
-    var rest = List.Cons { head = Shape.Empty, tail = &List.Nil };
-    var rest = List.Cons { head = Shape.Rect { width = 3, height = 4 }, tail = &rest };
-    var shapes = List.Cons { head = Shape.Circle { radius = 2 }, tail = &rest };
-    Print.print(fmt("total area {}\n", ShapeDemo.total(shapes, 0)))
+    var rest = List::Cons { head = Shape::Empty, tail = &List::Nil };
+    var rest = List::Cons { head = Shape::Rect { width = 3, height = 4 }, tail = &rest };
+    var shapes = List::Cons { head = Shape::Circle { radius = 2 }, tail = &rest };
+    Print::print(fmt("total area {}\n", ShapeDemo::total(shapes, 0)))
 
   def total(shapes: List<Shape>, sum: Int32) noa -> Int32 =
     match shapes with
-      | List.Nil -> sum
-      | List.Cons { head, tail } -> ShapeDemo.total(*tail, sum + head.area())
+      | List::Nil -> sum
+      | List::Cons { head, tail } -> ShapeDemo::total(*tail, sum + head.area())
 
 enum List<T: Any>
   | Nil
@@ -24,9 +24,9 @@ enum Shape
   # Areas in whole units, with pi taken as 3.
   def area(self) noa -> Int32 =
     match self with
-      | Shape.Circle { radius } -> 3 * radius * radius
-      | Shape.Rect { width, height } -> width * height
-      | Shape.Empty -> 0
+      | Shape::Circle { radius } -> 3 * radius * radius
+      | Shape::Rect { width, height } -> width * height
+      | Shape::Empty -> 0
 
 struct Print
   extern def print(text: Text) noa from "volute_runtime__print_utf8"

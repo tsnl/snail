@@ -4,9 +4,9 @@ struct GenericDemo
   def main() =
     var box = Box<Int32> { value = 42 };
     var nested: Box<Box<Int32>> = Box { value = box };
-    var number = Identity.apply<Int32>(nested.get().get());
-    var text = Identity.apply("hello\n");
-    Print.print(fmt("{} {}", number, box.keep::<Text>(text)))
+    var number = Identity::apply<Int32>(nested.get().get());
+    var text = Identity::apply("hello\n");
+    Print::print(fmt("{} {}", number, box.keep::<Text>(text)))
 
 # A value with its type preserved.
 struct Box<T: Any> { value: T }

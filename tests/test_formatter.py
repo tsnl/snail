@@ -63,10 +63,10 @@ class FormatterTests(unittest.TestCase):
               def take(*self, r: { x: Int32, y: Int32, },) -> Int32 =
                 var { x, y, } = r;
                 var p = Pair<Int32,> { first = x, second = y, };
-                var c = Shape<Int32>.Box { width = x, height = y, };
+                var c = Shape<Int32>::Box { width = x, height = y, };
                 var rec = { a = 1, b = 2, };
                 var msg = fmt("{} {}", x, y,);
-                Pair.make<Int32,>(x, y,)
+                Pair::make<Int32,>(x, y,)
             """,
             """
             export {
@@ -139,7 +139,7 @@ class FormatterTests(unittest.TestCase):
                   first = x,
                   second = y,
                 };
-                var c = Shape<Int32>.Box {
+                var c = Shape<Int32>::Box {
                   width = x,
                   height = y,
                 };
@@ -152,7 +152,7 @@ class FormatterTests(unittest.TestCase):
                   x,
                   y,
                 );
-                Pair.make<
+                Pair::make<
                   Int32,
                 >(
                   x,
@@ -175,7 +175,7 @@ class FormatterTests(unittest.TestCase):
             enum Color
               | Red
               | Rgb { r: UInt8, g: UInt8, b: UInt8 }
-              def is_red(self) noa -> Bool = match self with Color.Red -> true | _ -> false
+              def is_red(self) noa -> Bool = match self with Color::Red -> true | _ -> false
             """,
             """
             struct extern GpuBuffer
@@ -199,7 +199,7 @@ class FormatterTests(unittest.TestCase):
 
               def is_red(self) noa -> Bool =
                 match self with
-                  | Color.Red -> true
+                  | Color::Red -> true
                   | _ -> false
             """,
         )
@@ -211,7 +211,7 @@ class FormatterTests(unittest.TestCase):
               def blocks() -> Int32 =
                 var big_value = (var x = 42; var y = 44; x + y);
                 var i = 0;
-                while i < big_value do (i <- i + 1; S.ping());
+                while i < big_value do (i <- i + 1; S::ping());
                 while i > 0 do (i <- i - 1);
                 loop (if i == 0 then break else continue);
                 loop (var n = i; if n == 0 then break else i <- n - 1);
@@ -221,8 +221,8 @@ class FormatterTests(unittest.TestCase):
 
               def match_multiline(x: Option<Int32>) -> Int32 =
                 match x with
-                  | Option.Some { value, } -> (var y = value + 1; y)
-                  | Option.None -> 0
+                  | Option::Some { value, } -> (var y = value + 1; y)
+                  | Option::None -> 0
             """,
             """
             struct S
@@ -234,7 +234,7 @@ class FormatterTests(unittest.TestCase):
                 var i = 0;
                 while i < big_value do
                 ( i <- i + 1;
-                  S.ping() );
+                  S::ping() );
                 while i > 0 do (i <- i - 1);
                 loop (if i == 0 then break else continue);
                 loop
@@ -252,12 +252,12 @@ class FormatterTests(unittest.TestCase):
 
               def match_multiline(x: Option<Int32>) -> Int32 =
                 match x with
-                  | Option.Some {
+                  | Option::Some {
                       value,
                     } ->
                     ( var y = value + 1;
                       y )
-                  | Option.None -> 0
+                  | Option::None -> 0
             """,
         )
 
@@ -294,7 +294,7 @@ class FormatterTests(unittest.TestCase):
                 while x > 0 do
                 ( # Decrement x.
                   x <- x - 1;
-                  S.tick() );
+                  S::tick() );
                 if x == 0 then
                   # Zero branch.
                   0
@@ -359,7 +359,7 @@ class FormatterTests(unittest.TestCase):
                 while x > 0 do
                 ( # Decrement x.
                   x <- x - 1;
-                  S.tick() );
+                  S::tick() );
                 if x == 0 then
                   # Zero branch.
                   0

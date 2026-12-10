@@ -4,7 +4,7 @@ struct TraitDemo
   def main() =
     var point = Point { x = 2, y = 3 };
     var labelled = LabelledPoint { point = point, label = "origin-ish" };
-    Print.print(fmt("{} {}\n", TraitDemo.greet(labelled), labelled.point))
+    Print::print(fmt("{} {}\n", TraitDemo::greet(labelled), labelled.point))
 
   def greet<T: Shout>(value: T) -> Text = value.shout()
 

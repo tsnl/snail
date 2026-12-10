@@ -17,10 +17,10 @@ struct Text { bytes: []UInt8 }
 
   def utf8(self) -> []UInt8 =
     var n = self.bytes.len();
-    var ctrl = Arc.alloc(n, 8, 0, Arc.bytes_type_id());
+    var ctrl = Arc::alloc(n, 8, 0, Arc::bytes_type_id());
     var dst = ctrl + 16;
-    Mem.copy(dst, self.bytes.raw().addr(), n);
-    Arc.make_span<UInt8>(dst, n, ctrl)
+    Mem::copy(dst, self.bytes.raw().addr(), n);
+    Arc::make_span<UInt8>(dst, n, ctrl)
 
   def concat(self, other: Text) -> Text =
     var a = self.bytes.len();
@@ -30,11 +30,11 @@ struct Text { bytes: []UInt8 }
     else if b == 0 then
       self
     else
-    ( var ctrl = Arc.alloc(a + b, 8, 0, Arc.bytes_type_id());
+    ( var ctrl = Arc::alloc(a + b, 8, 0, Arc::bytes_type_id());
       var dst = ctrl + 16;
-      Mem.copy(dst, self.bytes.raw().addr(), a);
-      Mem.copy(dst + a, other.bytes.raw().addr(), b);
-      Text { bytes = Arc.make_span<UInt8>(dst, a + b, ctrl) } )
+      Mem::copy(dst, self.bytes.raw().addr(), a);
+      Mem::copy(dst + a, other.bytes.raw().addr(), b);
+      Text { bytes = Arc::make_span<UInt8>(dst, a + b, ctrl) } )
 
   def join(parts: []Text) -> Text =
     var total: USize = 0;
@@ -45,17 +45,17 @@ struct Text { bytes: []UInt8 }
     if total == 0 then
       ""
     else
-    ( var ctrl = Arc.alloc(total, 8, 0, Arc.bytes_type_id());
+    ( var ctrl = Arc::alloc(total, 8, 0, Arc::bytes_type_id());
       var dst = ctrl + 16;
       var cur = dst;
       i <- 0;
       while i < parts.len() do
       ( var p = parts[i];
         var n = p.len();
-        Mem.copy(cur, p.bytes.raw().addr(), n);
+        Mem::copy(cur, p.bytes.raw().addr(), n);
         cur <- cur + n;
         i <- i + 1 );
-      Text { bytes = Arc.make_span<UInt8>(dst, total, ctrl) } )
+      Text { bytes = Arc::make_span<UInt8>(dst, total, ctrl) } )
 
 impl Text: PartialEq =
   def eq(self, other: Text) noa -> Bool =
@@ -82,37 +82,37 @@ impl Bool: Display =
   def display(self) noa -> Text = if self then "true" else "false"
 
 impl Int8: Display =
-  def display(self) -> Text = Digits.int64(Int64(self))
+  def display(self) -> Text = Digits::int64(Int64(self))
 
 impl Int16: Display =
-  def display(self) -> Text = Digits.int64(Int64(self))
+  def display(self) -> Text = Digits::int64(Int64(self))
 
 impl Int32: Display =
-  def display(self) -> Text = Digits.int64(Int64(self))
+  def display(self) -> Text = Digits::int64(Int64(self))
 
 impl Int64: Display =
-  def display(self) -> Text = Digits.int64(self)
+  def display(self) -> Text = Digits::int64(self)
 
 impl UInt8: Display =
-  def display(self) -> Text = Digits.uint64(UInt64(self))
+  def display(self) -> Text = Digits::uint64(UInt64(self))
 
 impl UInt16: Display =
-  def display(self) -> Text = Digits.uint64(UInt64(self))
+  def display(self) -> Text = Digits::uint64(UInt64(self))
 
 impl UInt32: Display =
-  def display(self) -> Text = Digits.uint64(UInt64(self))
+  def display(self) -> Text = Digits::uint64(UInt64(self))
 
 impl UInt64: Display =
-  def display(self) -> Text = Digits.uint64(self)
+  def display(self) -> Text = Digits::uint64(self)
 
 impl USize: Display =
-  def display(self) -> Text = Digits.uint64(UInt64(self))
+  def display(self) -> Text = Digits::uint64(UInt64(self))
 
 impl Float32: Display =
-  def display(self) -> Text = Digits.float32(self)
+  def display(self) -> Text = Digits::float32(self)
 
 impl Float64: Display =
-  def display(self) -> Text = Digits.float64(self)
+  def display(self) -> Text = Digits::float64(self)
 
 for<T: Display>
 impl &T: Display =
@@ -125,14 +125,14 @@ struct Digits
   extern def f64_bits(value: Float64) noa -> UInt64 from "volute_intrinsic__f64_bits"
 
   def float32(value: Float32) -> Text =
-    var bits = Digits.f32_bits(value);
+    var bits = Digits::f32_bits(value);
     var mantissa = UInt64(bits & 8388607);
-    Digits.float(bits >> 31 == 1, mantissa, Int32((bits >> 23) & 255), 23, 127)
+    Digits::float(bits >> 31 == 1, mantissa, Int32((bits >> 23) & 255), 23, 127)
 
   def float64(value: Float64) -> Text =
-    var bits = Digits.f64_bits(value);
+    var bits = Digits::f64_bits(value);
     var mantissa = bits & 4503599627370495;
-    Digits.float(bits >> 63 == 1, mantissa, Int32((bits >> 52) & 2047), 52, 1023)
+    Digits::float(bits >> 63 == 1, mantissa, Int32((bits >> 52) & 2047), 52, 1023)
 
   def float(
     negative: Bool,
@@ -151,7 +151,7 @@ struct Digits
     else if mantissa == 0 and exponent == 0 then
       "0"
     else
-      Digits.spell(negative, Shortest.shortest(mantissa, exponent, width, bias))
+      Digits::spell(negative, Shortest::shortest(mantissa, exponent, width, bias))
 
   # A decimal as JavaScript spells a number, after its sign. With `point`
   # for where the decimal point falls among the digits: the digits with
@@ -218,15 +218,15 @@ struct Digits
       out.push(UInt8(48 + exp % 10)) );
     out.to_text()
 
-  def uint64(value: UInt64) -> Text = if value == 0 then "0" else Digits.format_unsigned(value, false)
+  def uint64(value: UInt64) -> Text = if value == 0 then "0" else Digits::format_unsigned(value, false)
 
   def int64(value: Int64) -> Text =
     if value == 0 then
       "0"
     else if value > 0 then
-      Digits.format_unsigned(UInt64(value), false)
+      Digits::format_unsigned(UInt64(value), false)
     else
-      Digits.format_unsigned(0 - UInt64(value), true)
+      Digits::format_unsigned(0 - UInt64(value), true)
 
   def format_unsigned(value: UInt64, negative: Bool) -> Text =
     var buf: [21]UInt8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -242,13 +242,13 @@ struct Digits
     else
       ();
     var n = 21 - pos;
-    var ctrl = Arc.alloc(n, 8, 0, Arc.bytes_type_id());
+    var ctrl = Arc::alloc(n, 8, 0, Arc::bytes_type_id());
     var dst = ctrl + 16;
     var i: USize = 0;
     while i < n do
-    ( *(Ptr.from_addr<UInt8>(dst + i)) <- buf[pos + i];
+    ( *(Ptr::from_addr<UInt8>(dst + i)) <- buf[pos + i];
       i <- i + 1 );
-    Text { bytes = Arc.make_span<UInt8>(dst, n, ctrl) }
+    Text { bytes = Arc::make_span<UInt8>(dst, n, ctrl) }
 
 struct DecimalBuf { bytes: [32]UInt8, len: USize }
   def push(*self, byte: UInt8) noa =
@@ -263,10 +263,10 @@ struct DecimalBuf { bytes: [32]UInt8, len: USize }
 
   def to_text(*self) -> Text =
     var n = self.len;
-    var ctrl = Arc.alloc(n, 8, 0, Arc.bytes_type_id());
+    var ctrl = Arc::alloc(n, 8, 0, Arc::bytes_type_id());
     var dst = ctrl + 16;
     var i: USize = 0;
     while i < n do
-    ( *(Ptr.from_addr<UInt8>(dst + i)) <- self.bytes[i];
+    ( *(Ptr::from_addr<UInt8>(dst + i)) <- self.bytes[i];
       i <- i + 1 );
-    Text { bytes = Arc.make_span<UInt8>(dst, n, ctrl) }
+    Text { bytes = Arc::make_span<UInt8>(dst, n, ctrl) }
