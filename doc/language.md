@@ -460,6 +460,17 @@ calls that access the pointed-to bytes.
 Link a native `--library` archive with a C driver and `-lm`. Include the
 generated header, implement its host imports, then call `volute_run()` to run
 and discard the entry result, or `volute_main(...)` to receive it directly.
+For an aggregate return the header defines an aligned `volute_main_result`.
+Pass its address as the first argument. The caller owns the result. For a
+result containing ARC references, call the generated destructor once after use.
+
+```c
+volute_main_result value;
+volute_main((uintptr_t)&value);
+/* Read the result from value.bytes. */
+volute_main_drop_result(&value);
+```
+
 `volute_report_leaks()` prints live allocations to stderr and returns their
 count. The default executable calls `volute_run()` followed by the leak report.
 Browser builds provide an HTML entry point, Emscripten loader, and Wasm binary.

@@ -4,6 +4,7 @@ import math
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
 from . import mir, vocab
@@ -70,16 +71,34 @@ class Emitter:
                 raise ValueError(f"incompatible C declarations for {name}")
             public[name] = signature
         for fn in self.program.functions:
-            if fn.export is not None:
-                name = self.names[fn.name]
-                if name in public:
-                    raise ValueError(f"duplicate C symbol {name}")
-                public[name] = self.signature(fn)
+            if fn.export is None:
+                continue
+            name = self.names[fn.name]
+            declarations = [(name, self.signature(fn))]
+            if fn.ret_slot is not None:
+                layout = fn.locals[fn.ret_slot].layout
+                result = f"{name}_result"
+                declarations.append(
+                    (
+                        result,
+                        f"typedef struct {{ _Alignas({layout.align}) unsigned char bytes[{layout.size}]; }} {result}",
+                    )
+                )
+                if layout.arc is not None:
+                    declarations.append(
+                        (f"{name}_drop_result", drop_result_signature(name))
+                    )
+            for symbol, declaration in declarations:
+                if symbol in public:
+                    raise ValueError(f"duplicate C symbol {symbol}")
+                public[symbol] = declaration
         out = [HOST_TYPES, *[f"{s};" for s in public.values()]]
         if any(f.export == "main" for f in self.program.functions):
             out.append("void volute_run(void);")
         out.append("size_t volute_report_leaks(void);")
-        return "\n".join(out) + "\n"
+        body = "\n".join(out)
+        guard = "VOLUTE_H_" + sha256(body.encode()).hexdigest()[:16].upper()
+        return f"#ifndef {guard}\n#define {guard}\n{body}\n#endif\n"
 
     def source(self) -> str:
         prelude = [
@@ -94,6 +113,16 @@ class Emitter:
         for fn in self.program.functions:
             if fn.export == "main":
                 bodies.append(self.runner(fn))
+            if fn.export is not None and fn.ret_slot is not None:
+                plan = fn.locals[fn.ret_slot].layout.arc
+                if plan is not None:
+                    drop = self.arc_helper(plan, False)
+                    bodies.append(
+                        function(
+                            drop_result_signature(self.names[fn.name]),
+                            [f"{drop}((uintptr_t)result);"],
+                        )
+                    )
         bodies.append(self.leak_report())
         data: list[str] = []
         for (content, align), name in self.constants.items():
@@ -145,13 +174,11 @@ class Emitter:
         else:
             layout = fn.locals[fn.ret_slot].layout
             lines = [
-                f"_Alignas({layout.align}) unsigned char result[{layout.size}];",
-                "volute_main((uintptr_t)result);",
+                "volute_main_result result;",
+                "volute_main((uintptr_t)&result);",
             ]
             if layout.arc is not None:
-                lines.append(
-                    f"{self.arc_helper(layout.arc, False)}((uintptr_t)result);"
-                )
+                lines.append("volute_main_drop_result(&result);")
         return function("void volute_run(void)", lines)
 
     def leak_report(self) -> str:
@@ -606,6 +633,10 @@ def host_signature(ext: mir.ExternFunc) -> str:
 
 def host_scalar(abi: mir.ExternDirect) -> str:
     return "uintptr_t" if abi.pointer_sized else c_type(abi.valtype)
+
+
+def drop_result_signature(name: str) -> str:
+    return f"void {name}_drop_result({name}_result *result)"
 
 
 def link_name(name: str) -> str:

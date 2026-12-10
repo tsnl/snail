@@ -158,6 +158,47 @@ class CBackendTests(unittest.TestCase):
                 )
                 self.assertNotEqual(ran.returncode, 0)
 
+    def test_host_owns_an_aggregate_result_until_it_drops_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "main.volute").write_text("struct Main def main() -> &Int32 = &42")
+            built = cli(root, "build", "--backend", "c", "--library")
+            archive = root / built.stdout.strip()
+            host = root / "host.c"
+            host.write_text(
+                textwrap.dedent("""\
+                #include "Main.h"
+                #include "Main.h"
+                #include <string.h>
+                int main(void) {
+                    volute_main_result result;
+                    volute_main((uintptr_t)&result);
+                    uintptr_t ptr;
+                    uint32_t value;
+                    memcpy(&ptr, result.bytes, sizeof ptr);
+                    memcpy(&value, (const void *)ptr, sizeof value);
+                    volute_main_drop_result(&result);
+                    return value != 42 || volute_report_leaks() != 0;
+                }
+                """)
+            )
+            exe = root / "test"
+            subprocess.run(
+                [
+                    "clang",
+                    "-std=c11",
+                    "-I",
+                    str(archive.parent),
+                    str(host),
+                    str(archive),
+                    "-lm",
+                    "-o",
+                    str(exe),
+                ],
+                check=True,
+            )
+            subprocess.run([str(exe)], check=True)
+
     def test_incompatible_native_arch_is_diagnosed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             result = cli(
