@@ -45,12 +45,7 @@ class Ref:
     layout: int
 
 
-@dataclass(frozen=True)
-class Func:
-    signature: int
-
-
-type WasmType = Scalar | Ref | Func
+type WasmType = Scalar | Ref
 
 
 @dataclass(frozen=True)
@@ -68,14 +63,7 @@ class ArrayLayout:
     packed: bool = False
 
 
-@dataclass(frozen=True)
-class SigLayout:
-    name: str
-    params: tuple[WasmType, ...]
-    result: WasmType | None
-
-
-type Layout = StructLayout | ArrayLayout | SigLayout
+type Layout = StructLayout | ArrayLayout
 
 
 @dataclass(frozen=True)
@@ -87,7 +75,6 @@ class CompiledFunc:
     parts: tuple[bytes | str, ...] = ()
     link_name: str | None = None
     export: str | None = None
-    signature: int | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +112,6 @@ class Compiler:
     imports: list[CompiledFunc] = field(default_factory=list)
     defined: list[CompiledFunc] = field(default_factory=list)
     started: set[str] = field(default_factory=set)
-    ref_funcs: dict[str, None] = field(default_factory=dict)
     pending: list[Spec] = field(default_factory=list)
 
     def compile(self) -> bytes:
@@ -299,14 +285,6 @@ class Compiler:
                     c_idx = self.reserve_layout(c_name)
                     fields = (I32, *self.stored(tuple(f.type for f in payload)))
                     self.layouts[c_idx] = StructLayout(c_name, fields, parent=idx)
-            case tir.FnType(params=params, result=result):
-                code_idx = self.reserve_layout(name + ".code")
-                self.layouts[idx] = StructLayout(name, (Func(code_idx),), open=True)
-                self.layouts[code_idx] = SigLayout(
-                    name + ".code",
-                    (Ref(idx), *self.stored(params)),
-                    self.ir_type(result),
-                )
             case _:
                 raise AssertionError(f"cannot lay out {type_}")
         return idx
@@ -406,14 +384,11 @@ class Compiler:
         sig_index: dict[tuple[tuple[WasmType, ...], WasmType | None], int] = {}
         func_type_index: dict[str, int] = {}
         for fn in all_funcs:
-            if fn.signature is not None:
-                func_type_index[fn.name] = fn.signature
-            else:
-                key = (fn.params, fn.result)
-                if key not in sig_index:
-                    sig_index[key] = len(self.layouts) + len(extra_sigs)
-                    extra_sigs.append(key)
-                func_type_index[fn.name] = sig_index[key]
+            key = (fn.params, fn.result)
+            if key not in sig_index:
+                sig_index[key] = len(self.layouts) + len(extra_sigs)
+                extra_sigs.append(key)
+            func_type_index[fn.name] = sig_index[key]
 
         out = bytearray(b"\x00asm\x01\x00\x00\x00")
         # Section 1: Types
@@ -455,10 +430,6 @@ class Compiler:
         ]
         if exports:
             out.extend(section(7, vec(exports)))
-        # Section 9: Declarative elements for ref.func
-        if self.ref_funcs:
-            seg = b"\x03\x00" + vec([uleb(func_index[n]) for n in self.ref_funcs])
-            out.extend(section(9, vec([seg])))
         # Section 12: Data count (must precede Code section 10)
         if self.data:
             out.extend(section(12, uleb(len(self.data))))
@@ -506,14 +477,10 @@ class FnEmitter:
     env: Mapping[tir.ParamType, tir.Type]
     param_count: int
     locals_map: dict[int, int | None]
-    capture_env_local: int | None = None
-    capture_layout: int | None = None
-    capture_types: tuple[tir.Type, ...] = ()
     extra_locals: list[WasmType] = field(default_factory=list)
     code: bytearray = field(default_factory=bytearray)
     parts: list[bytes | str] = field(default_factory=list)
     labels: list[str] = field(default_factory=list)
-    closures_made: int = 0
 
     def sub(self, type_: tir.Type) -> tir.Type:
         return tir.substitute(type_, self.env)
@@ -555,17 +522,6 @@ class FnEmitter:
                     return None
                 self._local_get(idx)
                 return self.compiler.ir_type(self.sub(node.type))
-            case tir.Capture(index=index):
-                if self.compiler.zero_size(self.capture_types[index]):
-                    return None
-                assert (
-                    self.capture_env_local is not None
-                    and self.capture_layout is not None
-                )
-                self._local_get(self.capture_env_local)
-                slot = self.compiler.slot(self.capture_types, 1, index)
-                self._struct_get(self.capture_layout, slot)
-                return self.compiler.ir_type(self.capture_types[index])
             case tir.Var(local=local, init=init, rest=rest):
                 init_ty = self.emit(init)
                 if init_ty is None:
@@ -706,10 +662,6 @@ class FnEmitter:
                 return Ref(storage)
             case tir.Build(fields=fields, tag=tag, type=ty):
                 return self._build(fields, tag, self.sub(ty))
-            case tir.Closure():
-                return self._closure(node)
-            case tir.CallClosure(callee=callee, arguments=arguments, type=ty):
-                return self._call_closure(callee, arguments, self.sub(ty))
             case tir.Call():
                 return self._call(node)
             case tir.TraitCall():
@@ -718,7 +670,7 @@ class FnEmitter:
                 return self._view(node)
 
     #
-    # Aggregates, arrays, spans, strings, closures, calls
+    # Aggregates, arrays, spans, strings, calls
     #
 
     def _emit_text(self, content: bytes) -> WasmType:
@@ -1043,91 +995,6 @@ class FnEmitter:
                 self.code.append(0x0B)
                 self.code.append(0x0B)
                 return span_ref
-
-    def _closure(self, node: tir.Closure) -> WasmType:
-        fn_type = self.sub(node.type)
-        assert isinstance(fn_type, tir.FnType)
-        self.closures_made += 1
-        loc = node.loc
-        name = (
-            f"{self.fn_name}.closure@{loc.span.beg.line + 1}:{loc.span.beg.column + 1}"
-            f"#{self.closures_made}"
-        )
-        base = self.compiler.layout_of(fn_type)
-        code_sig = self.compiler.layout_index[
-            self.compiler.layouts[base].name + ".code"
-        ]
-        cap_types = tuple(self.sub(c.type) for c in node.captures)
-        env_idx = self.compiler.reserve_layout(name + ".env")
-        self.compiler.layouts[env_idx] = StructLayout(
-            name + ".env",
-            (Func(code_sig), *self.compiler.stored(cap_types)),
-            parent=base,
-        )
-        params: list[WasmType] = [Ref(base)]
-        inner_locals: dict[int, int | None] = {}
-        for p, p_ty in zip(node.params, fn_type.params, strict=True):
-            ir_ty = self.compiler.ir_type(p_ty)
-            if ir_ty is not None:
-                inner_locals[p.id] = len(params)
-                params.append(ir_ty)
-            else:
-                inner_locals[p.id] = None
-        inner = FnEmitter(
-            compiler=self.compiler,
-            fn_name=name,
-            env=self.env,
-            param_count=len(params),
-            locals_map=inner_locals,
-            capture_layout=env_idx,
-            capture_types=cap_types,
-        )
-        if any(not self.compiler.zero_size(t) for t in cap_types):
-            env_local = inner.alloc_local(Ref(env_idx))
-            inner.capture_env_local = env_local
-            inner._local_get(0)
-            inner.code.extend(b"\xfb\x17" + sleb(env_idx))
-            inner._local_set(env_local)
-        inner.emit(node.body)
-        inner.code.append(0x0B)
-        self.compiler.defined.append(
-            CompiledFunc(
-                name,
-                tuple(params),
-                self.compiler.ir_type(fn_type.result),
-                tuple(inner.extra_locals),
-                inner.finish(),
-                signature=code_sig,
-            )
-        )
-        self.compiler.ref_funcs[name] = None
-        self.code.append(0xD2)
-        self.emit_func_idx(name)
-        for cap in node.captures:
-            self.emit(cap)
-        self.code.extend(b"\xfb\x00" + uleb(env_idx))
-        return Ref(base)
-
-    def _call_closure(
-        self,
-        callee: tir.Expr,
-        arguments: tuple[tir.Expr, ...],
-        result_ty: tir.Type,
-    ) -> WasmType | None:
-        fn_type = self.sub(callee.type)
-        base = self.compiler.layout_of(fn_type)
-        code_sig = self.compiler.layout_index[
-            self.compiler.layouts[base].name + ".code"
-        ]
-        held = self._eval_to_local(callee, Ref(base))
-        self._local_get(held)
-        for arg in arguments:
-            self.emit(arg)
-        self._local_get(held)
-        self._struct_get(base, 0)
-        self.code.append(0x14)
-        self.code.extend(uleb(code_sig))
-        return self.compiler.ir_type(result_ty)
 
     def _call(self, node: tir.Call) -> WasmType | None:
         impl_args = tuple(self.sub(a) for a in node.impl_args)
@@ -1471,8 +1338,6 @@ def encode_layout(layout: Layout) -> bytes:
             return comp
         case ArrayLayout(element=element, packed=packed):
             return b"\x5e" + (b"\x78" if packed else encode_valtype(element)) + b"\x01"
-        case SigLayout(params=params, result=result):
-            return encode_func_type(params, result)
 
 
 def encode_func_type(params: tuple[WasmType, ...], result: WasmType | None) -> bytes:
@@ -1487,8 +1352,6 @@ def encode_valtype(type_: WasmType) -> bytes:
             return SCALAR_BYTES[v]
         case Ref(layout=idx):
             return b"\x63" + sleb(idx)
-        case Func(signature=idx):
-            return b"\x64" + sleb(idx)
 
 
 def encode_blocktype(type_: WasmType | None) -> bytes:

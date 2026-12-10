@@ -353,26 +353,6 @@ class Builder:
                     fields=self.children(node, "field", ast.RecordField),
                     trailing_comma=self.trailing(node),
                 )
-            case "lambda_expr":
-                return ast.LambdaExpr(
-                    loc=loc,
-                    params=self.children(node, "param", ast.LambdaParam),
-                    body=self.expr(node, "body"),
-                )
-            case "lambda_param":
-                return ast.LambdaParam(
-                    loc=loc,
-                    name=self.field_text(node, "name"),
-                    type=self.optional_type(node, "type"),
-                )
-            case "call_expr":
-                args = node.child_by_field_name("arguments")
-                return ast.CallExpr(
-                    loc=loc,
-                    callee=self.expr(node, "callee"),
-                    arguments=self.expr_items(args),
-                    arguments_trailing_comma=self.trailing(args),
-                )
             case "conversion_expr":
                 return ast.ConversionExpr(
                     loc=loc,
@@ -508,12 +488,6 @@ class Builder:
                     length=(
                         self.build_as(length, ast.Const) if length is not None else None
                     ),
-                )
-            case "fn_type":
-                return ast.FnType(
-                    loc=loc,
-                    params=self.types(node, "param"),
-                    result=self.type(node, "result"),
                 )
             case "const":
                 return ast.Const(loc=loc, value=int(self.field_text(node, "value")))

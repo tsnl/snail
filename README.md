@@ -101,7 +101,7 @@ per precedence level, each an expression of the tier just tighter or one of its
 own forms, left-associative, with no precedence annotations and no declared
 conflicts. `and` and `or` short-circuit; they bind tighter than `|` and looser
 than a comparison. `&` and `^` bind tighter than a comparison, so `x & 1 == 0`
-tests a bit. `if`, closures and `match` run as far right as they can, so none is
+tests a bit. `if` and `match` run as far right as they can, so neither is
 an operand of an operator or a receiver of `.f()` or `[i]` outside parentheses:
 an expression may end in one, which runs until a `;`. Bitwise `|` binds loosest
 but for `<-`, and a match arm's body has no bare bar, so a bar after it starts
@@ -144,26 +144,19 @@ big_value
 
 `target <- value` sets a local, a field or an element, as in `n <- n + 1`,
 `p.x <- 0`, `a[i] <- v` or `line.points[i].x <- 0`, and answers `Unit`. `<-` is
-the loosest operator, and the value it sets may end in an `if`, a `match` or a
-closure: `best <- if a > b then a else b`. Its target is any operand, checked to
+the loosest operator, and the value it sets may end in an `if` or a `match`:
+`best <- if a > b then a else b`. Its target is any operand, checked to
 be a local, a field or an element, so `a <- b <- c`, which sets `a <- b`, is an
 error, and `<-` is one token wherever an operator may stand: `n < -1`, with a
 space, compares.
 
 Structs, records and arrays are references: after `var q = p; q.x <- 0;`, `p.x`
 is 0 too. A span writes to the array it views, and its count is checked when it
-writes as when it reads. A closure copies what it captures when it is made: it
-does not see a later assignment, and it cannot set what it captured. A field is
-set through `self`, as `self.x <- 0`, not by its bare name.
+writes as when it reads. A field is set through `self`, as `self.x <- 0`, not by
+its bare name.
 
 Parameters and fields state their types. A `var` may leave its type to be
 inferred; a method that states no result returns `Unit`.
-
-A closure is written as in Rust, `|x: Int32| x + k`, and has a type like
-`Fn(Int32) -> Int32`; a parameter's type may come from where the closure is
-passed. It copies the values it mentions. A closure cannot name itself, so it is
-never recursive. Call one with `f(x)`; a closure held in a field is called as
-`(p.f)(x)`.
 
 A type of size zero, such as `Unit`, a struct of nothing but such types, or an
 array of none of them, is erased: it is never stored, passed or returned, though
@@ -203,9 +196,8 @@ A loop answers `Unit`. `break` and `continue` answer `Never`, the type with no
 values, which stands for any type, since control does not go on from it:
 `var v = match next with | Some { value } -> value | None -> break;`. A `loop`
 that no `break` leaves is `Never` too, and so is a call to a method that answers
-it: `def serve() -> Never = loop (...)`. A closure's body is outside every loop
-around it, so it cannot leave one. Every call grows the stack, in tail position
-too, so recursion is as deep as the stack allows; a loop is not.
+it: `def serve() -> Never = loop (...)`. Every call grows the stack, in tail
+position too, so recursion is as deep as the stack allows; a loop is not.
 
 A method the runtime supplies is an `extern def` in an impl block, with the name
 the runtime knows it by. It is called like any method,

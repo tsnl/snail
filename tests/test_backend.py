@@ -373,10 +373,6 @@ class BackendTests(unittest.TestCase):
                 "cannot-infer",
             ),
             (
-                "struct Main impl Main = def main() = var f = |x| x; ()",
-                "missing-annotation",
-            ),
-            (
                 "enum C = A | B { value: Int32 } struct Main impl Main = def main() = var C.A = C.A; ()",
                 "refutable-pattern",
             ),
@@ -391,18 +387,6 @@ class BackendTests(unittest.TestCase):
             (
                 "struct Main impl Main = def main() = var { z } = { a = 1 }; ()",
                 "missing-field",
-            ),
-            (
-                "struct Main impl Main = def main() = var x = 1; var y = x(2); ()",
-                "not-a-closure",
-            ),
-            (
-                "struct Main impl Main = def main() = var f = |x: Int32| x; var y = f(); ()",
-                "argument-count",
-            ),
-            (
-                "struct Main impl Main = def main() = var f: Fn(Int32) -> Bool = |x| x; ()",
-                "type-mismatch",
             ),
             # A type parameter is opaque: it has its bounds' methods alone.
             (
@@ -565,29 +549,6 @@ class BackendTests(unittest.TestCase):
         self.assertIn(b"main.Mixed", binary)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
-    def test_closures(self) -> None:
-        program = textwrap.dedent("""\
-            struct Point { x: Int32, y: Int32 }
-            impl Point =
-              def scaler(self) -> Fn(Int32) -> Int32 = |k| k * x + y
-            struct Main
-            impl Main =
-              def apply(f: Fn(Int32) -> Int32, x: Int32) -> Int32 = f(x)
-              def twice<T: Any>(f: Fn(T) -> T, x: T) -> T = f(f(x))
-              def compose(f: Fn(Int32) -> Int32, g: Fn(Int32) -> Int32) -> Fn(Int32) -> Int32 = |x| g(f(x))
-              def count(n: Int32, step: Fn(Int32) -> Int32) -> Int32 = if n == 0 then 0 else step(Main.count(n - 1, step))
-              def main() -> Int32 =
-                var k = 3;
-                var add = |x: Int32| x + k;
-                var unit = || ();
-                var u = unit();
-                var both = Main.compose(add, |x| x * 10);
-                Main.apply(|y| y * 2, 5) * 100000 + add(1) * 10000 + both(1) * 100
-                  + Main.twice(add, 1) + Point { x = 2, y = 1 }.scaler()(4) * 1000000
-            """)
-        self.assertEqual(execute(compile_text(program)), "10044007")
-
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_assignment(self) -> None:
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
@@ -617,9 +578,6 @@ class BackendTests(unittest.TestCase):
             # An assignment answers Unit wherever a value may stand.
             "var n = 0; var m = 1; var _ = if n == 0 then n <- 5 else m <- 5; show(n * 10 + m)": "51\n",
             "var n = 0; var _ = match n with | 0 -> n <- 7 | _ -> (); show(n)": "7\n",
-            "var g = |v: Int32| (var w = v; w <- w * 2; w); show(g(4))": "8\n",
-            # A closure copies what it captures when it is made.
-            "var k = 1; var f = || k; k <- 2; show(f() * 10 + k)": "12\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
@@ -647,8 +605,6 @@ class BackendTests(unittest.TestCase):
             "m <- 1": "missing-symbol",
             'var t = "a"; t[0] <- 1': "not-an-array",
             "var a = [1]; a[true] <- 1": "type-mismatch",
-            # A closure holds a copy of what it captures, and cannot set it.
-            "var k = 1; var f = || k <- 2; f()": "not-assignable",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
@@ -682,10 +638,6 @@ class BackendTests(unittest.TestCase):
             # A loop answers Unit wherever a value may stand.
             "var n = 0; var _ = if n == 0 then loop (n <- 1; break) else (); show(n)": "1\n",
             "var n = 3; var _ = match n with | 3 -> while n > 0 do (n <- n - 1) | _ -> (); show(n)": "0\n",
-            # A closure made in a round copies that round's values, and a loop
-            # in a closure is the closure's own.
-            "var total = 0; var i = 0; while i < 3 do (var f = || i * 10; total <- total + f(); i <- i + 1); show(total)": "30\n",
-            "var f = |n: Int32| (var i = 0; while i < n do (i <- i + 2); i); show(f(5))": "6\n",
             # `break` and `continue` are Never, which stands for any type.
             "var total = 0; var i = 0; loop (var x = if i < 3 then i * 10 else break; total <- total + x; i <- i + 1); show(total)": "30\n",
             "var xs = [1, 2, 3]; var i: USize = 0; var total = 0; loop (var v = match i with | 3 -> break | _ -> xs[i]; total <- total + v; i <- i + 1); show(total)": "6\n",
@@ -701,8 +653,6 @@ class BackendTests(unittest.TestCase):
         failures = {
             "break": "outside-loop",
             "continue": "outside-loop",
-            # A closure cannot leave a loop outside it.
-            "loop (var f = || break; f())": "outside-loop",
             "while 1 do ()": "type-mismatch",
             "loop (1)": "type-mismatch",
             "var n: Never = 1; ()": "type-mismatch",
@@ -1033,7 +983,6 @@ class BackendTests(unittest.TestCase):
         for text in (
             "struct Int32 { flag: Bool }",
             "enum Self = A",
-            "trait Fn",
             "struct S impl S = def f<Text: Any>(x: Text) = ()",
             "struct P struct S impl S = def f<P: Any>(x: P) = ()",
             "struct B<T: Any> { x: T } for<T: Any> impl B<T> = def f<T: Any>(self, y: T) = ()",
@@ -1119,19 +1068,13 @@ class BackendTests(unittest.TestCase):
     def test_bindings_stay_apart(self) -> None:
         # Expressions that start at one place bind locals of one name.
         cases = {
-            "var add = |a: Int32| |b: Int32| a + b; show(add(1)(2))": "3\n",
             "var s = [[1, 2].span(), [3, 4].span()].span(); show(s[1][0])": "3\n",
             "var s = [1, 2, 3, 4].span(); show(s.subspan(1, 3).subspan(1, 2)[0])": "3\n",
             'Print.print("a".concat("b").concat("c\\n"))': "abc\n",
-            # A closure's own names are not ones a parameter can take.
-            "var k = 2; var f = |env: Int32, closure: Int32| env + closure + k; show(f(1, 3))": "6\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
-        with self.assertRaises(UserError) as raised:
-            compile_text(main_program("var f = |x: Int32, x: Int32| x; show(f(1, 2))"))
-        self.assertEqual(raised.exception.id, "duplicate-name")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_arrays_that_are_not_stored_check_their_index(self) -> None:
@@ -1327,7 +1270,7 @@ class BackendTests(unittest.TestCase):
             'trait Show =\n    def show(self) -> Text\nimpl Int32: Show =\n    def show(self) -> Text = "int"\nfor<T: Any>\nimpl T: Show =\n    def show(self) -> Text = "any"': "overlapping-impls",
             "struct P\nimpl P =\n    def f() -> Int32 = 1\nimpl P =\n    def f() -> Int32 = 2": "duplicate-name",
             "struct B<T: Any> { x: T }\nfor<T: Any>\nimpl B<T> =\n    def f(self) -> Int32 = 1\nimpl B<Int32> =\n    def f(self) -> Int32 = 2": "duplicate-name",
-            "derive(PartialEq)\nstruct F { f: Fn(Int32) -> Int32 }": "undefined-operator",
+            "struct NoEq\nderive(PartialEq)\nstruct F { f: NoEq }": "undefined-operator",
             "trait Sub: PartialEq\nstruct B<T: Any> { x: T }\nfor<T: Any>\nimpl B<T>: Sub": "unsatisfied-bound",
         }
         for declarations, id_ in failures.items():
@@ -1343,19 +1286,19 @@ class BackendTests(unittest.TestCase):
               def name(self) -> Text
             trait Loud: Named =
               def shout(self) -> Text = fmt("{}!", self.name())
-            trait Map =
-              def map<U: Any>(self, f: Fn(Int32) -> U) -> U
+            trait Pick =
+              def pick<U: Any>(self, value: U) -> U
             struct S { n: Int32 }
             impl S: Named =
               def name(self) -> Text = "s"
             impl S: Loud
-            impl S: Map =
-              def map<V: Any>(self, f: Fn(Int32) -> V) -> V = f(n)
+            impl S: Pick =
+              def pick<V: Any>(self, value: V) -> V = value
             struct G
             impl G =
               def twice<T: Loud>(x: T) -> Text = fmt("{}{}", x.shout(), x.name())
             """)
-        body = "show(G.twice(S { n = 2 })); show(S { n = 2 }.map(|x: Int32| x + 1))"
+        body = "show(G.twice(S { n = 2 })); show(S { n = 2 }.pick(3))"
         self.assertEqual(run(main_program(body, declarations)), "s!s\n3\n")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")

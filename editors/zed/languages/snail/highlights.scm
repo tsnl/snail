@@ -2,10 +2,7 @@
 
 (tid) @type
 
-[
-  (primitive_type)
-  "Fn"
-] @type.builtin
+(primitive_type) @type.builtin
 
 (comment) @comment
 
@@ -68,7 +65,6 @@
   "&"
   "^"
   "|"
-  "||"
   "!"
   "~"
   "="
@@ -108,9 +104,6 @@
 (param
   name: (lid) @variable.parameter)
 
-(lambda_param
-  name: (lid) @variable.parameter)
-
 (field_decl
   declaration: (param
     name: (lid) @property))
@@ -136,10 +129,6 @@
 
 (extern_def
   name: (lid) @function)
-
-(call_expr
-  callee: (lid_expr
-    name: (lid) @function))
 
 (method_call_expr
   method: (lid) @function.method)

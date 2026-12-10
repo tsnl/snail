@@ -1,8 +1,7 @@
 """Typed IR and elaboration (`ast.Program -> tir.Program`).
 
-Every name, type, bound, impl coherence rule, capture, and pattern decision
-tree is settled while constructing `tir.Program`. Nothing here knows about LIR
-or Wasm.
+Every name, type, bound, impl coherence rule, and pattern decision tree is
+settled while constructing `tir.Program`. Nothing here knows about Wasm.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -31,11 +30,8 @@ __all__ = [
     "Binary",
     "Build",
     "Call",
-    "CallClosure",
-    "Capture",
     "CaseDecl",
     "CaseField",
-    "Closure",
     "Const",
     "Convert",
     "Decl",
@@ -45,7 +41,6 @@ __all__ = [
     "Field",
     "FieldExpr",
     "Fmt",
-    "FnType",
     "If",
     "ImplDecl",
     "Index",
@@ -133,13 +128,6 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
             return fn(StructType(decl, tuple(map_types(a, fn) for a in args)))
         case EnumType(decl=decl, args=args):
             return fn(EnumType(decl, tuple(map_types(a, fn) for a in args)))
-        case FnType(params=params, result=result):
-            return fn(
-                FnType(
-                    tuple(map_types(p, fn) for p in params),
-                    map_types(result, fn),
-                )
-            )
 
 
 def substitute(type_: Type, env: Mapping[ParamType, Type]) -> Type:
@@ -214,10 +202,6 @@ def unify(
                         or bound
                     )
             return bound
-        case FnType(params=p1, result=r1), FnType(params=p2, result=r2) if len(
-            p1
-        ) == len(p2):
-            return many((*p1, r1), (*p2, r2), bound)
         case _ if not strict or pattern == actual:
             return bound
         case _:
@@ -259,9 +243,6 @@ def describe(type_: Type, qualified: bool = False) -> str:
                 return name
             spelled = ", ".join(map(partial(describe, qualified=qualified), args))
             return f"{name}<{spelled}>"
-        case FnType(params=params, result=result):
-            spelled = ", ".join(map(partial(describe, qualified=qualified), params))
-            return f"Fn({spelled}) -> {describe(result, qualified)}"
         case ParamType(name=name):
             return name
 
@@ -418,12 +399,6 @@ class EnumType:
     args: tuple[Type, ...] = ()
 
 
-@dataclass(frozen=True)
-class FnType:
-    params: tuple[Type, ...]
-    result: Type
-
-
 @dataclass(frozen=True, eq=False)
 class ParamType:
     """A rigid type parameter; compared by identity across declarations."""
@@ -445,7 +420,6 @@ type Type = (
     | RecordType
     | StructType
     | EnumType
-    | FnType
     | ParamType
 )
 
@@ -482,12 +456,6 @@ class Const:
 @dataclass(frozen=True)
 class Unit:
     type: Type = field(default=UNIT, init=False)
-
-
-@dataclass(frozen=True)
-class Capture:
-    index: int
-    type: Type
 
 
 @dataclass(frozen=True)
@@ -615,22 +583,6 @@ class Build:
 
 
 @dataclass(frozen=True)
-class Closure:
-    loc: Loc
-    captures: tuple[Expr, ...]
-    params: tuple[Local, ...]
-    body: Expr
-    type: FnType
-
-
-@dataclass(frozen=True)
-class CallClosure:
-    callee: Expr
-    arguments: tuple[Expr, ...]
-    type: Type
-
-
-@dataclass(frozen=True)
 class Call:
     method: MethodDecl
     impl: ImplDecl
@@ -667,7 +619,6 @@ type Expr = (
     Local
     | Const
     | Unit
-    | Capture
     | Var
     | Seq
     | If
@@ -685,8 +636,6 @@ type Expr = (
     | Fmt
     | Array
     | Build
-    | Closure
-    | CallClosure
     | Call
     | TraitCall
     | ViewCall
@@ -1302,14 +1251,6 @@ class Elaborator:
                     "field",
                 )
                 return record_type(resolved)
-            case ast.FnType(params=params, result=result):
-                return FnType(
-                    tuple(
-                        self._resolve(p, scope, check_bounds=check_bounds)
-                        for p in params
-                    ),
-                    self._resolve(result, scope, check_bounds=check_bounds),
-                )
             case ast.IdType(name=name, arguments=arguments):
                 if name not in scope:
                     raise TypeCheckError(
@@ -1528,20 +1469,6 @@ class LoopFrame:
     broke: bool = False
 
 
-@dataclass
-class CaptureState:
-    outer: BodyElaborator
-    captures: list[Expr] = field(default_factory=list)
-    by_name: dict[str, Capture] = field(default_factory=dict)
-
-    def lookup(self, name: str, loc: Loc) -> Capture:
-        if name not in self.by_name:
-            captured = self.outer.lookup_value(name, loc)
-            self.by_name[name] = Capture(len(self.captures), captured.type)
-            self.captures.append(captured)
-        return self.by_name[name]
-
-
 @dataclass(frozen=True)
 class BodyElaborator:
     elaborator: Elaborator
@@ -1550,7 +1477,6 @@ class BodyElaborator:
     values: Mapping[str, Expr]
     ids: Iterator[int]
     loop_frame: LoopFrame | None = None
-    capture_state: CaptureState | None = None
 
     def fresh_local(self, name: str, ty: Type) -> Local:
         return Local(next(self.ids), name, ty)
@@ -1564,8 +1490,6 @@ class BodyElaborator:
     def lookup_value(self, name: str, loc: Loc) -> Expr:
         if name in self.values:
             return self.values[name]
-        if self.capture_state is not None:
-            return self.capture_state.lookup(name, loc)
         raise TypeCheckError(loc, "missing-symbol", f"unknown name {name!r}")
 
     def check(self, node: ast.ExprNode, expected: Type) -> Expr:
@@ -1626,10 +1550,6 @@ class BodyElaborator:
                 return self.construct(node, expected)
             case ast.CaseExpr():
                 return self.case(node, expected)
-            case ast.LambdaExpr():
-                return self.closure(node, expected)
-            case ast.CallExpr():
-                return self.call_closure(node)
             case ast.MatchExpr():
                 return self.match(node, expected)
             case ast.DotExpr():
@@ -1748,7 +1668,7 @@ class BodyElaborator:
                         node.target.loc,
                         "not-assignable",
                         f"{name!r} is not a local here: a field is set as"
-                        f" `self.{name} <- ...`, and a closure cannot set what it captures",
+                        f" `self.{name} <- ...`",
                     )
                 target: Local | FieldExpr | Index = found
             case ast.DotExpr() as dot:
@@ -2051,64 +1971,6 @@ class BodyElaborator:
         index = self.check(node.index, USIZE)
         element = element_type(receiver.type, node.loc)
         return Index(receiver, index, element)
-
-    def closure(self, node: ast.LambdaExpr, expected: Type | None) -> Closure:
-        params_map = unique_map(((p.name, p.loc, p) for p in node.params), "parameter")
-        hint = expected if isinstance(expected, FnType) else None
-        if hint is not None and len(hint.params) != len(node.params):
-            hint = None
-        inner_ids = count()
-        param_locals: list[Local] = []
-        for idx, p in enumerate(params_map.values()):
-            if p.type is not None:
-                ty = self.resolve(p.type)
-            elif hint is not None:
-                ty = hint.params[idx]
-            else:
-                raise TypeCheckError(
-                    p.loc,
-                    "missing-annotation",
-                    f"annotate {p.name}: nothing here says its type",
-                )
-            param_locals.append(Local(next(inner_ids), p.name, ty))
-        cap_state = CaptureState(self)
-        inner = BodyElaborator(
-            self.elaborator,
-            self.module,
-            self.types,
-            {local.name: local for local in param_locals},
-            inner_ids,
-            capture_state=cap_state,
-        )
-        body = (
-            inner.check(node.body, hint.result)
-            if hint is not None
-            else inner.expr(node.body)
-        )
-        fn_type = FnType(tuple(p.type for p in param_locals), body.type)
-        return Closure(
-            node.loc, tuple(cap_state.captures), tuple(param_locals), body, fn_type
-        )
-
-    def call_closure(self, node: ast.CallExpr) -> CallClosure:
-        callee = self.expr(node.callee)
-        if not isinstance(callee.type, FnType):
-            raise TypeCheckError(
-                node.loc,
-                "not-a-closure",
-                f"{describe(callee.type)} is not a closure",
-            )
-        if len(node.arguments) != len(callee.type.params):
-            raise TypeCheckError(
-                node.loc,
-                "argument-count",
-                f"this closure takes {len(callee.type.params)} arguments",
-            )
-        args = tuple(
-            self.check(a, ty)
-            for a, ty in zip(node.arguments, callee.type.params, strict=True)
-        )
-        return CallClosure(callee, args, callee.type.result)
 
     def call_through(
         self,

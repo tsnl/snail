@@ -205,7 +205,7 @@ export default grammar({
             $._open_expr,
         ),
 
-        _open_expr: $ => choice($.if_expr, $.match_expr, $.lambda_expr, $._loop),
+        _open_expr: $ => choice($.if_expr, $.match_expr, $._loop),
 
         // A loop's body is closed, as a rule a block in parentheses, so a loop
         // is the same in a match arm. `break` leaves the innermost loop, and
@@ -290,7 +290,6 @@ export default grammar({
 
         _arm_open_expr: $ => choice(
             alias($._arm_if, $.if_expr),
-            alias($._arm_lambda, $.lambda_expr),
             $._loop,
         ),
 
@@ -312,18 +311,6 @@ export default grammar({
             field("alternative", $._arm_expr),
         ),
 
-        // `|x: Int32| x + 1`, or `|| e` taking nothing. A closure copies what
-        // it mentions; it cannot name itself, so it is never recursive.
-        lambda_expr: $ => seq(
-            choice("||", seq("|", comma(field("param", $.lambda_param)), "|")),
-            field("body", $._value_expr),
-        ),
-
-        _arm_lambda: $ => seq(
-            choice("||", seq("|", comma(field("param", $.lambda_param)), "|")),
-            field("body", $._arm_expr),
-        ),
-
         // What a postfix operator applies to: every form but the open ones,
         // which need parentheses here.
         _closed_expr: $ => choice(
@@ -339,7 +326,6 @@ export default grammar({
             $.fmt_expr,
             $.construction_expr,
             $.case_expr,
-            $.call_expr,
             $.index_expr,
             $.method_call_expr,
             $.static_method_call_expr,
@@ -360,11 +346,6 @@ export default grammar({
             field("pattern", $.pattern),
             "->",
             field("body", $._arm_expr),
-        ),
-
-        lambda_param: $ => seq(
-            field("name", $.lid),
-            optional(seq(":", field("type", $.type))),
         ),
 
         // A case is always written with its enum: `List.Cons { head, tail }`.
@@ -438,8 +419,7 @@ export default grammar({
 
         // `fmt("first {}, total {}\n", first, total)`: the format's text with
         // each value in place of its `{}`. The format is a literal, so its
-        // holes are counted when the program is compiled. `fmt` is reserved,
-        // so this is never the call of a closure.
+        // holes are counted when the program is compiled.
         fmt_expr: $ => seq(
             "fmt",
             "(",
@@ -447,22 +427,6 @@ export default grammar({
             repeat(seq(",", field("argument", $._value_expr))),
             optional(field("trailing_comma", ",")),
             ")",
-        ),
-
-        // Calling a closure: `f(x)`. `x.f(y)` is a method, so a closure held
-        // in a field is called as `(x.f)(y)`.
-        call_expr: $ => seq(
-            field("callee", $._callee),
-            field("arguments", $.argument_list),
-        ),
-
-        _callee: $ => choice(
-            $.lid_expr,
-            $.paren_expr,
-            $.call_expr,
-            $.index_expr,
-            $.method_call_expr,
-            $.static_method_call_expr,
         ),
 
         // `Color.Red`, or with its fields `Color.Rgb { r = 1, g = 2, b = 3 }`.
@@ -515,18 +479,9 @@ export default grammar({
         //
 
         type: $ => choice(
-            $.id_type, $.primitive_type, $.record_type, $.array_type, $.fn_type,
+            $.id_type, $.primitive_type, $.record_type, $.array_type,
         ),
 
-        // A closure's type: `Fn(Int32, Int32) -> Bool`.
-        fn_type: $ => seq(
-            "Fn",
-            "(",
-            comma(field("param", $.type)),
-            ")",
-            "->",
-            field("result", $.type),
-        ),
         record_type: $ => seq("{", comma($.param), "}"),
         id_type: $ => seq(
             field("name", $.tid),

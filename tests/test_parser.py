@@ -357,36 +357,20 @@ class ParserTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ParseError):
                 parse_text(text)
 
-    def test_closures_and_calls(self) -> None:
-        node = expression(
-            "|f: Fn(Int32) -> Int32, x| f(x)(1) + (p.g)(2)", ast.LambdaExpr
-        )
-        f, x = node.params
-        fn = expect(f.type, ast.FnType)
-        self.assertEqual(len(fn.params), 1)
-        self.assertEqual(expect(fn.result, ast.PrimitiveType).name, "Int32")
-        self.assertIsNone(x.type)
-        total = expect(node.body, ast.BinaryExpr)
-        outer = expect(total.left, ast.CallExpr)
-        self.assertIsInstance(outer.callee, ast.CallExpr)
-        self.assertIsInstance(expect(total.right, ast.CallExpr).callee, ast.ParenExpr)
-        self.assertEqual(expression("|| ()", ast.LambdaExpr).params, ())
-
     def test_bars_end_match_arms(self) -> None:
         # An arm's body ends at a bar, even inside the forms that run right.
         node = expression(
             "match x with | 1 -> if c then 2 else 3 | 2 -> (var y = 4; y) "
-            "| 3 -> |z| z | 4 -> 5 | _ -> 6",
+            "| 4 -> 5 | _ -> 6",
             ast.MatchExpr,
         )
-        self.assertEqual(len(node.arms), 5)
+        self.assertEqual(len(node.arms), 4)
         self.assertIsInstance(node.arms[0].body, ast.IfExpr)
         self.assertIsInstance(
             expect(node.arms[1].body, ast.ParenExpr).value, ast.VarExpr
         )
-        self.assertIsInstance(node.arms[2].body, ast.LambdaExpr)
-        self.assertIsInstance(node.arms[3].pattern, ast.LiteralPattern)
-        self.assertIsInstance(node.arms[4].pattern, ast.WildcardPattern)
+        self.assertIsInstance(node.arms[2].pattern, ast.LiteralPattern)
+        self.assertIsInstance(node.arms[3].pattern, ast.WildcardPattern)
         # Outside an arm, a bar is bitwise or, and binds loosest.
         self.assertEqual(expression("1 + 2 | 3", ast.BinaryExpr).operator, "|")
         with self.assertRaises(ParseError):
@@ -433,17 +417,16 @@ class ParserTests(unittest.TestCase):
     def test_blocks_nest_in_parentheses(self) -> None:
         # A def's body is a block: a chain of `var` bindings and expressions,
         # each ended by `;`, then a value.
-        node = expression("var x = 1; f(x); x", ast.VarExpr)
+        node = expression("var x = 1; a.f(x); x", ast.VarExpr)
         rest = expect(node.rest, ast.SequenceExpr)
-        self.assertIsInstance(rest.first, ast.CallExpr)
+        self.assertIsInstance(rest.first, ast.MethodCallExpr)
         self.assertIsInstance(rest.rest, ast.LidExpr)
         # Anywhere else, a block is written in parentheses.
         branch = expression("if c then (var y = 1; y) else 2", ast.IfExpr).consequence
         self.assertIsInstance(expect(branch, ast.ParenExpr).value, ast.VarExpr)
         for text in (
             "if c then var y = 1; y else 2",
-            "f(var y = 1; y)",
-            "|x| var y = x; y",
+            "a.f(var y = 1; y)",
             "var x = var y = 1; y; x",
             "match x with | 1 -> var y = 1; y",
             "if c then x; y else z",
@@ -558,7 +541,7 @@ class ParserTests(unittest.TestCase):
     def test_a_comment_in_a_list_is_not_an_item(self) -> None:
         record = expression("{ a = 1, # one\n b = 2 }", ast.RecordExpr)
         self.assertEqual([f.name for f in record.fields], ["a", "b"])
-        call = expression("f(1, # one\n 2)", ast.CallExpr)
+        call = expression("a.f(1, # one\n 2)", ast.MethodCallExpr)
         self.assertEqual(len(call.arguments), 2)
         module = parse_text(
             "impl A = def f(x: Int32, # one\n r: { a: Int32, ## the a\n b: Int32 }) = r"

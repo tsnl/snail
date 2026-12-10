@@ -8,10 +8,6 @@
         "named": true
       },
       {
-        "type": "fn_type",
-        "named": true
-      },
-      {
         "type": "id_type",
         "named": true
       },
@@ -104,10 +100,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -145,10 +137,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -234,10 +222,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -275,10 +259,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -386,10 +366,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -472,10 +448,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -513,10 +485,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -607,10 +575,6 @@
           },
           {
             "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
             "named": true
           },
           {
@@ -770,10 +734,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -852,52 +812,6 @@
           {
             "type": "true",
             "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "call_expr",
-    "named": true,
-    "fields": {
-      "arguments": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "argument_list",
-            "named": true
-          }
-        ]
-      },
-      "callee": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
-            "named": true
-          },
-          {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
           }
         ]
       }
@@ -1086,10 +1000,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -1127,10 +1037,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -1206,10 +1112,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -1247,10 +1149,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -1373,10 +1271,6 @@
           },
           {
             "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
             "named": true
           },
           {
@@ -1743,10 +1637,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -1784,10 +1674,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -1838,42 +1724,6 @@
         "types": [
           {
             "type": "string_literal",
-            "named": true
-          }
-        ]
-      },
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "fn_type",
-    "named": true,
-    "fields": {
-      "param": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "type",
-            "named": true
-          }
-        ]
-      },
-      "result": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type",
             "named": true
           }
         ]
@@ -1997,10 +1847,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -2038,10 +1884,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -2111,10 +1953,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -2152,10 +1990,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -2225,10 +2059,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -2266,10 +2096,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -2447,10 +2273,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -2488,10 +2310,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -2546,10 +2364,6 @@
           },
           {
             "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
             "named": true
           },
           {
@@ -2622,172 +2436,6 @@
         "types": [
           {
             "type": "int_literal",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "lambda_expr",
-    "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "assign_expr",
-            "named": true
-          },
-          {
-            "type": "binary_expr",
-            "named": true
-          },
-          {
-            "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "break_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
-            "named": true
-          },
-          {
-            "type": "case_expr",
-            "named": true
-          },
-          {
-            "type": "construction_expr",
-            "named": true
-          },
-          {
-            "type": "continue_expr",
-            "named": true
-          },
-          {
-            "type": "conversion_expr",
-            "named": true
-          },
-          {
-            "type": "dot_expr",
-            "named": true
-          },
-          {
-            "type": "float_expr",
-            "named": true
-          },
-          {
-            "type": "fmt_expr",
-            "named": true
-          },
-          {
-            "type": "if_expr",
-            "named": true
-          },
-          {
-            "type": "index_expr",
-            "named": true
-          },
-          {
-            "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
-            "named": true
-          },
-          {
-            "type": "lid_expr",
-            "named": true
-          },
-          {
-            "type": "loop_expr",
-            "named": true
-          },
-          {
-            "type": "match_expr",
-            "named": true
-          },
-          {
-            "type": "method_call_expr",
-            "named": true
-          },
-          {
-            "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
-            "named": true
-          },
-          {
-            "type": "static_method_call_expr",
-            "named": true
-          },
-          {
-            "type": "string_expr",
-            "named": true
-          },
-          {
-            "type": "unary_expr",
-            "named": true
-          },
-          {
-            "type": "while_expr",
-            "named": true
-          }
-        ]
-      },
-      "param": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "lambda_param",
-            "named": true
-          }
-        ]
-      },
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "lambda_param",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "lid",
-            "named": true
-          }
-        ]
-      },
-      "type": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "type",
             "named": true
           }
         ]
@@ -2870,10 +2518,6 @@
           },
           {
             "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
             "named": true
           },
           {
@@ -2965,10 +2609,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -3006,10 +2646,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -3101,10 +2737,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -3142,10 +2774,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -3226,10 +2854,6 @@
           },
           {
             "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
             "named": true
           },
           {
@@ -3372,10 +2996,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -3413,10 +3033,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -3602,10 +3218,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -3643,10 +3255,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -3810,10 +3418,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -3851,10 +3455,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -3924,10 +3524,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -3965,10 +3561,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -4260,10 +3852,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -4378,10 +3966,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -4419,10 +4003,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -4502,10 +4082,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -4543,10 +4119,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -4625,10 +4197,6 @@
           },
           {
             "type": "bool_expr",
-            "named": true
-          },
-          {
-            "type": "call_expr",
             "named": true
           },
           {
@@ -4714,10 +4282,6 @@
             "named": true
           },
           {
-            "type": "call_expr",
-            "named": true
-          },
-          {
             "type": "case_expr",
             "named": true
           },
@@ -4755,10 +4319,6 @@
           },
           {
             "type": "int_expr",
-            "named": true
-          },
-          {
-            "type": "lambda_expr",
             "named": true
           },
           {
@@ -4915,10 +4475,6 @@
   },
   {
     "type": "Float64",
-    "named": false
-  },
-  {
-    "type": "Fn",
     "named": false
   },
   {
@@ -5128,10 +4684,6 @@
   },
   {
     "type": "|",
-    "named": false
-  },
-  {
-    "type": "||",
     "named": false
   },
   {

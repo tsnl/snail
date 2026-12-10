@@ -54,7 +54,6 @@ type DiagnosticId = Literal[
     "missing-module",
     "missing-symbol",
     "non-exhaustive-match",
-    "not-a-closure",
     "not-a-struct",
     "not-a-trait",
     "not-a-trait-method",

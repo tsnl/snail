@@ -20,7 +20,6 @@ __all__ = [
     "BindPattern",
     "BoolExpr",
     "BreakExpr",
-    "CallExpr",
     "CaseExpr",
     "CasePattern",
     "Const",
@@ -40,7 +39,6 @@ __all__ = [
     "File",
     "FloatExpr",
     "FmtExpr",
-    "FnType",
     "Formal",
     "IdType",
     "IfExpr",
@@ -48,8 +46,6 @@ __all__ = [
     "Import",
     "IndexExpr",
     "IntExpr",
-    "LambdaExpr",
-    "LambdaParam",
     "LidExpr",
     "LiteralPattern",
     "LoopExpr",
@@ -319,25 +315,6 @@ class CaseExpr(Expr):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LambdaExpr(Expr):
-    params: tuple[LambdaParam, ...] = ()
-    body: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class LambdaParam(BaseNode):
-    name: str
-    type: TypeNode | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class CallExpr(Expr):
-    callee: ExprNode
-    arguments: tuple[ExprNode, ...] = ()
-    arguments_trailing_comma: bool = False
-
-
-@dataclass(frozen=True, kw_only=True)
 class ConversionExpr(Expr):
     type: PrimitiveType
     value: ExprNode
@@ -420,8 +397,6 @@ type ExprNode = (
     | IfExpr
     | MatchExpr
     | CaseExpr
-    | LambdaExpr
-    | CallExpr
     | ConversionExpr
     | FmtExpr
     | ConstructionExpr
@@ -469,17 +444,11 @@ class ArrayType(Type):
 
 
 @dataclass(frozen=True, kw_only=True)
-class FnType(Type):
-    params: tuple[TypeNode, ...] = ()
-    result: TypeNode
-
-
-@dataclass(frozen=True, kw_only=True)
 class Const(BaseNode):
     value: int
 
 
-type TypeNode = RecordType | IdType | PrimitiveType | ArrayType | FnType
+type TypeNode = RecordType | IdType | PrimitiveType | ArrayType
 
 
 @dataclass(frozen=True, kw_only=True)
