@@ -1583,8 +1583,6 @@ class BackendTests(unittest.TestCase):
                 self.inc()
             impl Int32: Inc =
               def inc(*self) = *self <- *self + 1
-            impl UInt8: Inc =
-              def inc(*self) = *self <- *self + 1
             impl Point: Inc =
               def inc(*self) =
                 self.x <- x + 1;
@@ -1607,15 +1605,9 @@ class BackendTests(unittest.TestCase):
             """)
         cases = {
             # Parenthesized places and computed pointer/span places.
-            "var n = 1; (n) <- 10; var p = &2; (*p) <- 20; var pt = Point { x = 1, y = 2 }; (pt.x) <- 30; var a = [1, 2]; ((a)[0]) <- 40; show(fmt('{} {} {} {}', n, *p, pt.x, a[0]))".replace(
-                "'", '"'
-            ): "10 20 30 40\n",
-            "var p1 = &Point { x = 1, y = 2 }; var p2 = &Point { x = 3, y = 4 }; (if false then p1 else p2).x <- 99; show(fmt('{} {}', p1.x, p2.x))".replace(
-                "'", '"'
-            ): "1 99\n",
-            "var a = [1, 2, 3]; a.span()[1] <- 22; var s = a.span(); s.subspan(1, 2)[1] <- 33; show(fmt('{} {} {}', a[0], a[1], a[2]))".replace(
-                "'", '"'
-            ): "1 22 33\n",
+            'var n = 1; (n) <- 10; var p = &2; (*p) <- 20; var pt = Point { x = 1, y = 2 }; (pt.x) <- 30; var a = [1, 2]; ((a)[0]) <- 40; show(fmt("{} {} {} {}", n, *p, pt.x, a[0]))': "10 20 30 40\n",
+            'var p1 = &Point { x = 1, y = 2 }; var p2 = &Point { x = 3, y = 4 }; (if false then p1 else p2).x <- 99; show(fmt("{} {}", p1.x, p2.x))': "1 99\n",
+            'var a = [1, 2, 3]; a.span()[1] <- 22; var s = a.span(); s.subspan(1, 2)[1] <- 33; show(fmt("{} {} {}", a[0], a[1], a[2]))': "1 22 33\n",
             # Rvalue field and array reads still work (and drop temporaries cleanly).
             "show(Point { x = 10, y = 20 }.y)": "20\n",
             "show(Helpers.make_val(3, 4).x)": "3\n",
@@ -1678,8 +1670,8 @@ class BackendTests(unittest.TestCase):
             "Point { x = 1, y = 2 }.shift(1)": "not-assignable",
             "Helpers.make_val(1, 2).shift(1)": "not-assignable",
             "var p = &Point { x = 1, y = 2 }; var r = p.raw(); r.shift(1)": "receiver-mismatch",
-            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); (*r).shift(1)": "not-assignable",
-            "var l = &Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; var r = l.raw(); r.end.shift(1)": "not-assignable",
+            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); (*r).shift(1)": "receiver-mismatch",
+            "var l = &Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; var r = l.raw(); r.end.shift(1)": "receiver-mismatch",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:

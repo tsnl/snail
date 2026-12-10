@@ -2348,24 +2348,25 @@ class BodyElaborator:
 
     def _adapt_direct_receiver(self, hit: LookupHit, receiver: Expr, loc: Loc) -> Expr:
         kind = hit.method.self_kind
-        if kind == "strong":
-            if not is_place(receiver) or not can_arc_borrow(receiver):
-                raise TypeCheckError(
-                    loc,
-                    "not-assignable",
-                    f"method {hit.method.name!r} takes `&self`, which requires a"
-                    " local or ARC-backed place",
-                )
-            return self.make_addr_of(receiver, loc)
+        if kind not in ("strong", "raw"):
+            return receiver
+        if not is_place(receiver):
+            raise TypeCheckError(
+                loc,
+                "not-assignable",
+                f"method {hit.method.name!r} takes `{SELF_SPELLING[kind]}`,"
+                " which requires a place",
+            )
         if kind == "raw":
-            if not is_place(receiver):
-                raise TypeCheckError(
-                    loc,
-                    "not-assignable",
-                    f"method {hit.method.name!r} takes `*self`, which requires a place",
-                )
             return self.make_raw_addr_of(receiver)
-        return receiver
+        if place_root_local(receiver) is None and not is_arc_backed(receiver):
+            raise TypeCheckError(
+                loc,
+                "receiver-mismatch",
+                f"cannot borrow a raw pointer place for `&self` method"
+                f" {hit.method.name!r}; use `*self` instead",
+            )
+        return self.make_addr_of(receiver, loc)
 
     def _adapt_deref_receiver(
         self,
@@ -2865,15 +2866,16 @@ def is_heap_alloc(method: MethodDecl) -> bool:
 
 
 def is_arc_backed(expr: Expr) -> bool:
-    match expr:
-        case Deref(operand=op):
-            return isinstance(op.type, PtrType) and op.type.kind == "strong"
-        case PlaceField(receiver=r) | PlaceIndex(receiver=r):
-            return is_arc_backed(r)
-        case SpanIndex():
-            return True
-        case _:
-            return False
+    while True:
+        match expr:
+            case Deref(operand=op):
+                return isinstance(op.type, PtrType) and op.type.kind == "strong"
+            case PlaceField(receiver=r) | PlaceIndex(receiver=r):
+                expr = r
+            case SpanIndex():
+                return True
+            case _:
+                return False
 
 
 def nominal_type(
@@ -2882,17 +2884,6 @@ def nominal_type(
     return (
         StructType(decl, args) if isinstance(decl, StructDecl) else EnumType(decl, args)
     )
-
-
-def can_arc_borrow(place: Place) -> bool:
-    while True:
-        match place:
-            case Local() | SpanIndex():
-                return True
-            case Deref(operand=op):
-                return isinstance(op.type, PtrType) and op.type.kind == "strong"
-            case PlaceField(receiver=r) | PlaceIndex(receiver=r):
-                place = r
 
 
 def place_root_local(expr: Expr) -> int | None:

@@ -775,6 +775,13 @@ class FnEmitter:
                 self.buf.copy_mem(payload, src_local, lay.size)
         return ctrl_loc
 
+    def _spill_scalar(self, ty: tir.Type, lay: Layout, scalar_loc: int) -> MemSlot:
+        slot_loc = self.alloc_slot(lay.size, lay.align)
+        self.buf.local_get(slot_loc)
+        self.buf.local_get(scalar_loc)
+        self._store_scalar(ty)
+        return MemSlot(slot_loc)
+
     def _bind_param(self, pid: int, p_ty: tir.Type, wasm_idx: int | None) -> None:
         p_lay = self.compiler.layout_of(p_ty)
         if pid in self.escaped:
@@ -786,11 +793,7 @@ class FnEmitter:
         elif p_lay.scalar is not None and pid not in self.addressed:
             self.locals_map[pid] = ScalarSlot(wasm_idx)
         elif p_lay.scalar is not None:
-            slot_loc = self.alloc_slot(p_lay.size, p_lay.align)
-            self.buf.local_get(slot_loc)
-            self.buf.local_get(wasm_idx)
-            self._store_scalar(p_ty)
-            self.locals_map[pid] = MemSlot(slot_loc)
+            self.locals_map[pid] = self._spill_scalar(p_ty, p_lay, wasm_idx)
         else:
             self.locals_map[pid] = MemSlot(wasm_idx)
             if p_lay.has_arc:
@@ -1020,6 +1023,10 @@ class FnEmitter:
         mark: int | None = None,
     ) -> None:
         lay = self.compiler.layout_of(concrete)
+        if lay.zero_size:
+            if mark is not None:
+                self._pop_drops(mark)
+            return
         if lay.scalar is not None:
             self.buf.local_get(addr_loc)
             self._load_scalar(concrete)
@@ -1190,11 +1197,7 @@ class FnEmitter:
         elif lay.scalar is not None and local.id not in self.addressed:
             self.locals_map[local.id] = ScalarSlot(held)
         elif lay.scalar is not None:
-            slot_loc = self.alloc_slot(lay.size, lay.align)
-            self.buf.local_get(slot_loc)
-            self.buf.local_get(held)
-            self._store_scalar(local_ty)
-            self.locals_map[local.id] = MemSlot(slot_loc)
+            self.locals_map[local.id] = self._spill_scalar(local_ty, lay, held)
         else:
             self.locals_map[local.id] = MemSlot(held)
         self._emit(rest, dst_loc)
@@ -1242,13 +1245,9 @@ class FnEmitter:
         node: tir.Deref | tir.PlaceField | tir.PlaceIndex | tir.SpanIndex,
         dst_loc: int | None,
     ) -> None:
-        concrete = self.sub(node.type)
         mark = len(self.scope_drops)
         addr_loc = self._emit_place_addr(node)
-        if self.compiler.layout_of(concrete).zero_size:
-            self._pop_drops(mark)
-            return
-        self._read_from_addr(concrete, addr_loc, dst_loc, mark=mark)
+        self._read_from_addr(self.sub(node.type), addr_loc, dst_loc, mark=mark)
 
     def _emit_field_read(
         self,
@@ -1259,14 +1258,10 @@ class FnEmitter:
     ) -> None:
         recv_ty = self.sub(receiver.type)
         recv_lay = self.compiler.layout_of(recv_ty)
-        concrete = self.sub(field_ty)
         mark = len(self.scope_drops)
         base = self._emit_rvalue_addr(receiver, recv_ty, recv_lay)
-        if self.compiler.layout_of(concrete).zero_size:
-            self._pop_drops(mark)
-            return
         addr = self._add_offset(base, recv_lay.field_offsets[index])
-        self._read_from_addr(concrete, addr, dst_loc, mark=mark)
+        self._read_from_addr(self.sub(field_ty), addr, dst_loc, mark=mark)
 
     def _emit_index_read(
         self,
@@ -1278,17 +1273,13 @@ class FnEmitter:
         recv_ty = self.sub(receiver.type)
         assert isinstance(recv_ty, tir.ArrayType)
         recv_lay = self.compiler.layout_of(recv_ty)
-        concrete = self.sub(elem_ty)
         mark = len(self.scope_drops)
         base = self._emit_rvalue_addr(receiver, recv_ty, recv_lay)
         idx_loc = self._eval_i32(index)
         self._emit_bounds_check(idx_loc, recv_ty.length)
-        if self.compiler.layout_of(concrete).zero_size:
-            self._pop_drops(mark)
-            return
         stride = self.compiler.layout_of(recv_ty.element).stride
-        addr = self._index_addr(base, idx_loc, stride)
-        self._read_from_addr(concrete, addr, dst_loc, mark=mark)
+        addr = self._index_addr(base, idx_loc, stride) if stride else base
+        self._read_from_addr(self.sub(elem_ty), addr, dst_loc, mark=mark)
 
     def _emit_span_index(
         self,
