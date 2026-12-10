@@ -1,0 +1,4 @@
+name = "Snail"
+grammar = "snail"
+path_suffixes = ["snail"]
+line_comments = ["# "]

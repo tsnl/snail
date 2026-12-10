@@ -2,7 +2,6 @@
 build/
 
 # Tree-sitter generated
-tree-sitter-snail/src
 *.so
 
 # Python artifacts
@@ -15,6 +14,9 @@ __pycache__
 # Node artifacts
 prebuilds/
 node_modules/
+
+# Zed artifacts
+editors/zed/grammars/
 
 # Grammar volatiles
 *.wasm
