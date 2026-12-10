@@ -23,6 +23,7 @@ __all__ = [
     "node_loc",
     "node_text",
     "prelude",
+    "select_arch",
 ]
 
 
@@ -86,6 +87,17 @@ def prelude(config: vocab.BuildConfig = vocab.DEFAULT_CONFIG) -> Mapping[str, as
         "prelude",
         resolve_module_path("prelude", STDLIB_ROOT),
     )
+
+
+def select_arch(program: ast.Program, arch: vocab.Arch) -> ast.Program:
+    """Reselect conditional source for callers choosing an arch at elaboration."""
+    config = vocab.BuildConfig(program.config.host, arch, program.config.backend)
+    parser = Parser(config=config)
+    modules = {
+        name: parser.parse(file.loc.source) if file.selected_for is not None else file
+        for name, file in program.modules.items()
+    }
+    return ast.Program(program.entry, modules, config)
 
 
 def check_syntax(root: tree_sitter.Node, file: source.File) -> None:
@@ -277,6 +289,8 @@ class Builder:
                     choices, actual = vocab.TARGETS, self.config.host
                 case "arch":
                     choices, actual = vocab.ARCHES, self.config.arch
+                case "backend":
+                    choices, actual = vocab.BACKENDS, self.config.backend
                 case _:
                     raise UserError(
                         self.loc(test), "invalid-cfg", f"unknown cfg key {key}"

@@ -503,7 +503,7 @@ class Lowerer:
 
     @property
     def ptr_vt(self) -> ValType:
-        return "i64" if self.program.arch == "wasm64" else "i32"
+        return "i32" if self.ptr_size == 4 else "i64"
 
     def lower(self) -> Program:
         main = self.program.entry
@@ -1839,13 +1839,13 @@ PRIM_PACK: Mapping[vocab.PrimitiveType, str] = {
 
 def prim_layout(name: vocab.PrimitiveType, arch: vocab.Arch) -> tuple[ValType, int]:
     if name == "USize":
-        return ("i64", 8) if arch == "wasm64" else ("i32", 4)
+        return ("i32", 4) if vocab.ptr_bytes(arch) == 4 else ("i64", 8)
     return PRIM_LAYOUT[name]
 
 
 def prim_pack(name: vocab.PrimitiveType, arch: vocab.Arch) -> str:
     if name == "USize":
-        return "<Q" if arch == "wasm64" else "<I"
+        return "<I" if vocab.ptr_bytes(arch) == 4 else "<Q"
     return PRIM_PACK[name]
 
 

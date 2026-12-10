@@ -8,6 +8,7 @@ from typing import Literal
 
 __all__ = [
     "ARCHES",
+    "BACKENDS",
     "BINARY_TRAITS",
     "BUILTIN_TYPE_NAMES",
     "DEFAULT_CONFIG",
@@ -20,6 +21,7 @@ __all__ = [
     "UNSIGNED",
     "WIDTHS",
     "Arch",
+    "Backend",
     "BinaryOperator",
     "BuildConfig",
     "OptLevel",
@@ -86,20 +88,23 @@ type BinaryOperator = Literal[
     "%",
 ]
 
-type Arch = Literal["wasm32", "wasm64"]
+type Arch = Literal["wasm32", "wasm64", "x86_64", "aarch64"]
 
-type Target = Literal["browser", "nodejs"]
+type Target = Literal["browser", "nodejs", "native"]
+type Backend = Literal["wasm", "c"]
 
 type OptLevel = Literal["0", "1", "2", "3", "4", "s", "z"]
 
-ARCHES: tuple[Arch, ...] = ("wasm32", "wasm64")
-TARGETS: tuple[Target, ...] = ("nodejs", "browser")
+ARCHES: tuple[Arch, ...] = ("wasm32", "wasm64", "x86_64", "aarch64")
+TARGETS: tuple[Target, ...] = ("nodejs", "browser", "native")
+BACKENDS: tuple[Backend, ...] = ("wasm", "c")
 
 
 @dataclass(frozen=True)
 class BuildConfig:
     host: Target = "nodejs"
     arch: Arch = "wasm32"
+    backend: Backend = "wasm"
 
 
 DEFAULT_CONFIG = BuildConfig()
@@ -180,11 +185,11 @@ def can_convert(source: PrimitiveType, target: PrimitiveType) -> bool:
 
 
 def ptr_bits(arch: Arch) -> int:
-    return 64 if arch == "wasm64" else 32
+    return 8 * ptr_bytes(arch)
 
 
 def ptr_bytes(arch: Arch) -> int:
-    return 8 if arch == "wasm64" else 4
+    return 4 if arch == "wasm32" else 8
 
 
 def limits(name: PrimitiveType, arch: Arch = "wasm32") -> tuple[int, int]:

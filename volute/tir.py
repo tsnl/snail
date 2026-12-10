@@ -15,6 +15,7 @@ from typing import Literal
 
 from . import ast, vocab
 from .excepts import InternalError, UserError
+from .parser import select_arch
 from .source import Loc
 
 __all__ = [
@@ -101,13 +102,7 @@ def elaborate(
     if arch is None:
         arch = program.config.arch
     elif arch != program.config.arch:
-        for module in program.modules.values():
-            if module.selected_for is not None:
-                raise UserError(
-                    module.loc,
-                    "invalid-cfg",
-                    f"module selected for {program.config.arch}, cannot elaborate for {arch}",
-                )
+        program = select_arch(program, arch)
     el = Elaborator(program, arch)
     el.declare_modules()
     el.resolve_supertraits()

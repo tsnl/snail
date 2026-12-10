@@ -33,8 +33,20 @@ impl *T: PartialEq =
 for<T>
 impl *T: Eq
 
-# Coalescing free-list heap allocator over linear memory with power-of-two alignment.
 struct Heap
+  intrinsic def trap() noa -> Never from "trap"
+
+  intrinsic def word(addr: USize) noa -> *USize from "id"
+
+  intrinsic def u32(addr: USize) noa -> *UInt32 from "id"
+
+impl Heap cfg(backend = c) =
+  intrinsic def alloc(payload_size: USize, align: USize, type_id: UInt32) -> USize from "heap_alloc"
+
+  intrinsic def free(ptr: USize) noa from "heap_free"
+
+# Coalescing free-list heap allocator over Wasm linear memory.
+impl Heap cfg(backend = wasm) =
   intrinsic def base() noa -> USize from "heap_base"
 
   intrinsic def end() noa -> USize from "heap_end"
@@ -48,12 +60,6 @@ struct Heap
   intrinsic def memory_size() noa -> USize from "memory_size"
 
   intrinsic def memory_grow(pages: USize) noa -> USize from "memory_grow"
-
-  intrinsic def trap() noa -> Never from "trap"
-
-  intrinsic def word(addr: USize) noa -> *USize from "id"
-
-  intrinsic def u32(addr: USize) noa -> *UInt32 from "id"
 
   def hdr_size() noa -> USize = Mem::size_of<USize>() * 2
 
