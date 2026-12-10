@@ -1,0 +1,36 @@
+struct IterationDemo
+  def main() =
+    var values = [10, 20, 30].span();
+    var cursor = UpTo { current = 1, end = 4 };
+    var first = match IterationDemo::first(cursor) with
+      | Option::Some { value } -> value
+      | Option::None -> 0;
+    Print::print(fmt("first {}, total {}\n", first, IterationDemo::sum(values)))
+
+  def first<I: Iterator>(cursor: I) -> Option<I::Item> = cursor.next()
+
+  def sum(values: []Int32) noa -> Int32 =
+    var cursor = values.iter();
+    var total = 0;
+    loop
+    ( var value = match cursor.next() with
+        | Option::Some { value } -> value
+        | Option::None -> break;
+      total <- total + value );
+    total
+
+struct UpTo { current: Int32, end: Int32 }
+
+impl UpTo: Iterator =
+  type Item = Int32
+
+  def next(*self) noa -> Option<Self::Item> =
+    var value = self.current;
+    if value < self.end then
+    ( self.current <- value + 1;
+      Option::Some { value = value } )
+    else
+      Option::None
+
+struct Print
+  extern def print(text: Text) noa from "volute_runtime__print_utf8"

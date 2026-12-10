@@ -1663,6 +1663,55 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program("()", declarations))
             self.assertEqual(raised.exception.id, id_)
 
+    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+    def test_span_iterators(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Iteration
+              def sum(values: []Int32) noa -> Int32 =
+                var cursor = values.iter();
+                var total = 0;
+                loop
+                ( var value = match cursor.next() with
+                    | Option::Some { value } -> value
+                    | Option::None -> break;
+                  total <- total + value );
+                total
+
+              def count(values: []Unit) noa -> Int32 =
+                var cursor = values.iter();
+                var total = 0;
+                loop
+                ( match cursor.next() with
+                    | Option::Some -> (total <- total + 1)
+                    | Option::None -> break );
+                total
+
+              def cursor() -> SpanIterator<Text> = [fmt("{}", 42)].span().iter()
+
+              def first<I: Iterator>(cursor: I) -> Option<I::Item> = Iterator::next(cursor)
+            """)
+        body = textwrap.dedent("""\
+            var values = [10, 20, 30].span();
+            var slice = values.subspan(1, 2);
+            var empty = values.subspan(3, 0);
+            var cursor = slice.iter();
+            slice[0] <- 21;
+            show(match Iteration::first(cursor) with | Option::Some { value } -> value | Option::None -> 0);
+            show(Iteration::sum(slice));
+            show(Iteration::sum(empty));
+            show(Iteration::count([(), (), ()].span()));
+            var escaped = Iteration::cursor();
+            show(match escaped.next() with | Option::Some { value } -> value | Option::None -> "missing");
+            show(escaped.next() == Option::None);
+            show(escaped.next() == Option::None)
+            """)
+        for arch in ("wasm32", "wasm64"):
+            with self.subTest(arch=arch):
+                self.assertEqual(
+                    run(main_program(body, declarations), arch=arch),
+                    "21\n51\n0\n3\n42\ntrue\ntrue\n",
+                )
+
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_methods_are_checked_where_they_are_declared(self) -> None:
         # Nothing here is called by `main`, which only prints.
@@ -1716,6 +1765,7 @@ class BackendTests(unittest.TestCase):
             "fibonacci": ("Fibonacci", "969323029\n"),
             "generics": ("GenericDemo", "42 hello\n"),
             "hello_world": ("HelloWorld", "Hello, world!\n"),
+            "iterators": ("IterationDemo", "first 1, total 60\n"),
             "traits": ("TraitDemo", "origin-ish (2, 3)\n"),
             "shapes": ("ShapeDemo", "total area 24\n"),
         }

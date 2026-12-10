@@ -292,6 +292,35 @@ to allocate a runtime-sized ARC-backed span of `count` elements initialized from
 `.len()` for its `USize` length. Spans compare by element with `==`; compare
 arrays via `a.span() == b.span()`.
 
+### Iterators
+
+`Iterator` is the prelude trait for reading items from a cursor. An impl
+defines `type Item` and `next(*self) -> Option<Self::Item>`. Each call may
+advance the cursor and returns `Option::Some { value }` for an item or
+`Option::None` when the sequence ends. Keep the cursor in a local place so
+`next` can update it in place. Generic code bounded by `I: Iterator` can use
+`I::Item` and call `next` on an `I`. Passing a cursor to a helper by value
+lets the helper advance its own copy.
+
+```volute
+var cursor = values.iter();
+var total = 0;
+loop
+( var value = match cursor.next() with
+    | Option::Some { value } -> value
+    | Option::None -> break;
+  total <- total + value );
+total
+```
+
+A span's `iter()` returns a `SpanIterator<T>` starting at the first element.
+The cursor keeps the span's backing storage alive and reads each element by
+value. Both `iter()` and the span cursor's `next()` are `noa`. A fixed array
+can be traversed with `array.span().iter()`. Creating a span from a local
+array promotes its storage to the heap under the usual span rules. The
+`Iterator` trait also permits allocating implementations, so a call through
+a generic `I: Iterator` bound requires an allocating context.
+
 ### Text and formatting
 
 `Text` (defined in `volute/lib/prelude/text.volute`) is an immutable UTF-8
@@ -379,7 +408,7 @@ Each `.volute` file is a module:
 - **Standard library namespaces** (`prelude`, `std`, and their submodules) are
   reserved and loaded from `volute/lib/`. The prelude
   (`volute/lib/prelude.volute`) is imported automatically by every module and
-  exports `Option`, `Span`, `Text`, `Display`, `PartialEq`, `Eq`,
+  exports `Option`, `Span`, `Text`, `Iterator`, `SpanIterator`, `Display`, `PartialEq`, `Eq`,
   `PartialOrd`, `Ord`, and the operator traits (`Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `BitNot`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`).
 

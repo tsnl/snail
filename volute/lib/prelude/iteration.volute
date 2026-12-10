@@ -1,0 +1,24 @@
+export { Iterator, SpanIterator }
+
+trait Iterator =
+  type Item
+
+  def next(*self) -> Option<Self::Item>
+
+struct SpanIterator<T> { values: []T, index: USize }
+
+for<T>
+impl SpanIterator<T>: Iterator =
+  type Item = T
+
+  def next(*self) noa -> Option<Self::Item> =
+    var index = self.index;
+    if index < self.values.len() then
+    ( self.index <- index + 1;
+      Option::Some { value = self.values[index] } )
+    else
+      Option::None
+
+for<T>
+impl []T =
+  def iter(self) noa -> SpanIterator<T> = SpanIterator { values = self, index = 0 }
