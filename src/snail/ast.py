@@ -124,6 +124,7 @@ class Import(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Struct(BaseNode):
+    is_extern: bool = False
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     docs: tuple[str, ...] = ()

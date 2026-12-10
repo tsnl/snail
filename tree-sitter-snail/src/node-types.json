@@ -3801,6 +3801,16 @@
           }
         ]
       },
+      "extern": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "extern",
+            "named": false
+          }
+        ]
+      },
       "field": {
         "multiple": true,
         "required": false,

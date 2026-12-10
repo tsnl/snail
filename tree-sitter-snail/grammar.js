@@ -83,12 +83,19 @@ export default grammar({
         // A struct is its fields, in braces like a record type:
         // `struct Vec2 { x: Float32, y: Float32 }`, optionally followed by
         // its inherent methods. One with no fields has no braces: `struct Marker`.
+        // An opaque host handle has no fields or type parameters:
+        // `struct extern GpuBuffer`.
         struct: $ => seq(
             repeat(field("attribute", $.attribute)),
             "struct",
-            field("name", $.tid),
-            optional(field("formals", $.formal_list)),
-            optional(seq("{", comma1(field("field", $.field_decl)), "}")),
+            choice(
+                seq(field("extern", "extern"), field("name", $.tid)),
+                seq(
+                    field("name", $.tid),
+                    optional(field("formals", $.formal_list)),
+                    optional(seq("{", comma1(field("field", $.field_decl)), "}")),
+                ),
+            ),
             repeat(field("def_list", choice($.def, $.extern_def))),
         ),
 

@@ -16,9 +16,10 @@ every construct to be a feature introduced in Python 3.14.
 
 ## Compile and run
 
-Node 22+ runs compiled NodeJS bundles on standard Wasm32 linear memory; no
-external Wasm assembler or optimizer is required. The compiler takes a source
-file and the struct containing a zero-argument static `main` method:
+Node 26+ runs compiled NodeJS bundles on standard Wasm32 linear memory with
+JSPI and WebGPU (`webgpu` / Dawn); no external Wasm assembler or optimizer is
+required. The compiler takes a source file and the struct containing a
+zero-argument static `main` method:
 
 ```sh
 uv run snail build examples/hello_world.snail HelloWorld
@@ -233,7 +234,11 @@ struct Print
 An extern def has the signature of any def, `self` included, but no type
 parameters, and its impl has none either: the runtime supplies one function,
 not one for each type. The compiler trusts the declared signature; instantiation
-fails on an import the runtime does not supply.
+fails on an import the runtime does not supply. An opaque host handle (backed
+by a Wasm `externref` table slot and ARC lifetime tracking) is declared as
+`struct extern GpuBuffer`; it has no fields or type parameters, cannot be
+constructed directly, and passes its underlying `externref` directly across
+`extern def` boundaries.
 
 `[3]Int32` holds three values, its length a constant written in the type.
 `[]Int32` is a span: a view of some count of values held by an array.
@@ -269,8 +274,14 @@ Node on `PATH`; otherwise those integration tests are skipped.
 
 ## Runtime
 
-`src/snail/snail_runtime_common.mjs` instantiates a program and supplies its
-imports; `snail_runtime_nodejs.mjs` and `snail_runtime_browser.mjs` load the
-module and write output for their platform. A bundle copies the common module and
-its target's, and starts the program from `main.mjs` (NodeJS) or an inline script
-in `<entry>.html` (browser).
+The runtime is written in TypeScript under `runtime/src/` (`snail_runtime.ts`,
+`snail_runtime_nodejs.ts`, `snail_runtime_browser.ts`) and compiled by `make`
+into `src/snail/runtime/` (`.js` + `.d.ts`, including `snail_runtime.d.ts`).
+`ProgramImports` covers core linear-memory helpers and WebGPU bindings on both
+NodeJS (via `webgpu`/Dawn) and browsers, using `Function.prototype.call.bind`
+for hot-path WebIDL calls and JSPI (`WebAssembly.Suspending` /
+`WebAssembly.promising`) for async host calls; `BrowserProgramImports` extends
+it with minimal DOM, `<canvas>`, and `requestAnimationFrame` bindings. A NodeJS
+bundle emits `main.mjs`, `package.json` (including an `npm run sea` script using
+Node 26's `--build-sea` to bundle both `.wasm` and `dawn.node`), and
+`build-sea.mjs`; a browser bundle emits `<entry>.html`.

@@ -1,17 +1,21 @@
 .DEFAULT_GOAL := default
 
-.PHONY: default sync tree-sitter-snail check format wheel
+.PHONY: default sync tree-sitter-snail runtime check format wheel
 
 default: sync check
 
 # Builds
 #
 
-sync: tree-sitter-snail
+sync: tree-sitter-snail runtime
 	uv sync --all-extras --reinstall-package tree-sitter-snail
 
 tree-sitter-snail:
 	cd tree-sitter-snail && tree-sitter generate
+
+runtime:
+	@test -d runtime/node_modules || npm ci --prefix runtime
+	cd runtime && npx tsc
 
 # Wheel
 #

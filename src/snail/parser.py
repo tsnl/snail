@@ -207,6 +207,7 @@ class Builder:
                 formals = node.child_by_field_name("formals")
                 return ast.Struct(
                     loc=loc,
+                    is_extern=node.child_by_field_name("extern") is not None,
                     formals=self.formals(formals),
                     formals_trailing_comma=self.trailing(formals),
                     docs=self.docs(node),

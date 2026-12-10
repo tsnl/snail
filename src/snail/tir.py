@@ -76,8 +76,10 @@ __all__ = [
     "cases_of",
     "describe",
     "elaborate",
+    "extern_option_inner",
     "fields_of",
     "free_params",
+    "is_extern_struct",
     "is_place",
     "map_types",
     "match_impl",
@@ -338,6 +340,7 @@ class StructDecl:
     name: str
     module: Module
     loc: Loc
+    is_extern: bool = False
     formals: tuple[ParamType, ...] = ()
     fields: dict[str, Type] = field(default_factory=dict)
 
@@ -852,7 +855,7 @@ class Elaborator:
         check_type_name(node.name, node.loc)
         match node:
             case ast.Struct():
-                decl = StructDecl(node.name, module, node.loc)
+                decl = StructDecl(node.name, module, node.loc, is_extern=node.is_extern)
                 self.structs.append((decl, node))
                 return decl
             case ast.Enum():
@@ -962,6 +965,12 @@ class Elaborator:
                 else:
                     builtin_impls.append(impl)
         for decl, node in (*self.structs, *self.enums):
+            if isinstance(decl, StructDecl) and decl.is_extern and node.derives:
+                raise TypeCheckError(
+                    node.derives[0].loc,
+                    "not-derivable",
+                    f"extern struct {decl.name} cannot derive traits",
+                )
             for trait_node in node.derives:
                 if trait_node.name not in ("PartialEq", "Eq"):
                     raise TypeCheckError(
@@ -1208,6 +1217,12 @@ class Elaborator:
         result = (
             UNIT if node.return_type is None else self.resolve(node.return_type, scope)
         )
+        if node.link_name is not None and node.noa and returns_extern_struct(result):
+            raise TypeCheckError(
+                node.loc,
+                "noa-violation",
+                f"noa extern method {node.name!r} cannot return an extern struct",
+            )
         return MethodDecl(
             name=node.name,
             loc=node.loc,
@@ -2165,6 +2180,12 @@ class BodyElaborator:
             raise TypeCheckError(
                 node.loc, "not-a-struct", "only a struct can be constructed"
             )
+        if decl.is_extern:
+            raise TypeCheckError(
+                node.loc,
+                "extern-struct-construction",
+                f"extern struct {decl.name} cannot be constructed directly",
+            )
         return self._build_nominal(
             node.fields,
             decl.fields,
@@ -2681,6 +2702,12 @@ class BodyElaborator:
                         )
                 else:
                     named = self._lookup_type(node.type, node.loc)
+                    if isinstance(named, StructDecl) and named.is_extern:
+                        raise TypeCheckError(
+                            node.loc,
+                            "pattern-mismatch",
+                            f"extern struct {named.name} cannot be destructured",
+                        )
                     if not isinstance(subject, StructType) or subject.decl is not named:
                         raise TypeCheckError(
                             node.loc,
@@ -2952,6 +2979,26 @@ def element_type(type_: Type, loc: Loc) -> Type:
     if not isinstance(type_, ArrayType | SpanType):
         raise TypeCheckError(loc, "not-an-array", f"{describe(type_)} is not an array")
     return type_.element
+
+
+def is_extern_struct(type_: Type) -> bool:
+    return isinstance(type_, StructType) and type_.decl.is_extern
+
+
+def extern_option_inner(type_: Type) -> StructType | None:
+    if (
+        isinstance(type_, EnumType)
+        and type_.decl.qualified == "prelude.core.Option"
+        and len(type_.args) == 1
+        and isinstance(type_.args[0], StructType)
+        and type_.args[0].decl.is_extern
+    ):
+        return type_.args[0]
+    return None
+
+
+def returns_extern_struct(type_: Type) -> bool:
+    return is_extern_struct(type_) or extern_option_inner(type_) is not None
 
 
 def undefined(operator: str, type_: Type, loc: Loc) -> TypeCheckError:

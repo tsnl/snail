@@ -827,6 +827,23 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(assign.target, ast.UnaryExpr).operator, "*")
         self.assertEqual(expect(impl.def_list[1].body, ast.UnaryExpr).operator, "^")
 
+    def test_extern_struct(self) -> None:
+        file = parse_text(
+            textwrap.dedent("""\
+            struct extern GpuBuffer
+              extern def destroy(self) noa from "webgpu__buffer_destroy"
+              def noop(self) noa = ()
+            struct Plain { x: Int32 }
+            """)
+        )
+        gpu_buf = expect(file.definitions[0], ast.Struct)
+        plain = expect(file.definitions[1], ast.Struct)
+        self.assertTrue(gpu_buf.is_extern)
+        self.assertEqual(gpu_buf.name, "GpuBuffer")
+        self.assertEqual(gpu_buf.field_list, ())
+        self.assertEqual(len(gpu_buf.def_list), 2)
+        self.assertFalse(plain.is_extern)
+
 
 #
 # Test helpers
