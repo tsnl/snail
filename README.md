@@ -1,7 +1,7 @@
 # `volute`
 
-A small, value-oriented programming language that compiles directly to Wasm32
-linear memory for NodeJS and the browser.
+A small, value-oriented programming language that compiles directly to Wasm32 or
+Wasm64 linear memory for NodeJS and the browser.
 
 ```volute
 struct Vec2 { x: Float32, y: Float32 }
@@ -54,7 +54,7 @@ struct Print
 - **Static guarantees**: `noa` statically verifies a function never
   heap-allocates; traits and bounded generics check once at declaration and
   monomorphize; `match` is exhaustive; the grammar is conflict-free LR(1).
-- **Direct Wasm32 & host bridge**: emits `.wasm` directly (no external
+- **Direct Wasm32/Wasm64 & host bridge**: emits `.wasm` directly (no external
   assembler) with a TypeScript runtime for Node 26+ (Dawn WebGPU, SEA binaries)
   and browsers (WebGPU, DOM, JSPI).
 
@@ -69,12 +69,15 @@ holding a zero-argument static `main` method:
 ```sh
 uv run volute build examples/hello_world.volute HelloWorld
 uv run volute run examples/hello_world.volute HelloWorld
+uv run volute run examples/hello_world.volute HelloWorld --arch wasm64
 uv run volute build examples/hello_world.volute HelloWorld --target browser
 ```
 
 Outputs are written under `build/volute/` (`.ast`, `.wasm`, compiled runtime,
 and entry point; NodeJS bundles include `npm run sea` for standalone binaries).
-Pass `-O1`..`-O4`, `-Os`, or `-Oz` to optimize with Binaryen's `wasm-opt`.
+Pass `--arch wasm32` (default) or `--arch wasm64` to select 32-bit or 64-bit
+linear memory, and `-O1`..`-O4`, `-Os`, or `-Oz` to optimize with Binaryen's
+`wasm-opt`.
 
 ## Development
 

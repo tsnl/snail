@@ -15,7 +15,8 @@ A reference for Volute's syntax, type system, memory model, and toolchain.
 ## Values, structs, and enums
 
 Structs, records, enums, and fixed arrays are densely packed value types in
-32-bit linear memory. Copying a value copies its data (`var q = p; q.x <- 0`
+linear memory (`wasm32` by default, or `wasm64` via `--arch wasm64`). Copying a
+value copies its data (`var q = p; q.x <- 0`
 leaves `p.x` unchanged), and a type that contains itself directly has infinite
 size and is rejected. Zero-sized types—`Unit`, empty structs, or arrays of
 zero-sized elements—are erased from storage and ABI signatures, though
@@ -233,7 +234,7 @@ case-then-fields) impls, bounding each type parameter by the derived trait.
 | Category | Types |
 | --- | --- |
 | Signed integers | `Int8`, `Int16`, `Int32`, `Int64` |
-| Unsigned integers | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize` (32-bit) |
+| Unsigned integers | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize` (32-bit on `wasm32`, 64-bit on `wasm64`) |
 | Floating-point | `Float32`, `Float64` |
 | Other | `Bool`, `Unit`, `Never` |
 
@@ -380,9 +381,9 @@ consider impls in scope at the call site.
   layouts, lowers function bodies to ANF structured MIR with explicit ARC
   ownership operations (`mir.Program`), and statically verifies balanced ARC
   ownership on every path (`mir.verify`).
-- `volute/wasm.py` — encodes `mir.Program` directly to a Wasm32 linear-memory
-  `.wasm` binary with a shadow stack, ARC retain/release/drop glue, and leak
-  exports.
+- `volute/wasm.py` — encodes `mir.Program` directly to a Wasm32 or Wasm64
+  linear-memory `.wasm` binary with a shadow stack, ARC retain/release/drop
+  glue, and leak exports.
 - `volute/dist.py` — emits runnable NodeJS and browser bundles and drives
   `volute build` / `volute run`.
 

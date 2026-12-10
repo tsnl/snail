@@ -13,6 +13,7 @@ __all__ = [
     "SIGNED",
     "UNSIGNED",
     "WIDTHS",
+    "Arch",
     "BinaryOperator",
     "OptLevel",
     "PrimitiveType",
@@ -25,6 +26,8 @@ __all__ = [
     "float_fits",
     "limits",
     "literal_fits",
+    "ptr_bits",
+    "ptr_bytes",
     "unary_result",
 ]
 
@@ -77,6 +80,8 @@ type BinaryOperator = Literal[
     "/",
     "%",
 ]
+
+type Arch = Literal["wasm32", "wasm64"]
 
 type Target = Literal["browser", "nodejs"]
 
@@ -133,16 +138,27 @@ def can_convert(source: PrimitiveType, target: PrimitiveType) -> bool:
     return source == target or (source in NUMBERS and target in NUMBERS)
 
 
-def limits(name: PrimitiveType) -> tuple[int, int]:
+def ptr_bits(arch: Arch) -> int:
+    return 64 if arch == "wasm64" else 32
+
+
+def ptr_bytes(arch: Arch) -> int:
+    return 8 if arch == "wasm64" else 4
+
+
+def limits(name: PrimitiveType, arch: Arch = "wasm32") -> tuple[int, int]:
     """The least and greatest values of an integer type."""
-    bits = WIDTHS.get(name, 64 if name in ("Int64", "UInt64") else 32)
+    if name == "USize":
+        bits = ptr_bits(arch)
+    else:
+        bits = WIDTHS.get(name, 64 if name in ("Int64", "UInt64") else 32)
     if name in UNSIGNED:
         return 0, (1 << bits) - 1
     return -(1 << (bits - 1)), (1 << (bits - 1)) - 1
 
 
-def literal_fits(value: int, name: PrimitiveType) -> bool:
-    low, high = limits(name)
+def literal_fits(value: int, name: PrimitiveType, arch: Arch = "wasm32") -> bool:
+    low, high = limits(name, arch)
     return low <= value <= high
 
 

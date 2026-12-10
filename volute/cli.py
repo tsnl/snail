@@ -85,7 +85,7 @@ def run_compiler(parser: Parser, args: argparse.Namespace, command: str) -> None
     write_output(
         output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
     )
-    checked = tir.elaborate(parsed, entry)
+    checked = tir.elaborate(parsed, entry, cast(vocab.Arch, args.arch))
     lowered = mir.lower(checked)
     binary = wasm.emit(lowered)
     bundle = dist.build(
@@ -153,6 +153,12 @@ def configure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
     parser.add_argument("entry", help="struct containing static main()")
     parser.add_argument("--target", choices=("nodejs", "browser"), default="nodejs")
+    parser.add_argument(
+        "--arch",
+        choices=("wasm32", "wasm64"),
+        default="wasm32",
+        help="target WebAssembly architecture (default: wasm32)",
+    )
     parser.add_argument(
         "-O",
         dest="opt_level",

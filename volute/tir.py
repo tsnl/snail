@@ -97,16 +97,16 @@ __all__ = [
 #
 
 
-def elaborate(program: ast.Program, entry: str) -> Program:
+def elaborate(program: ast.Program, entry: str, arch: vocab.Arch = "wasm32") -> Program:
     """Elaborate `program` into a fully typed, resolved `tir.Program`."""
-    el = Elaborator(program)
+    el = Elaborator(program, arch)
     el.declare_modules()
     el.resolve_supertraits()
     el.declare_impls()
     el.resolve_declarations()
     el.elaborate_bodies()
     main = el.resolve_entry(entry)
-    return Program(main, tuple(el.impls))
+    return Program(main, tuple(el.impls), arch)
 
 
 @dataclass(frozen=True)
@@ -115,6 +115,7 @@ class Program:
 
     entry: MethodDecl
     impls: tuple[ImplDecl, ...]
+    arch: vocab.Arch = "wasm32"
 
 
 def record_type(fields: Mapping[str, Type]) -> RecordType:
@@ -756,6 +757,7 @@ type Expr = (
 @dataclass
 class Elaborator:
     program: ast.Program
+    arch: vocab.Arch = "wasm32"
     modules: dict[str, Module] = field(default_factory=dict)
     structs: list[tuple[StructDecl, ast.Struct]] = field(default_factory=list)
     enums: list[tuple[EnumDecl, ast.Enum]] = field(default_factory=list)
@@ -1815,7 +1817,7 @@ class BodyElaborator:
             if isinstance(expected, PrimitiveType) and expected.name in vocab.INTEGERS
             else INT32
         )
-        if not vocab.literal_fits(value, ty.name):
+        if not vocab.literal_fits(value, ty.name, self.elaborator.arch):
             raise TypeCheckError(
                 loc, "literal-out-of-range", f"{value} is not a {describe(ty)}"
             )

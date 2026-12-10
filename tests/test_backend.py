@@ -2169,55 +2169,58 @@ class BackendTests(unittest.TestCase):
                   i <- i + 1 );
                 p.first.value() + p.second.value() + from_some + from_none + sum
             """)
-        binary = compile_text(program)
         assert NODE is not None
         runtime = (
             Path(__file__).resolve().parents[1] / "volute/runtime/volute_runtime.js"
         )
-        with tempfile.TemporaryDirectory() as directory:
-            wasm_path = Path(directory) / "extern.wasm"
-            wasm_path.write_bytes(binary)
-            harness = textwrap.dedent(
-                f"""\
-                import {{ readFile }} from "node:fs/promises";
-                import {{ bindMethod, reportLeaks, runProgram }} from {runtime.as_uri()!r};
+        arches: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
+        for arch in arches:
+            with self.subTest(arch=arch):
+                binary = compile_text(program, arch)
+                with tempfile.TemporaryDirectory() as directory:
+                    wasm_path = Path(directory) / "extern.wasm"
+                    wasm_path.write_bytes(binary)
+                    harness = textwrap.dedent(
+                        f"""\
+                        import {{ readFile }} from "node:fs/promises";
+                        import {{ bindMethod, reportLeaks, runProgram }} from {runtime.as_uri()!r};
 
-                class Counter {{
-                    constructor(n) {{ this.n = n; }}
-                    add(d) {{ this.n += d; }}
-                    value() {{ return this.n; }}
-                }}
+                        class Counter {{
+                            constructor(n) {{ this.n = n; }}
+                            add(d) {{ this.n += d; }}
+                            value() {{ return this.n; }}
+                        }}
 
-                const imports = {{
-                    volute_runtime: {{
-                        counter__create: (n) => new Counter(n),
-                        counter__create_async: new WebAssembly.Suspending(
-                            async (n) => new Counter(n),
-                        ),
-                        counter__maybe: (flag, n) => (flag ? new Counter(n) : null),
-                        counter__add: bindMethod(Counter.prototype, "add"),
-                        counter__value: bindMethod(Counter.prototype, "value"),
-                    }},
-                }};
-                const {{ instance }} = await WebAssembly.instantiate(
-                    await readFile({str(wasm_path)!r}),
-                    imports,
-                );
-                const out = await runProgram(instance.exports);
-                const leaks = reportLeaks(instance.exports, (m) => process.stderr.write(m));
-                if (leaks !== 0) process.exit(2);
-                console.log(out);
-                """
-            )
-            result = subprocess.run(
-                (NODE, "--input-type=module", "-e", harness),
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            # 20 + 10 + 100 + 4 + sum(1..64 = 2080) = 2214
-            self.assertEqual(result.stdout.strip(), "2214")
-            self.assertEqual(result.stderr, "")
+                        const imports = {{
+                            volute_runtime: {{
+                                counter__create: (n) => new Counter(n),
+                                counter__create_async: new WebAssembly.Suspending(
+                                    async (n) => new Counter(n),
+                                ),
+                                counter__maybe: (flag, n) => (flag ? new Counter(n) : null),
+                                counter__add: bindMethod(Counter.prototype, "add"),
+                                counter__value: bindMethod(Counter.prototype, "value"),
+                            }},
+                        }};
+                        const {{ instance }} = await WebAssembly.instantiate(
+                            await readFile({str(wasm_path)!r}),
+                            imports,
+                        );
+                        const out = await runProgram(instance.exports);
+                        const leaks = reportLeaks(instance.exports, (m) => process.stderr.write(m));
+                        if (leaks !== 0) process.exit(2);
+                        console.log(out);
+                        """
+                    )
+                    result = subprocess.run(
+                        (NODE, "--input-type=module", "-e", harness),
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    # 20 + 10 + 100 + 4 + sum(1..64 = 2080) = 2214
+                    self.assertEqual(result.stdout.strip(), "2214")
+                    self.assertEqual(result.stderr, "")
 
         # Leaked extern struct inside a cyclic ARC node is reported by its type name.
         leaked = textwrap.dedent("""\
@@ -2609,6 +2612,97 @@ class BackendTests(unittest.TestCase):
                 mir.verify(mir.Program((fn,), (), (), layouts))
             self.assertIn(expected, str(raised.exception))
 
+    @unittest.skipUnless(HAS_TOOLS, "node is not installed")
+    def test_wasm64_arch(self) -> None:
+        sizes_prog = textwrap.dedent("""\
+            import { prelude.heap { Mem } }
+            struct Print
+              extern def print(text: Text) from "volute_runtime__print_utf8"
+            struct Main
+              def main() =
+                Print::print(
+                  fmt(
+                    "{} {} {} {}\\n",
+                    Mem::size_of<USize>(),
+                    Mem::size_of<*Int32>(),
+                    Mem::size_of<&Int32>(),
+                    Mem::size_of<[]Int32>(),
+                  )
+                )
+            """)
+        self.assertEqual(run(sizes_prog, "wasm32"), "4 4 8 12\n")
+        self.assertEqual(run(sizes_prog, "wasm64"), "8 8 16 24\n")
+
+        wide_literal = main_program("var big: USize = 5000000000; show(big + 7)")
+        with self.assertRaises(UserError) as raised:
+            compile_text(wide_literal, "wasm32")
+        self.assertEqual(raised.exception.id, "literal-out-of-range")
+        self.assertEqual(run(wide_literal, "wasm64"), "5000000007\n")
+
+        declarations = textwrap.dedent("""\
+            import { prelude.heap { Heap } }
+            struct Point { x: Int32, y: Int32 }
+              def shift(*self, dx: Int32) noa = self.x <- self.x + dx
+              def double_y(&self) = self.y <- self.y * 2
+            struct Node { value: Int32, next: Option<&Node> }
+            """)
+        body = textwrap.dedent("""\
+            var p = Point { x = 3, y = 4 };
+            p.shift(2);
+            p.double_y();
+            var py = &p.y;
+            var w = ^py;
+            var up = match w.upgrade() with | Option::Some { value } -> *value | Option::None -> -1;
+            var a = [10, 20, 30, 40];
+            var s = a.span().subspan(1, 2);
+            var r = s.raw();
+            *(r.offset(1)) <- 99;
+            var const_u: [3]USize = [5000000001, 5000000002, 5000000003];
+            var dyn_nums = Span::alloc<Int32>(4, 7);
+            dyn_nums[2] <- 11;
+            var dyn_arc = Span::alloc<Text>(3, fmt("n={}", 42));
+            var f32: Float32 = 0.1;
+            var f64: Float64 = 1.5;
+            var big = Heap::alloc(70000, 64, 0);
+            var aligned = (big & 63) == 0;
+            Heap::free(big);
+            show(fmt("{} {} {} {} {} {} {} {} {} {} {}", p.x, p.y, up, s[0], a[2], const_u[1], dyn_nums[2], dyn_arc[1], f32, f64, aligned))
+            """)
+        self.assertEqual(
+            run(main_program(body, declarations), "wasm64"),
+            "5 8 8 20 99 5000000002 11 n=42 0.1 1.5 true\n",
+        )
+
+        # Leak reporting decodes 64-bit heap block headers and type names.
+        leaked = main_program(
+            "var n = &Node { value = 1, next = Option::None }; n.next <- Option::Some { value = n }; ()",
+            "struct Node { value: Int32, next: Option<&Node> }",
+        )
+        stdout, stderr = run_both(leaked, "wasm64")
+        self.assertEqual(stdout, "")
+        self.assertIn("leak:", stderr)
+        self.assertIn("main.Node", stderr)
+
+        # CLI `--arch wasm64` builds and runs cleanly.
+        example = Path(__file__).resolve().parents[1] / "examples/shapes.volute"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "volute.cli",
+                "run",
+                str(example),
+                "ShapeDemo",
+                "--arch",
+                "wasm64",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(result.stdout, "total area 24\n")
+        self.assertEqual(result.stderr, "")
+
 
 #
 # Test helpers
@@ -2699,14 +2793,14 @@ def run_binary(binary: bytes) -> tuple[str, str]:
         return result.stdout, result.stderr
 
 
-def run_both(text: str) -> tuple[str, str]:
+def run_both(text: str, arch: vocab.Arch = "wasm32") -> tuple[str, str]:
     """Build a program for Node with its runtime, run it, and answer `(stdout, stderr)`."""
-    return run_binary(compile_text(text))
+    return run_binary(compile_text(text, arch))
 
 
-def run(text: str) -> str:
+def run(text: str, arch: vocab.Arch = "wasm32") -> str:
     """Build a program for Node with its runtime, run it, and assert zero leaks."""
-    stdout, stderr = run_both(text)
+    stdout, stderr = run_both(text, arch)
     assert stderr == "", f"unexpected stderr (memory leak?):\n{stderr}"
     return stdout
 
@@ -2725,9 +2819,9 @@ def main_program(body: str, declarations: str = "") -> str:
     )
 
 
-def compile_text(text: str) -> bytes:
+def compile_text(text: str, arch: vocab.Arch = "wasm32") -> bytes:
     parsed = parser.Parser().program_from_file("main", parse(text))
-    return wasm.emit(mir.lower(tir.elaborate(parsed, "Main")))
+    return wasm.emit(mir.lower(tir.elaborate(parsed, "Main", arch)))
 
 
 def load_program(files: dict[str, str], entry: str = "app/main.volute") -> bytes:
