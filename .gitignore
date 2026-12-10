@@ -1,6 +1,6 @@
 # Snail generated
 build/
-src/snail/runtime/
+snail/runtime/
 
 # Tree-sitter generated
 *.so

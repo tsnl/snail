@@ -884,7 +884,7 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_modules(self) -> None:
         files = {
-            "geo/points.snail": """\
+            "src/geo/points.snail": """\
                 export { Point, Area }
                 struct Point { x: Int32, y: Int32 }
                   def sum(self) -> Int32 = x + y
@@ -894,7 +894,7 @@ class BackendTests(unittest.TestCase):
                 impl Point: Area =
                   def area(self) -> Int32 = x * y
                 """,
-            "other.snail": """\
+            "src/other.snail": """\
                 export { Point, Maker }
                 ## Another Point, which must not collide with geo.points'.
                 struct Point { z: Int64 }
@@ -902,7 +902,7 @@ class BackendTests(unittest.TestCase):
                   def make() -> Point = Point { z = 7 }
                   def z(p: Point) -> Int32 = Int32(p.z)
                 """,
-            "main.snail": """\
+            "app/main.snail": """\
                 import {
                   geo.points { Point, Area }
                   other { Maker }
@@ -915,24 +915,60 @@ class BackendTests(unittest.TestCase):
                 """,
         }
         self.assertEqual(execute(load_program(files)), "5067")
-        # A directory module resolves via `__lib__.snail` and can re-export symbols.
+        # A module `pkg.snail` sits beside its sibling `pkg/` directory and can re-export symbols;
+        # entry scripts outside `src/` may share its stem (`app/pkg.snail`) without colliding.
         pkg_files = {
-            "pkg/inner.snail": """\
+            "src/pkg/inner.snail": """\
                 export { Value }
                 struct Value { n: Int32 }
                   def doubled(self) -> Int32 = n * 2
                 """,
-            "pkg/__lib__.snail": """\
+            "src/pkg.snail": """\
                 export { Value }
                 import { pkg.inner { Value } }
                 """,
-            "main.snail": """\
+            "app/pkg.snail": """\
                 import { pkg { Value } }
                 struct Main
                   def main() -> Int32 = Value { n = 21 }.doubled()
                 """,
         }
-        self.assertEqual(execute(load_program(pkg_files)), "42")
+        self.assertEqual(execute(load_program(pkg_files, entry="app/pkg.snail")), "42")
+        # `__lib__.snail` is not resolved as a directory module, and entry scripts under `app/` cannot be imported.
+        with self.assertRaises(UserError) as raised:
+            load_program(
+                {
+                    "src/legacy/__lib__.snail": "export { Value } struct Value",
+                    "app/main.snail": "import { legacy { Value } } struct Main",
+                }
+            )
+        self.assertEqual(raised.exception.id, "missing-module")
+        with self.assertRaises(UserError) as raised:
+            load_program(
+                {
+                    "app/helper.snail": "export { Helper } struct Helper",
+                    "app/main.snail": "import { helper { Helper } } struct Main",
+                }
+            )
+        self.assertEqual(raised.exception.id, "missing-module")
+        # Entry files can explicitly import prelude submodules through `parse_program`.
+        self.assertEqual(
+            execute(
+                load_program(
+                    {
+                        "app/main.snail": """\
+                            import { prelude.heap { Heap } }
+                            struct Main
+                              def main() -> Int32 =
+                                var p = Heap.alloc(8, 8, 0);
+                                Heap.free(p);
+                                1
+                            """,
+                    }
+                )
+            ),
+            "1",
+        )
         failures = {
             "import { geo.points { Hidden } } struct Main": "missing-symbol",
             "import { nowhere { Thing } } struct Main": "missing-module",
@@ -946,12 +982,12 @@ class BackendTests(unittest.TestCase):
         }
         for main, id_ in failures.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
-                load_program({**files, "main.snail": main})
+                load_program({**files, "app/main.snail": main})
             self.assertEqual(raised.exception.id, id_)
         # A generic method's parameter types mean what they do where they
         # are written: `Hidden` and `Self` are not the caller's.
         hints = {
-            "lib.snail": """\
+            "src/lib.snail": """\
                 export { Lib }
                 struct Hidden { n: Int64 }
                 struct Lib { n: Int64 }
@@ -959,7 +995,7 @@ class BackendTests(unittest.TestCase):
                   def sum<U: Any>(self, h: Hidden, other: Self, keep: U) -> Int64 =
                     n + h.n + other.n
                 """,
-            "main.snail": """\
+            "app/main.snail": """\
                 import { lib { Lib } }
                 struct Main
                   def main() -> Int32 =
@@ -967,15 +1003,30 @@ class BackendTests(unittest.TestCase):
                 """,
         }
         self.assertEqual(execute(load_program(hints)), "7")
-        # No module takes the prelude's name.
+        # `prelude` and `std` are reserved stdlib namespaces: workspace files under `src/`
+        # cannot shadow them or be compiled as stdlib modules.
         with self.assertRaises(UserError) as raised:
             load_program(
                 {
-                    "main.snail": "import { prelude { Thing } } struct Main",
-                    "prelude.snail": "export { Thing } struct Thing",
+                    "app/main.snail": "import { prelude { Thing } } struct Main",
+                    "src/prelude.snail": "export { Thing } struct Thing",
                 }
             )
-        self.assertEqual(raised.exception.id, "duplicate-name")
+        self.assertEqual(raised.exception.id, "missing-symbol")
+        for reserved in ("src/prelude.snail", "src/std/webgpu.snail"):
+            with (
+                self.subTest(reserved=reserved),
+                self.assertRaises(UserError) as raised,
+            ):
+                load_program({reserved: "struct Main def main() = ()"}, entry=reserved)
+            self.assertEqual(raised.exception.id, "duplicate-name")
+        for reserved_name in ("prelude", "prelude.extra", "std", "std.webgpu"):
+            with (
+                self.subTest(reserved_name=reserved_name),
+                self.assertRaises(UserError) as raised,
+            ):
+                parser.Parser().program_from_file(reserved_name, parse("struct Main"))
+            self.assertEqual(raised.exception.id, "duplicate-name")
         # Nor does a declaration or a type parameter take a name a type has.
         for text in (
             "struct Int32 { flag: Bool }",
@@ -1795,9 +1846,7 @@ class BackendTests(unittest.TestCase):
             """)
         binary = compile_text(program)
         assert NODE is not None
-        runtime = (
-            Path(__file__).resolve().parents[1] / "src/snail/runtime/snail_runtime.js"
-        )
+        runtime = Path(__file__).resolve().parents[1] / "snail/runtime/snail_runtime.js"
         with tempfile.TemporaryDirectory() as directory:
             wasm_path = Path(directory) / "extern.wasm"
             wasm_path.write_bytes(binary)
@@ -1920,7 +1969,7 @@ class BackendTests(unittest.TestCase):
 
 def execute(binary: bytes) -> str:
     assert NODE is not None
-    runtime = Path(__file__).resolve().parents[1] / "src/snail/runtime/snail_runtime.js"
+    runtime = Path(__file__).resolve().parents[1] / "snail/runtime/snail_runtime.js"
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "input.wasm"
         path.write_bytes(binary)
@@ -1981,14 +2030,14 @@ def compile_text(text: str) -> bytes:
     return wasm.emit(tir.elaborate(parsed, "Main"))
 
 
-def load_program(files: dict[str, str]) -> bytes:
-    """Write the files to a directory, then emit Wasm from its main.snail."""
+def load_program(files: dict[str, str], entry: str = "app/main.snail") -> bytes:
+    """Write the files to a workspace (`src/` + entry), then emit Wasm."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(textwrap.dedent(text))
-        parsed = parser.Parser().parse_program(root / "main.snail")
+        parsed = parser.Parser().parse_program(root / entry, root / "src")
         return wasm.emit(tir.elaborate(parsed, "Main"))
 
 

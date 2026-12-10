@@ -37,12 +37,14 @@ Binaryen's `wasm-opt` on `PATH`).
 
 ## The language
 
-Each file is a module, named by its path from the entry file's directory:
-`geo/points.snail` is `geo.points`, and a directory module `geo/__lib__.snail`
-is `geo` (like Rust's `lib.rs` or Python's `__init__.py`). A file starts with
-what it exports (including re-exports of imported symbols), then what it
-imports, then its definitions. A file that exports or imports nothing leaves
-that clause out.
+Each file is a module. Library modules live under `src/` relative to the current
+working directory, named by their path without `.snail`: `src/geo/points.snail`
+is `geo.points`, and `src/geo.snail` is `geo` (with any submodules under
+`src/geo/`). Entry-point scripts (for example under `app/` or `examples/`) are
+passed by file path to `snail build` or `snail run` and cannot be imported. A
+file starts with what it exports (including re-exports of imported symbols),
+then what it imports, then its definitions. A file that exports or imports
+nothing leaves that clause out.
 
 ```snail
 export { Point, Area }
@@ -56,9 +58,11 @@ impls under it. Every impl of a trait is under the trait, wherever it is
 written, so a trait's methods are in scope wherever the trait is; a type's own
 methods are under the type. A call finds methods only among the impls in scope
 where it is written. An impl must be in the module that declares its type or its
-trait, so every module sees the same impls of a trait. The prelude,
-`src/snail/prelude/` (entry `src/snail/prelude/__lib__.snail`), is imported
-whole by every module using the same module loader as user code.
+trait, so every module sees the same impls of a trait. Compiler standard library
+modules (`prelude`, `std`, and their submodules) are reserved namespaces loaded
+from `snail/lib/`. The prelude (`snail/lib/prelude.snail` and
+`snail/lib/prelude/`) is imported whole by every module using the same module
+loader as user code.
 
 A struct is its fields, written in braces like a record type, `struct Vec2 {
 x: Float32, y: Float32 }`, optionally followed directly by its own `def` and
@@ -169,7 +173,7 @@ the address or span of a local promotes it to an ARC heap allocation. `.` and
 receives `*Self` by taking the address of any place without ARC heap promotion
 (and cannot be aliased into `&Self`), while `def f(&self, ...)` receives `&Self`
 and requires a local or ARC-backed place. The coalescing free-list heap
-allocator lives in `src/snail/prelude/heap.snail` (`Heap`), supports
+allocator lives in `snail/lib/prelude/heap.snail` (`Heap`), supports
 power-of-two alignments, and is checked statically via `noa`; the runtime
 reports any leaked allocations after `main` returns. A `def` (or trait/`extern`
 method signature) annotated `noa`, e.g.
@@ -247,7 +251,7 @@ constructed directly, and passes its underlying `externref` directly across
 same array, and traps unless they are all within `s`. Indexing a span checks
 its count. Both have `len()`; spans compare with `==`.
 
-`Text` is an immutable UTF-8 struct defined in `src/snail/prelude/text.snail`
+`Text` is an immutable UTF-8 struct defined in `snail/lib/prelude/text.snail`
 wrapping `[]UInt8`,
 whose literals live in static data with zero heap allocation (`ctrl = 0`);
 `text.len()` and `text.byte(i)` inspect its bytes without copying, and
@@ -258,8 +262,9 @@ directly over exported linear memory.
 
 ## Compiler passes
 
-- `parser.py` parses a module graph (including `src/snail/prelude/`) into the
-  immutable `ast.Program` of `ast.py` from Tree-sitter's parse trees.
+- `parser.py` parses a module graph (including `snail/lib/prelude.snail` and
+  `snail/lib/prelude/`) into the immutable `ast.Program` of `ast.py` from
+  Tree-sitter's parse trees.
 - `tir.py` defines the typed IR and `elaborate()`s `ast.Program -> tir.Program`,
   resolving every module, declaration, bound, impl, `noa` constraint, escape
   set, and pattern decision tree once.
@@ -276,7 +281,7 @@ Node on `PATH`; otherwise those integration tests are skipped.
 
 The runtime is written in TypeScript under `runtime/src/` (`snail_runtime.ts`,
 `snail_runtime_nodejs.ts`, `snail_runtime_browser.ts`) and compiled by `make`
-into `src/snail/runtime/` (`.js` + `.d.ts`, including `snail_runtime.d.ts`).
+into `snail/runtime/` (`.js` + `.d.ts`, including `snail_runtime.d.ts`).
 `ProgramImports` covers core linear-memory helpers and WebGPU bindings on both
 NodeJS (via `webgpu`/Dawn) and browsers, using `Function.prototype.call.bind`
 for hot-path WebIDL calls and JSPI (`WebAssembly.Suspending` /
