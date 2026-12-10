@@ -8,5 +8,5 @@ description = "Syntax highlighting for Volute"
 # `./pin-grammar.sh` moves it on to the last one that changed the parser.
 [grammars.volute]
 repository = "https://github.com/tsnl/volute"
-rev = "9bc478a20d648b442f7b059f6429ae3049230f0d"
+rev = "4132fcd181fc7f3960f4d222a24669af4637cfcc"
 path = "tree-sitter-volute"
