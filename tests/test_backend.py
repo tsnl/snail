@@ -1,12 +1,16 @@
+import math
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from contextlib import nullcontext
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock, patch
 
 from volute import ast, dist, mir, parser, source, tir, vocab, wasm
@@ -1045,6 +1049,212 @@ class BackendTests(unittest.TestCase):
             compile_text("struct Main\n\nstruct Display")
         self.assertEqual(raised.exception.id, "duplicate-name")
         self.assertEqual(raised.exception.loc.span.beg.line, 2)
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_floats_are_formatted_in_volute(self) -> None:
+        program = textwrap.dedent("""\
+            import { prelude.heap { Ptr } }
+
+            struct Bits
+              def f64(bits: UInt64) -> Float64 =
+                var b = bits;
+                *(Ptr.from_addr<Float64>((&b).raw().addr()))
+
+              def f32(bits: UInt32) -> Float32 =
+                var b = bits;
+                *(Ptr.from_addr<Float32>((&b).raw().addr()))
+
+            struct Print
+              extern def print(text: Text) from "volute_runtime__print_utf8"
+
+            struct Main
+              def next(state: UInt64) noa -> UInt64 =
+                state * 6364136223846793005 + 1442695040888963407
+
+              def main() =
+                var i: Int32 = 0;
+                var state: UInt64 = 88172645463325252;
+                while i < 1500 do
+                ( Print.print(fmt("{}\\n", Bits.f64(state)));
+                  state <- Main.next(state);
+                  i <- i + 1 );
+                i <- 0;
+                state <- 1234567890123456789;
+                while i < 1500 do
+                ( Print.print(fmt("{}\\n", Bits.f32(UInt32(state >> 32))));
+                  state <- Main.next(state);
+                  i <- i + 1 );
+                i <- 0;
+                while i < 1500 do
+                ( var wide = Float64(i) / 1000.0;
+                  var narrow = Float32(i) / 1000.0;
+                  Print.print(fmt("{} {} {}\\n", wide, narrow, Float64(i) / -7.0));
+                  i <- i + 1 );
+                var e64: UInt64 = 0;
+                while e64 < 2047 do
+                ( var bits = e64 << 52;
+                  var above = Bits.f64(bits + 1);
+                  var last = Bits.f64(bits + 4503599627370495);
+                  Print.print(fmt("{} {} {}\\n", Bits.f64(bits), above, last));
+                  e64 <- e64 + 9 );
+                var e32: UInt32 = 0;
+                while e32 < 255 do
+                ( var bits = e32 << 23;
+                  var above = Bits.f32(bits + 1);
+                  var last = Bits.f32(bits + 8388607);
+                  Print.print(fmt("{} {} {}\\n", Bits.f32(bits), above, last));
+                  e32 <- e32 + 1 );
+                var tiny: UInt64 = 1;
+                while tiny < 200 do
+                ( var narrow = Bits.f32(UInt32(tiny));
+                  Print.print(fmt("{} {}\\n", Bits.f64(tiny), narrow));
+                  tiny <- tiny + 1 );
+                i <- 1;
+                while i < 1200 do
+                ( var large = Float32(i) * 1e18;
+                  var small = Float32(i) * 1e-9;
+                  Print.print(
+                    fmt("{} {} {} {}\\n", Float64(i) * 1e18, Float64(i) * 1e-9, large, small)
+                  );
+                  i <- i + 1 )
+            """)
+
+        def narrow(value: float) -> float:
+            return struct.unpack("<f", struct.pack("<f", value))[0]
+
+        def of_bits(bits: int, kind: str) -> float:
+            stored = bits.to_bytes(8 if kind == "<d" else 4, "little")
+            return cast(float, struct.unpack(kind, stored)[0])
+
+        expected: list[str] = []
+        state = 88172645463325252
+        for _ in range(1500):
+            expected.append(spell_float(of_bits(state, "<d"), 53))
+            state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        state = 1234567890123456789
+        for _ in range(1500):
+            expected.append(spell_float(of_bits(state >> 32, "<f"), 24))
+            state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        for i in range(1500):
+            expected.append(spell_float(i / 1000.0, 53))
+            expected.append(spell_float(narrow(narrow(i) / narrow(1000.0)), 24))
+            expected.append(spell_float(i / -7.0, 53))
+        for e in range(0, 2047, 9):
+            for bits in ((e << 52), (e << 52) + 1, (e << 52) + 4503599627370495):
+                expected.append(spell_float(of_bits(bits, "<d"), 53))
+        for e in range(255):
+            for bits in ((e << 23), (e << 23) + 1, (e << 23) + 8388607):
+                expected.append(spell_float(of_bits(bits, "<f"), 24))
+        for bits in range(1, 200):
+            expected.append(spell_float(of_bits(bits, "<d"), 53))
+            expected.append(spell_float(of_bits(bits, "<f"), 24))
+        for i in range(1, 1200):
+            expected.append(spell_float(i * 1e18, 53))
+            expected.append(spell_float(i * 1e-9, 53))
+            expected.append(spell_float(narrow(narrow(i) * narrow(1e18)), 24))
+            expected.append(spell_float(narrow(narrow(i) * narrow(1e-9)), 24))
+        self.assertEqual(run(program).split(), expected)
+
+        # How JavaScript spells boundary values, which the reference agrees with.
+        cases = {
+            "1e21": "1e+21",
+            "999999999999999900000.0": "999999999999999900000",
+            "123456789012345680000.0": "123456789012345680000",
+            "1e-7": "1e-7",
+            "0.000001": "0.000001",
+            "2.5e-5": "0.000025",
+            "123456.789": "123456.789",
+            "100.0": "100",
+            "0.1 + 0.2": "0.30000000000000004",
+            "5e-324": "5e-324",
+            "1.7976931348623157e308": "1.7976931348623157e+308",
+            "-1.5e300": "-1.5e+300",
+            "0.0": "0",
+            "-0.0": "0",
+            "0.0 / 0.0": "NaN",
+            "1.0 / 0.0": "Infinity",
+            "-1.0 / 0.0": "-Infinity",
+            "(var f: Float32 = 0.1; f)": "0.1",
+            "(var f: Float32 = 16777217.0; f)": "16777216",
+            "(var f: Float32 = 3.4028235e38; f)": "3.4028235e+38",
+            "(var f: Float32 = 1e-45; f)": "1e-45",
+            "(var f: Float32 = 0.000244140625; f)": "0.00024414062",
+            "(var f: Float32 = 0.0; f / f)": "NaN",
+            "(var f: Float32 = -0.0; f)": "0",
+        }
+        body = ";\n".join(f"show({case})" for case in cases)
+        answers = "".join(f"{answer}\n" for answer in cases.values())
+        self.assertEqual(run(main_program(body)), answers)
+        self.assertEqual(spell_float(0.1 + 0.2, 53), "0.30000000000000004")
+        self.assertEqual(spell_float(narrow(0.000244140625), 24), "0.00024414062")
+        self.assertEqual(spell_float(1e21, 53), "1e+21")
+
+        # No number's text comes from the host, and a program that prints no
+        # float does not carry the powers of ten, of which `10^0` is `2^127`.
+        binary = compile_text(main_program(body))
+        self.assertNotIn(b"volute_runtime__format", binary)
+        self.assertIn(b"\x00" * 15 + b"\x80", binary)
+        without = compile_text(main_program("show(1)"))
+        self.assertNotIn(b"\x00" * 15 + b"\x80", without)
+        self.assertLess(len(without), len(binary) - 9872)
+
+        # Every entry of `prelude.powers` is `10^e` scaled into `[2^127, 2^128)`.
+        powers = parser.prelude()["prelude.powers"]
+        powers_struct = next(
+            d
+            for d in powers.definitions
+            if isinstance(d, ast.Struct) and d.name == "Powers"
+        )
+        index_expr = powers_struct.def_list[0].body
+        assert isinstance(index_expr, ast.IndexExpr)
+        assert isinstance(index_expr.receiver, ast.ArrayExpr)
+        found: list[int] = []
+        for entry in index_expr.receiver.elements:
+            assert isinstance(entry, ast.ConstructionExpr)
+            low_node = next(f.value for f in entry.fields if f.name == "low")
+            high_node = next(f.value for f in entry.fields if f.name == "high")
+            assert isinstance(low_node, ast.IntExpr) and isinstance(
+                high_node, ast.IntExpr
+            )
+            found.append(low_node.value + (high_node.value << 64))
+
+        def ten(e: int) -> int:
+            exact = Fraction(10) ** e
+            log2 = exact.numerator.bit_length() - exact.denominator.bit_length()
+            log2 -= Fraction(2) ** log2 > exact
+            return math.ceil(exact * Fraction(2) ** (127 - log2))
+
+        self.assertEqual(found, [ten(e) for e in range(-292, 325)])
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_constant_array_lowering(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Pair { a: UInt16, b: Int64 }
+            enum Tag
+              | One { n: Int32 }
+              | Two { x: Int32, y: Int32 }
+            struct Marker
+            struct Side
+              def bump(count: *Int32) -> Marker =
+                *count <- *count + 1;
+                Marker {}
+            """)
+        body = textwrap.dedent("""\
+            var i: USize = 1;
+            var p = [Pair { a = 7, b = -10 }, Pair { a = 42, b = 999999999999 }][i];
+            var t = [Tag.One { n = 3 }, Tag.Two { x = 4, y = 5 }][i];
+            var sum = match t with
+              | Tag.One { n } -> n
+              | Tag.Two { x, y } -> x + y;
+            var zeros: [16]UInt8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            zeros[3] <- 9;
+            var hits: Int32 = 0;
+            var _ = [Side.bump((&hits).raw()), Side.bump((&hits).raw())][0];
+            show(fmt("{} {} {} {} {}", p.a, p.b, sum, zeros[3] + zeros[0], hits))
+            """)
+        self.assertEqual(
+            run(main_program(body, declarations)), "42 999999999999 9 9 2\n"
+        )
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_fmt(self) -> None:
@@ -2233,6 +2443,54 @@ def execute(binary: bytes) -> str:
             text=True,
         )
         return result.stdout.strip()
+
+
+def spell_float(value: float, bits: int) -> str:
+    """A float as JavaScript spells a number, worked out from the definition
+    with exact fractions: of the decimals that round to the float, at `bits`
+    of mantissa, one with the fewest digits; of those the nearest; of two as
+    near, the even one."""
+    if value != value:
+        return "NaN"
+    if value in (float("inf"), float("-inf")):
+        return "Infinity" if value > 0 else "-Infinity"
+    if value == 0:
+        return "0"
+    exact = abs(Fraction(value))
+    least = -1074 if bits == 53 else -149
+
+    def nearest(number: Fraction) -> Fraction:
+        """The float nearest a number, a tie going to the even mantissa."""
+        log2 = number.numerator.bit_length() - number.denominator.bit_length()
+        log2 -= Fraction(2) ** log2 > number
+        unit = Fraction(2) ** max(log2 - bits + 1, least)
+        whole, rest = divmod(number, unit)
+        return (whole + (rest * 2 > unit or (rest * 2 == unit and whole % 2))) * unit
+
+    log10 = len(str(exact.numerator)) - len(str(exact.denominator))
+    log10 -= Fraction(10) ** log10 > exact
+    for count in range(1, 18):
+        unit = Fraction(10) ** (log10 - count + 1)
+        below = exact // unit
+        fitting = [d for d in (below, below + 1) if nearest(d * unit) == exact]
+        if fitting:
+            best = min(fitting, key=lambda d: (abs(d * unit - exact), d % 2))
+            break
+    else:
+        raise AssertionError(f"{value} has no decimal of 17 digits")
+    text = str(best).rstrip("0")
+    point = log10 + 1 + (len(str(best)) - count)
+    count = len(text)
+    if count <= point <= 21:
+        body = text + "0" * (point - count)
+    elif 0 < point <= 21:
+        body = f"{text[:point]}.{text[point:]}"
+    elif -6 < point <= 0:
+        body = "0." + "0" * -point + text
+    else:
+        rest = f".{text[1:]}" if count > 1 else ""
+        body = f"{text[0]}{rest}e{'-' if point < 1 else '+'}{abs(point - 1)}"
+    return ("-" if value < 0 else "") + body
 
 
 def run_both(text: str) -> tuple[str, str]:

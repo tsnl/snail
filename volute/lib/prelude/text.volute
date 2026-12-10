@@ -6,6 +6,7 @@ import {
   prelude.core { Any, PartialEq, Eq }
   prelude.heap { Mem, Ptr }
   prelude.arc { Arc }
+  prelude.shortest { Decimal, Shortest }
 }
 
 ## Immutable UTF-8 text.
@@ -117,11 +118,100 @@ for<T: Display>
 impl &T: Display =
   def display(self) -> Text = (*self).display()
 
-## A number's decimal digits. Integers format in pure Volute; floats call the
-## runtime for shortest-round-trip decimal output.
+## A number's decimal digits, formatted in pure Volute.
 struct Digits
-  extern def float32(value: Float32) -> Text from "volute_runtime__format_float32"
-  extern def float64(value: Float64) -> Text from "volute_runtime__format_float64"
+  extern def f32_bits(value: Float32) noa -> UInt32 from "volute_intrinsic__f32_bits"
+  extern def f64_bits(value: Float64) noa -> UInt64 from "volute_intrinsic__f64_bits"
+
+  def float32(value: Float32) -> Text =
+    var bits = Digits.f32_bits(value);
+    var mantissa = UInt64(bits & 8388607);
+    Digits.float(bits >> 31 == 1, mantissa, Int32((bits >> 23) & 255), 23, 127)
+
+  def float64(value: Float64) -> Text =
+    var bits = Digits.f64_bits(value);
+    var mantissa = bits & 4503599627370495;
+    Digits.float(bits >> 63 == 1, mantissa, Int32((bits >> 52) & 2047), 52, 1023)
+
+  def float(
+    negative: Bool,
+    mantissa: UInt64,
+    exponent: Int32,
+    width: Int32,
+    bias: Int32,
+  ) -> Text =
+    if exponent == 2 * bias + 1 then
+      if mantissa != 0 then "NaN" else if negative then "-Infinity" else "Infinity"
+    else if mantissa == 0 and exponent == 0 then
+      "0"
+    else
+      Digits.spell(negative, Shortest.shortest(mantissa, exponent, width, bias))
+
+  # A decimal as JavaScript spells a number, after its sign. With `point`
+  # for where the decimal point falls among the digits: the digits with
+  # zeros after them, or with a point inside them, or after `0.` and zeros;
+  # and past 21 digits before the point or 6 zeros after it, one digit, the
+  # rest, and a power of ten.
+  def spell(negative: Bool, decimal: Decimal) -> Text =
+    var digs: [20]UInt8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var start: USize = 20;
+    var v = decimal.digits;
+    while v > 0 do
+    ( start <- start - 1;
+      digs[start] <- UInt8(48 + (v % 10));
+      v <- v / 10 );
+    var count = Int32(20 - start);
+    var point = count + decimal.exponent;
+    var out = DecimalBuf {
+      bytes =
+        [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ],
+      len = 0,
+    };
+    if negative then out.push(45) else ();
+    var i: USize = 0;
+    var n = USize(count);
+    if count <= point and point <= 21 then
+    ( while i < n do
+      ( out.push(digs[start + i]);
+        i <- i + 1 );
+      out.push_zeros(USize(point - count)) )
+    else if 0 < point and point <= 21 then
+    ( var whole = USize(point);
+      while i < whole do
+      ( out.push(digs[start + i]);
+        i <- i + 1 );
+      out.push(46);
+      while i < n do
+      ( out.push(digs[start + i]);
+        i <- i + 1 ) )
+    else if -6 < point and point <= 0 then
+    ( out.push(48);
+      out.push(46);
+      out.push_zeros(USize(-point));
+      while i < n do
+      ( out.push(digs[start + i]);
+        i <- i + 1 ) )
+    else
+    ( out.push(digs[start]);
+      if count > 1 then
+      ( out.push(46);
+        i <- 1;
+        while i < n do
+        ( out.push(digs[start + i]);
+          i <- i + 1 ) )
+      else ();
+      out.push(101);
+      var exp = point - 1;
+      if exp < 0 then
+      ( out.push(45);
+        exp <- -exp )
+      else
+        out.push(43);
+      if exp >= 100 then out.push(UInt8(48 + exp / 100)) else ();
+      if exp >= 10 then out.push(UInt8(48 + (exp / 10) % 10)) else ();
+      out.push(UInt8(48 + exp % 10)) );
+    out.to_text()
 
   def uint64(value: UInt64) -> Text =
     if value == 0 then "0" else Digits.format_unsigned(value, false)
@@ -152,5 +242,26 @@ struct Digits
     var i: USize = 0;
     while i < n do
     ( *(Ptr.from_addr<UInt8>(dst + i)) <- buf[pos + i];
+      i <- i + 1 );
+    Text { bytes = Arc.make_span<UInt8>(dst, n, ctrl) }
+
+struct DecimalBuf { bytes: [32]UInt8, len: USize }
+  def push(*self, byte: UInt8) noa =
+    self.bytes[self.len] <- byte;
+    self.len <- self.len + 1
+
+  def push_zeros(*self, count: USize) noa =
+    var i: USize = 0;
+    while i < count do
+    ( self.push(48);
+      i <- i + 1 )
+
+  def to_text(*self) -> Text =
+    var n = self.len;
+    var ctrl = Arc.alloc(n, 8, 0, Arc.bytes_type_id());
+    var dst = ctrl + 16;
+    var i: USize = 0;
+    while i < n do
+    ( *(Ptr.from_addr<UInt8>(dst + i)) <- self.bytes[i];
       i <- i + 1 );
     Text { bytes = Arc.make_span<UInt8>(dst, n, ctrl) }
