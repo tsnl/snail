@@ -6,6 +6,7 @@ Wasm bytecode. Every lowered function is verified statically for ARC balance
 across all normal exits, branches, and loop jumps.
 """
 
+import struct
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
@@ -29,6 +30,7 @@ __all__ = [
     "Break",
     "Call",
     "CloneMem",
+    "ConstAddr",
     "ConstBytes",
     "ConstScalar",
     "Continue",
@@ -42,6 +44,7 @@ __all__ = [
     "Function",
     "If",
     "IndexAddr",
+    "InitBytes",
     "IntrinsicFunc",
     "Layout",
     "LoadScalar",
@@ -183,6 +186,20 @@ class ConstScalar:
 class ConstBytes:
     dst: int
     content: bytes
+
+
+@dataclass(frozen=True)
+class ConstAddr:
+    dst: int
+    content: bytes
+    align: int
+
+
+@dataclass(frozen=True)
+class InitBytes:
+    dst: int
+    content: bytes
+    align: int
 
 
 @dataclass(frozen=True)
@@ -438,6 +455,8 @@ class Unreachable:
 type Stmt = (
     ConstScalar
     | ConstBytes
+    | ConstAddr
+    | InitBytes
     | CopyScalar
     | Unary
     | Binary
@@ -971,8 +990,8 @@ class FnLowerer:
                 val = self._lower_scalar(value)
                 if not self.diverged:
                     self.emit(Convert(dst, value.type.name, target.name, val))
-            case tir.Array(elements=elements, type=ty):
-                self._lower_array(elements, self.sub(ty), dst)
+            case tir.Array():
+                self._lower_array(node, self.sub(node.type), dst)
             case tir.Build(fields=fields, tag=tag, type=ty):
                 self._lower_build(fields, tag, self.sub(ty), dst)
             case tir.Call() | tir.TraitCall():
@@ -1248,6 +1267,11 @@ class FnLowerer:
             if not self.diverged:
                 self.emit(ConstScalar(addr, 0, tir.USIZE))
             return addr
+        raw = self._const_bytes(expr, ty)
+        if raw is not None:
+            addr = self.new_addr()
+            self.emit(ConstAddr(addr, raw, lay.align))
+            return addr
         tmp = self.new_local("$rval", ty, "slot")
         self._lower_into(expr, tmp)
         if self.diverged:
@@ -1502,22 +1526,73 @@ class FnLowerer:
             ((expr, declared[idx].type, offsets[idx]) for idx, expr in fields),
         )
 
+    def _const_bytes(self, expr: tir.Expr, concrete: tir.Type) -> bytes | None:
+        lay = self.layout_of(concrete)
+        if lay.has_arc:
+            return None
+        match expr:
+            case tir.Unit():
+                return b""
+            case tir.Const(value=value) if not isinstance(value, bytes):
+                assert isinstance(concrete, tir.PrimitiveType)
+                return struct.pack(PRIM_PACK[concrete.name], value)
+            case tir.Array(elements=elements):
+                assert isinstance(concrete, tir.ArrayType)
+                elem_lay = self.layout_of(concrete.element)
+                pad = b"\x00" * (elem_lay.stride - elem_lay.size)
+                buf = bytearray()
+                for element in elements:
+                    raw = self._const_bytes(element, concrete.element)
+                    if raw is None:
+                        return None
+                    buf.extend(raw)
+                    if pad:
+                        buf.extend(pad)
+                return bytes(buf)
+            case tir.Build(fields=fields, tag=tag):
+                buf = bytearray(lay.size)
+                if isinstance(concrete, tir.EnumType):
+                    assert tag is not None
+                    if lay.tag_size:
+                        struct.pack_into("<I", buf, 0, tag)
+                    declared = next(
+                        fs for _, t, fs in tir.cases_of(concrete) if t == tag
+                    )
+                    offsets = lay.case_offsets[tag]
+                else:
+                    declared = tir.fields_of(concrete)
+                    offsets = lay.field_offsets
+                for idx, field_expr in fields:
+                    raw = self._const_bytes(field_expr, declared[idx].type)
+                    if raw is None:
+                        return None
+                    off = offsets[idx]
+                    buf[off : off + len(raw)] = raw
+                return bytes(buf)
+            case _:
+                return None
+
     def _lower_array(
-        self, elements: tuple[tir.Expr, ...], concrete: tir.Type, dst: int | None
+        self, node: tir.Array, concrete: tir.Type, dst: int | None
     ) -> None:
         assert isinstance(concrete, tir.ArrayType)
-        if self.layout_of(concrete).zero_size:
-            for e in elements:
+        lay = self.layout_of(concrete)
+        if lay.zero_size:
+            for e in node.elements:
                 self._lower_dropped(e)
                 if self.diverged:
                     return
             return
         assert dst is not None
+        raw = self._const_bytes(node, concrete)
+        if raw is not None:
+            self.emit(InitBytes(dst, raw, lay.align))
+            return
         stride = self.layout_of(concrete.element).stride
         self._lower_items(
             dst,
             None,
-            ((e, concrete.element, i * stride) for i, e in enumerate(elements)),
+            ((e, concrete.element, i * stride) for i, e in enumerate(node.elements)),
         )
 
     def _lower_call(self, node: tir.Call | tir.TraitCall, dst: int | None) -> None:
@@ -1635,10 +1710,12 @@ def verify_function(fn: Function, layouts: Mapping[tir.Type, Layout]) -> None:
     ) -> tuple[bool, set[int]]:
         for stmt in stmts:
             match stmt:
-                case ConstScalar(dst=dst):
+                case ConstScalar(dst=dst) | ConstAddr(dst=dst):
                     check_id(dst)
                 case ConstBytes(dst=dst):
                     own(owned, dst, "ConstBytes")
+                case InitBytes(dst=dst):
+                    own(owned, dst, "InitBytes")
                 case CopyScalar(dst=dst, src=src):
                     check_id(dst)
                     check_id(src)
@@ -1829,6 +1906,21 @@ PRIMS: Mapping[vocab.PrimitiveType, tuple[ValType, int, bytes, bytes]] = {
     "Int64": ("i64", 8, b"\x29\x03\x00", b"\x37\x03\x00"),
     "UInt64": ("i64", 8, b"\x29\x03\x00", b"\x37\x03\x00"),
     "Float64": ("f64", 8, b"\x2b\x03\x00", b"\x39\x03\x00"),
+}
+
+PRIM_PACK: Mapping[vocab.PrimitiveType, str] = {
+    "Bool": "<B",
+    "UInt8": "<B",
+    "Int8": "<b",
+    "UInt16": "<H",
+    "Int16": "<h",
+    "Int32": "<i",
+    "UInt32": "<I",
+    "USize": "<I",
+    "Float32": "<f",
+    "Int64": "<q",
+    "UInt64": "<Q",
+    "Float64": "<d",
 }
 
 

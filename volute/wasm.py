@@ -144,6 +144,9 @@ class CodeBuf:
     def mem_copy(self) -> None:
         self.code.extend(b"\xfc\x0a\x00\x00")
 
+    def mem_fill(self) -> None:
+        self.code.extend(b"\xfc\x0b\x00")
+
     def table_get(self, table: int) -> None:
         self.code.append(0x25)
         self.code.extend(uleb(table))
@@ -229,7 +232,7 @@ class CodeBuf:
 class Emitter:
     program: mir.Program
     data_buf: bytearray = field(default_factory=bytearray)
-    data_index: dict[bytes, int] = field(default_factory=dict)
+    data_index: dict[tuple[int, bytes], int] = field(default_factory=dict)
     type_ids: dict[str, int] = field(default_factory=dict)
     type_names: list[str] = field(default_factory=list)
     arc_helpers: dict[tuple[tir.Type, bool], str] = field(default_factory=dict)
@@ -254,12 +257,18 @@ class Emitter:
         self._emit_global_exports()
         return self._encode_module()
 
-    def constant(self, content: bytes) -> int:
-        if content not in self.data_index:
+    def constant(self, content: bytes, align: int = 1) -> int:
+        key = (align, content)
+        if key not in self.data_index:
+            pad = mir.align_up(DATA_START + len(self.data_buf), align) - (
+                DATA_START + len(self.data_buf)
+            )
+            if pad:
+                self.data_buf.extend(b"\x00" * pad)
             addr = DATA_START + len(self.data_buf)
-            self.data_index[content] = addr
+            self.data_index[key] = addr
             self.data_buf.extend(content)
-        return self.data_index[content]
+        return self.data_index[key]
 
     def type_id(self, name: str) -> int:
         if name not in self.type_ids:
@@ -822,6 +831,21 @@ class FnEncoder:
             case mir.ConstBytes(dst=dst, content=content):
                 addr = self.emitter.constant(content) if content else 0
                 self.buf.store_const_words(w[dst], addr, len(content), 0)
+            case mir.ConstAddr(dst=dst, content=content, align=align):
+                addr = self.emitter.constant(content, align=align)
+                self.buf.i32_const(addr)
+                self.buf.local_set(w[dst])
+            case mir.InitBytes(dst=dst, content=content, align=align):
+                self.buf.local_get(w[dst])
+                if not any(content):
+                    self.buf.i32_const(0)
+                    self.buf.i32_const(len(content))
+                    self.buf.mem_fill()
+                else:
+                    addr = self.emitter.constant(content, align=align)
+                    self.buf.i32_const(addr)
+                    self.buf.i32_const(len(content))
+                    self.buf.mem_copy()
             case mir.CopyScalar(dst=dst, src=src):
                 self.buf.local_get(w[src])
                 self.buf.local_set(w[dst])
@@ -1284,6 +1308,8 @@ INTRINSICS: Mapping[str, bytes] = {
     "volute_intrinsic__call_drop": b"\x20\x00\x20\x01\x11"
     + bytes((DROP_SIG_INDEX,))
     + b"\x00\x0b",
+    "volute_intrinsic__f32_bits": b"\x20\x00\xbc\x0b",
+    "volute_intrinsic__f64_bits": b"\x20\x00\xbd\x0b",
 }
 
 SCALAR_BYTES: Mapping[mir.ValType, bytes] = {

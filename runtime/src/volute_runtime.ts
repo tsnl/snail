@@ -29,8 +29,6 @@ export interface ProgramExports extends WebAssembly.Exports {
 export interface CoreRuntimeBindings {
     // Core linear-memory bridge
     volute_runtime__print_utf8: (spanPtr: number) => void;
-    volute_runtime__format_float32: (retPtr: number, value: number) => void;
-    volute_runtime__format_float64: (retPtr: number, value: number) => void;
 }
 
 export interface WebGpuBindings {
@@ -525,12 +523,6 @@ export function createRuntimeHost(
     const namespace: VoluteRuntimeNamespace = {
         volute_runtime__print_utf8(spanPtr: number) {
             write(memory.decodeUtf8(spanPtr));
-        },
-        volute_runtime__format_float32(retPtr: number, value: number) {
-            memory.encodeUtf8(retPtr, formatFloat32(value));
-        },
-        volute_runtime__format_float64(retPtr: number, value: number) {
-            memory.encodeUtf8(retPtr, String(value));
         },
         ...createWebGpuBindings(gpu, memory),
     };
@@ -1040,27 +1032,11 @@ function createWebGpuBindings(
 }
 
 //
-// Direct UTF-8 access and shortest Float32 formatting over Wasm linear memory
+// Direct UTF-8 access over Wasm linear memory
 //
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
-
-// JavaScript numbers are Float64s, so String() would spell a Float32 widened:
-// 0.1 as 0.10000000149011612. Instead, take the fewest significant digits that
-// round back to the same Float32, at most 9, and spell that number.
-function formatFloat32(value: number): string {
-    if (!Number.isFinite(value)) {
-        return String(value);
-    }
-    for (let digits = 1; digits < 9; digits += 1) {
-        const shorter = Number(value.toPrecision(digits));
-        if (Math.fround(shorter) === value) {
-            return String(shorter);
-        }
-    }
-    return String(Number(value.toPrecision(9)));
-}
 
 function decodeUtf8(spanPtr: number, exports: ProgramExports): string {
     const buffer = exports.memory.buffer;
