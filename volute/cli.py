@@ -7,7 +7,7 @@ from pathlib import Path
 from pprint import pformat
 from typing import cast
 
-from . import dist, mir, source, tir, vocab, wasm
+from . import c_dist, dist, mir, source, tir, vocab, wasm
 from .excepts import InternalError, UserError
 from .formatter import format_source
 from .parser import Parser
@@ -56,9 +56,10 @@ def main() -> None:
                     print(path)
                 raise SystemExit(1)
             return
-        config = vocab.BuildConfig(
-            cast(vocab.Target, args.target), cast(vocab.Arch, args.arch)
-        )
+        try:
+            config = build_config(args)
+        except ValueError as e:
+            args_parser.error(str(e))
         run_compiler(Parser(config=config), args, command)
     except UserError as error:
         args_parser.exit(
@@ -81,6 +82,8 @@ def run_compiler(parser: Parser, args: argparse.Namespace, command: str) -> None
     entry = cast(str, args.entry)
     digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
     directory = Path("build/volute") / f"{path.stem}-{digest}-{entry}"
+    if parser.config.backend == "c":
+        directory /= f"c-{parser.config.host}-{parser.config.arch}"
     output = directory / entry
     parsed = parser.parse_program(path)
     entry_file = parsed.modules[parsed.entry]
@@ -89,12 +92,29 @@ def run_compiler(parser: Parser, args: argparse.Namespace, command: str) -> None
     )
     checked = tir.elaborate(parsed, entry)
     lowered = mir.lower(checked)
+    level = cast(vocab.OptLevel, args.opt_level)
+    if parsed.config.backend == "c":
+        entry_path = c_dist.build(
+            lowered,
+            output,
+            parsed.config.host,
+            level,
+            entry_file.loc,
+            library=cast(bool, args.library),
+            link=tuple(cast(list[Path], args.link)),
+        )
+        if command == "run":
+            raise SystemExit(
+                c_dist.execute(entry_path, parsed.config.host, entry_file.loc)
+            )
+        print(entry_path)
+        return
     binary = wasm.emit(lowered)
     bundle = dist.build(
         binary,
         output,
         parsed.config.host,
-        cast(vocab.OptLevel, args.opt_level),
+        level,
         entry_file.loc,
     )
     if command == "run":
@@ -156,20 +176,66 @@ SKIP_DIRS = frozenset({"build", "dist", "node_modules", "__pycache__"})
 def configure_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
     parser.add_argument("entry", help="struct containing static main()")
-    parser.add_argument("--target", choices=vocab.TARGETS, default="nodejs")
+    parser.add_argument(
+        "--backend",
+        choices=vocab.BACKENDS,
+        help="emit Wasm directly or compile through C",
+    )
+    parser.add_argument("--target", choices=vocab.TARGETS, help="target execution host")
     parser.add_argument(
         "--arch",
         choices=vocab.ARCHES,
-        default="wasm32",
-        help="target WebAssembly architecture (default: wasm32)",
+        help="target architecture (defaults to the native architecture or wasm32)",
+    )
+    parser.add_argument(
+        "--library",
+        action="store_true",
+        help="build a C static library and public header",
+    )
+    parser.add_argument(
+        "--link",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="link a C host adapter or object into the executable (repeatable)",
     )
     parser.add_argument(
         "-O",
         dest="opt_level",
         choices=("0", "1", "2", "3", "4", "s", "z"),
         default="0",
-        help="optimization level forwarded to wasm-opt (0 skips wasm-opt)",
+        help="optimization level (0 skips wasm-opt, C compilers treat 4 as 3)",
     )
+
+
+def build_config(args: argparse.Namespace) -> vocab.BuildConfig:
+    host = cast(vocab.Target | None, args.target)
+    backend = cast(vocab.Backend | None, args.backend) or (
+        "c" if host == "native" else "wasm"
+    )
+    host = host or ("native" if backend == "c" else "nodejs")
+    arch = cast(vocab.Arch | None, args.arch)
+    if host == "native":
+        if backend != "c":
+            raise ValueError("the native target requires --backend c")
+        native = c_dist.native_arch()
+        if arch is not None and arch != native:
+            raise ValueError(f"native clang targets {native} on this machine")
+        arch = native
+    else:
+        arch = arch or "wasm32"
+        if arch not in ("wasm32", "wasm64"):
+            raise ValueError(f"the {host} target requires wasm32 or wasm64")
+    library = cast(bool, args.library)
+    link = cast(list[Path], args.link)
+    if (library or link) and backend != "c":
+        raise ValueError("--library and --link require the C backend")
+    if library and (cast(str, args.command) != "build" or link):
+        raise ValueError(
+            "use --library with build, and link host adapters when building the executable"
+        )
+    return vocab.BuildConfig(host, arch, backend)
 
 
 #

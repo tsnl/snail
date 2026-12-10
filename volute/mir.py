@@ -196,6 +196,7 @@ class IntrinsicFunc:
 @dataclass(frozen=True)
 class ExternDirect:
     valtype: ValType
+    pointer_sized: bool = False
 
 
 @dataclass(frozen=True)
@@ -698,7 +699,9 @@ class Lowerer:
             return ExternRef(self.intern_type(ty))
         if (inner := tir.extern_option_inner(ty)) is not None:
             return ExternOptionRef(self.intern_type(inner), lay.case_offsets[1][0])
-        return ExternDirect(lay.scalar or self.ptr_vt)
+        return ExternDirect(
+            lay.scalar or self.ptr_vt, lay.prim == "USize" or lay.is_aggregate
+        )
 
     def _specialize(self, spec: Spec, export: str | None = None) -> None:
         count = self.method_counts.get(spec.method, 0)

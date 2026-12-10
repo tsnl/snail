@@ -131,9 +131,10 @@ iteration.
 Taking `&` or `.span()` of a local promotes it to an ARC heap allocation.
 Raw pointer places (`*T`) have no control block and cannot be converted to `&T`
 or `[]T` (`&(*r)`, `(*r).span()`, and `&self` calls through `*T` are errors).
-The coalescing free-list allocator lives in `volute/lib/prelude/heap.volute`
-(`Heap`), supports power-of-two alignments, and is checked statically with
-`noa`. The runtime reports any leaked allocations after `main` returns.
+The `Heap` implementation in `volute/lib/prelude/heap.volute` selects either
+the direct Wasm coalescing free-list allocator or the C allocator. Both support
+power-of-two alignments. The runtime reports leaked allocations after `main`
+returns.
 
 ### Places and `<-`
 
@@ -312,9 +313,12 @@ operator operand or receiver.
 ## Externs and host interop
 
 Use `cfg(...)` on a struct, enum, trait, impl, or method to select its definition
-for a build. `host` comes from `--target` (`nodejs` or `browser`), and `arch`
-comes from `--arch` (`wasm32` or `wasm64`). The defaults are `nodejs` and
-`wasm32`. Comma-separated tests must all match.
+for a build. `host` is the execution host selected by `--target` (`nodejs`,
+`browser`, or `native`). `arch` is the target architecture (`wasm32`, `wasm64`,
+`x86_64`, or `aarch64`). `backend` comes from `--backend` (`wasm` or `c`).
+Comma-separated tests must all match. With no options the compiler builds
+direct Wasm32 for NodeJS. Selecting native uses C and the machine's architecture.
+Selecting C alone defaults to native.
 
 ```volute
 struct Clock
@@ -419,6 +423,49 @@ consider impls in scope at the call site.
   shadow stack frames, ARC glue, externref thunks, and leak exports.
 - `volute/dist.py` — emits runnable NodeJS and browser bundles and drives
   `volute build` / `volute run`.
+- `volute/c.py` emits a self-contained C11 translation unit and a host header
+  from the same MIR. `volute/c_dist.py` compiles it with Clang or Emscripten.
+
+### C runtime and host ABI
+
+C builds use native pointer-width addresses. MIR supplies each field offset,
+array stride, enum tag, and ARC operation. Generated code accesses packed
+storage with `memcpy`, checks bounds and integer division, and preserves
+integer wraparound and saturating float-to-integer conversion. The frontend
+applies the same `noa` analysis to each backend. The C heap uses aligned libc
+allocations and records live blocks for leak reporting. The direct Wasm heap's
+linear-memory page and free-list operations belong to its Wasm-specific impl.
+
+A link name on an extern is a C identifier. The generated header declares
+the referenced host functions and the exported entry points. Integer register
+values use `uint32_t` and `uint64_t` bit patterns, including sign-extended
+narrow signed values. Floating-point parameters and results use `float` and
+`double`. Pointer-width integers carry addresses. Aggregates are passed by
+address. An aggregate result takes caller-provided storage as its first
+argument. Unit values occupy no argument or result slot.
+
+An extern parameter of type `struct extern` is a borrowed `void *`.
+The corresponding return type is `VoluteHostRef`, with a host pointer
+and a release callback. The runtime calls `release(value)` when the last
+strong reference to that boxed result goes away. A null callback is valid for
+an object with independent lifetime. `Option<Handle>` represents `None` with
+a null host pointer. Returning null for a required handle traps.
+
+A non-null result transfers one host reference to the program. Adapters
+that return an existing resource must supply a reference for each transfer.
+Aggregate arguments are borrowed for the duration of the call. Native raw
+pointers must address live storage of sufficient size, including during host
+calls that access the pointed-to bytes.
+
+Link a native `--library` archive with a C driver and `-lm`. Include the
+generated header, implement its host imports, then call `volute_run()` to run
+and discard the entry result, or `volute_main(...)` to receive it directly.
+`volute_report_leaks()` prints live allocations to stderr and returns their
+count. The default executable calls `volute_run()` followed by the leak report.
+Browser builds provide an HTML entry point, Emscripten loader, and Wasm binary.
+The C host ABI in this backend is synchronous. A JSPI/WebGPU import from the
+TypeScript runtime needs a corresponding C host adapter and suspend/resume
+integration to support an asynchronous completion.
 
 ### TypeScript runtime
 

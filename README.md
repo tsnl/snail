@@ -1,7 +1,7 @@
 # `volute`
 
-A small, value-oriented programming language that compiles directly to Wasm32 or
-Wasm64 linear memory for NodeJS and the browser.
+A small, value-oriented programming language that compiles directly to Wasm32
+or Wasm64 for NodeJS and browsers, or through C11 for native Clang and Emscripten.
 
 ```volute
 struct Vec2 { x: Float32, y: Float32 }
@@ -62,7 +62,7 @@ runtime reference, and [examples/](examples/) for runnable programs.
 
 ## Build and run
 
-Requires Node 26+ (for JSPI and WebGPU). Pass a source file and the struct
+The direct Wasm runtime uses Node 26+ for JSPI and WebGPU. Pass a source file and the struct
 holding a zero-argument static `main` method:
 
 ```sh
@@ -77,6 +77,23 @@ and entry point; NodeJS bundles include `npm run sea` for standalone binaries).
 Pass `--arch wasm32` (default) or `--arch wasm64` to select 32-bit or 64-bit
 linear memory, and `-O1`..`-O4`, `-Os`, or `-Oz` to optimize with Binaryen's
 `wasm-opt`.
+
+### C backend
+
+The C backend uses Clang on native x86-64 and AArch64 and Emscripten for the
+browser. The development shell includes both toolchains.
+
+```sh
+uv run volute run examples/hello_world.volute HelloWorld --target native
+uv run volute run examples/hello_world.volute HelloWorld --backend c --target browser
+uv run volute build examples/hello_world.volute HelloWorld --backend c --library
+```
+
+Each C build writes the generated `.c` and public `.h` beside its output.
+`--library` produces a static archive. For an executable, pass a C host adapter
+with `--link adapter.c`. Its declarations are in the generated header.
+The bundled C host handles synchronous calls and UTF-8 output. The direct
+Wasm runtime supplies JSPI and the existing WebGPU bindings.
 
 ## Development
 

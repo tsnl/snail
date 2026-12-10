@@ -125,11 +125,11 @@ class Emitter:
     def signature(self, fn: mir.Function) -> str:
         params: list[str] = []
         if fn.ret_slot is not None:
-            params.append(f"uintptr_t v{fn.ret_slot}")
+            params.append(f"uintptr_t {local_name(fn.locals[fn.ret_slot])}")
         for i in fn.param_locals:
             scalar = fn.locals[i].layout.scalar
             ty = c_type(scalar) if scalar is not None else "uintptr_t"
-            params.append(f"{ty} v{i}")
+            params.append(f"{ty} {local_name(fn.locals[i])}")
         prefix = "" if fn.export else "static "
         return prototype(prefix + c_type(fn.result_scalar), self.names[fn.name], params)
 
@@ -337,7 +337,7 @@ class FunctionEmitter:
         return f"{ty} {name}"
 
     def value(self, local: int) -> str:
-        return f"v{local}"
+        return local_name(self.fn.locals[local])
 
     def address(self, local: int, offset: int = 0) -> str:
         decl = self.fn.locals[local]
@@ -549,6 +549,11 @@ def primitive(decl: mir.LocalDecl) -> vocab.PrimitiveType:
     return decl.layout.prim
 
 
+def local_name(decl: mir.LocalDecl) -> str:
+    stem = re.sub(r"[^A-Za-z0-9]+", "_", decl.name).strip("_")
+    return f"v{decl.id}_{stem}" if stem else f"v{decl.id}"
+
+
 MEMORY: dict[vocab.PrimitiveType, str] = {
     "Bool": "u8",
     "Int8": "u8",
@@ -587,16 +592,20 @@ def host_signature(ext: mir.ExternFunc) -> str:
     ref_result = isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef)
     params = ["uintptr_t out"] if ext.returns_aggregate and not ref_result else []
     for i, p in enumerate(ext.params):
-        ty = c_type(p.valtype) if isinstance(p, mir.ExternDirect) else "void *"
+        ty = host_scalar(p) if isinstance(p, mir.ExternDirect) else "void *"
         params.append(f"{ty} a{i}")
     result = (
-        c_type(ext.result.valtype)
+        host_scalar(ext.result)
         if isinstance(ext.result, mir.ExternDirect)
         else "VoluteHostRef"
         if ref_result
         else "void"
     )
     return prototype(result, link_name(ext.link_name), params)
+
+
+def host_scalar(abi: mir.ExternDirect) -> str:
+    return "uintptr_t" if abi.pointer_sized else c_type(abi.valtype)
 
 
 def link_name(name: str) -> str:

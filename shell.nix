@@ -31,6 +31,8 @@ pkgs.mkShell (
         toml-cli
         moreutils
         binaryen
+        clang
+        emscripten
       ]
       ++ lib.optionals withGraphics [
         chromium
