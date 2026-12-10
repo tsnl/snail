@@ -1,0 +1,370 @@
+# The Volute Language
+
+A reference for Volute's syntax, type system, memory model, and toolchain.
+
+- [Values, structs, and enums](#values-structs-and-enums)
+- [Pattern matching, blocks, and control flow](#pattern-matching-blocks-and-control-flow)
+- [Memory model, places, pointers, and `noa`](#memory-model-places-pointers-and-noa)
+- [Traits, generics, and `derive`](#traits-generics-and-derive)
+- [Primitives, arrays, spans, and text](#primitives-arrays-spans-and-text)
+- [Grammar and operator precedence](#grammar-and-operator-precedence)
+- [Externs and host interop](#externs-and-host-interop)
+- [Modules, exports, and imports](#modules-exports-and-imports)
+- [Compiler passes and runtime](#compiler-passes-and-runtime)
+
+## Values, structs, and enums
+
+Structs, records, enums, and fixed arrays are densely packed value types in
+32-bit linear memory. Copying a value copies its data (`var q = p; q.x <- 0`
+leaves `p.x` unchanged), and a type that contains itself directly has infinite
+size and is rejected. Zero-sized types—`Unit`, empty structs, or arrays of
+zero-sized elements—are erased from storage and ABI signatures, though
+expressions that produce them still run.
+
+A `struct` declares named fields in braces, optionally followed directly by its
+inherent `def` and `extern def` methods. Empty declarations omit the braces:
+
+```volute
+struct Marker
+
+struct Vec2 { x: Float32, y: Float32 }
+  def dot(self, other: Vec2) noa -> Float32 =
+    self.x * other.x + self.y * other.y
+```
+
+Construct structs by field name (`Vec2 { x = 1.0, y = 2.0 }`, `Marker {}`).
+Anonymous records use the same brace syntax (`{ first: Int32, total: Int32 }`,
+constructed as `{ first = 10, total = 60 }`). There are no tuples.
+
+An `enum` lists its cases with `|` (each optionally carrying named fields) and
+may define inherent methods directly underneath:
+
+```volute
+enum Shape
+  | Circle { radius: Float32 }
+  | Rect { width: Float32, height: Float32 }
+  | Empty
+
+  def area(self) noa -> Float32 =
+    match self with
+      | Shape.Circle { radius } -> 3.14159 * radius * radius
+      | Shape.Rect { width, height } -> width * height
+      | Shape.Empty -> 0.0
+```
+
+Cases are always qualified by their enum name (`Shape.Circle { radius = 2.0 }`,
+`Shape.Empty`) in both expressions and patterns.
+
+## Pattern matching, blocks, and control flow
+
+### `match` and `var` patterns
+
+`match` tests literals, enum cases (`List.Cons { head, tail }`), struct fields
+(`Point { x, y = 0 }`), and record fields (`{ x, y = 0 }`). Any field omitted
+from a pattern is ignored, so `List.Cons` matches any `Cons`. Types named in
+patterns must be in scope. Matches must be exhaustive, and any arm made
+unreachable by earlier arms is an error.
+
+`var` also binds by irrefutable pattern and infers its type unless annotated:
+
+```volute
+var Point { x, y } = p;
+var { first, total } = ArrayMath.summarize(xs);
+var count: USize = 0;
+```
+
+### Blocks
+
+A block is a sequence of `var` bindings or `;`-terminated expressions (whose
+results are dropped) followed by a final value expression. Method bodies and
+parentheses are blocks; anywhere else—such as an `if` branch, loop body,
+argument, or `var` initializer—wrap a multi-statement block in parentheses:
+
+```volute
+var big_value =
+( var x = 42;
+  var y = 44;
+  x + y );
+big_value
+```
+
+Parameters and fields always state their types; a `def` without a return type
+returns `Unit`.
+
+### `if`, loops, and `Never`
+
+`if cond then a else b` is an expression and always requires `else`.
+
+`while condition do body` checks `condition` before each iteration; `loop body`
+repeats until `break`. Loop bodies take a single closed expression—usually a
+parenthesized block—and answer `Unit`:
+
+```volute
+while index < values.len() do
+( total <- total + values[index];
+  index <- index + 1 );
+```
+
+`break` exits the innermost loop and `continue` starts its next iteration. Both
+have type `Never` (the uninhabited type, which coerces to any expected type), as
+do infinite `loop` expressions without `break` and calls to `-> Never` methods:
+
+```volute
+var v = match next with
+  | Option.Some { value } -> value
+  | Option.None -> break;
+```
+
+Every call grows the stack (including tail calls); use loops for unbounded
+iteration.
+
+## Memory model, places, pointers, and `noa`
+
+### Pointers
+
+| Type | Kind | Construction / operations |
+| --- | --- | --- |
+| `&T` | Strong ARC fat pointer `(data, ctrl)` | `&x`, `&p.x`, `&a[i]` (interior pointers retain the root allocation); auto-dereferenced by `.` and `[]`; `*p` dereferences |
+| `^T` | Weak ARC pointer | `^p`; `.upgrade()` returns `Option<&T>` |
+| `*T` | Raw uncounted pointer | `p.raw()`, `s.raw()`, `.offset(n)`, `.addr()`, `*r`; auto-dereferenced by `.` and `[]` |
+
+Taking `&` or `.span()` of a local promotes it to an ARC heap allocation. The
+coalescing free-list allocator lives in `volute/lib/prelude/heap.volute`
+(`Heap`), supports power-of-two alignments, and is checked statically with
+`noa`. The runtime reports any leaked allocations after `main` returns.
+
+### Places and `<-`
+
+`target <- value` assigns to a place—a local, a dereference (`*p`), a span
+element, or a field/array element of another place—and answers `Unit`:
+
+```volute
+n <- n + 1;
+p.x <- 0;
+line.points[i].x <- 0;
+best <- if a > b then a else b;
+```
+
+Non-place targets such as `Point { x = 1, y = 2 }.x <- 0` or `a <- b <- c` are
+errors. Parentheses around a place preserve its place-ness. Fields are always
+written through `self` (`self.x <- 0`), never by bare name.
+
+### Receivers
+
+- `def f(self, ...)` receives `Self` by value.
+- `def f(*self, ...)` receives `*Self` by taking the address of any place
+  without ARC heap promotion (and cannot alias into `&Self`).
+- `def f(&self, ...)` receives `&Self` and requires a local (promoted to ARC) or
+  an ARC-backed place.
+
+### Static no-allocation (`noa`)
+
+Annotating a `def`, trait method, or `extern def` with `noa` asks the type
+checker to verify statically that the function never heap-allocates or calls any
+non-`noa` function:
+
+```volute
+struct Counter { value: Int32 }
+  def inc(*self) noa = self.value <- self.value + 1
+```
+
+## Traits, generics, and `derive`
+
+A `trait` declares required methods (no body) and optional default methods (with
+a body, shared by all impls and not overridable). Traits may declare supertraits
+(`trait Eq: PartialEq`): implementing `Eq` requires `PartialEq`, and bounding by
+`Eq` provides `PartialEq`'s methods.
+
+```volute
+trait Named =
+  def name(self) -> Text
+  def greeting(self) -> Text = self.name()
+
+trait Shout =
+  def shout(self) -> Text
+
+for<T: Named>
+impl T: Shout =
+  def shout(self) -> Text = self.greeting()
+```
+
+Empty traits and impls omit `=` (`trait Any`, `impl Int8: Eq`). Every `impl`
+names a trait (except prelude built-in pointer/span impls).
+
+### Generics and static dispatch
+
+Every type parameter requires a bound (`T: Any` asks for nothing, since every
+type implements `Any`). Generic code can use only methods granted by its
+bounds, so every declaration—including struct/enum bounds in fields, cases,
+signatures, and impl headers—is type-checked once at declaration time with rigid
+type parameters. Cyclic bound proofs and overlapping impls are rejected where
+declared.
+
+There are no trait objects: every generic call is monomorphized at
+specialization time. Method lookup checks inherent methods first, then in-scope
+trait impls; two matching candidates in the same tier are an ambiguity error.
+Disambiguate with `Trait.method(value, ...)`. Explicit type arguments follow
+`::` on method calls (`x.f::<Int32>(y)`, since `x.f < y` compares) and `<...>`
+on static calls (`T.f<U>()`).
+
+### Value equality and `derive`
+
+`a == b` calls `PartialEq.eq` and `!=` calls `PartialEq.ne` (lowered to a single
+instruction for primitives). `Eq` adds reflexivity; floats implement `PartialEq`
+only. Nothing compares by identity.
+
+`derive(PartialEq, Eq)` on a `struct` or `enum` generates field-by-field (or
+case-then-fields) impls, bounding each type parameter by the derived trait.
+
+## Primitives, arrays, spans, and text
+
+### Primitives and conversions
+
+| Category | Types |
+| --- | --- |
+| Signed integers | `Int8`, `Int16`, `Int32`, `Int64` |
+| Unsigned integers | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize` (32-bit) |
+| Floating-point | `Float32`, `Float64` |
+| Other | `Bool`, `Unit`, `Never` |
+
+Literals default to `Int32` and `Float64` unless standing directly where a type
+is stated (an annotated `var`, argument, field, or the other operand of an
+operator). Literal types are never inferred through compound expressions:
+`var x: Float32 = 0.1` and `x * 2.0` are `Float32`, whereas
+`var y: Float32 = 1.0 / 3.0` is an error—write `Float32(1.0) / 3.0`. A leading
+sign is part of the literal, so `-128` fits `Int8`.
+
+Integer `+`, `-`, and `*` wrap modulo bit width. `/` and `%` round toward zero
+and trap on a zero divisor or `MIN / -1`. Shift counts (`<<`, `>>`) are taken
+modulo the type's width. Unary `-` applies to signed integers and floats; `~` to
+integers; `!` to `Bool`. Apply a primitive type name to convert explicitly
+(`Int64(n)`): float-to-int truncates toward zero and saturates; narrowing
+integers drop high bits.
+
+### Arrays and spans
+
+`[N]T` is a fixed-length array whose count `N` is part of the type. `[]T` is a
+bounds-checked span over elements of an array. Call `xs.span()` explicitly to
+create a span, `s.subspan(start, count)` to slice it (trapping if out of
+bounds), and `.len()` for its `USize` length. Spans compare by element with
+`==`; compare arrays via `a.span() == b.span()`.
+
+### Text and formatting
+
+`Text` (defined in `volute/lib/prelude/text.volute`) is an immutable UTF-8
+wrapper over `[]UInt8`. String literals live in static data with zero heap
+allocation (`ctrl = 0`). `.len()` and `.byte(i)` inspect bytes without copying,
+`.utf8()` returns a fresh mutable `[]UInt8` copy, and `.concat(other)` joins two
+texts. Valid escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, and `\u{1F41A}` for
+Unicode scalar values.
+
+`fmt("first {}, total {}\n", first, total)` requires a string literal format
+(`{{` and `}}` escape braces), checks argument count at compile time, formats
+values via `Display.display(self) -> Text` (implemented by numbers, `Bool`, and
+`Text`), and builds the result in one allocation.
+
+## Grammar and operator precedence
+
+Volute's grammar is conflict-free LR(1) structured as a precedence ladder (like
+ANSI C's yacc grammar; see `doc/c-grammar/`). Binary operators are
+left-associative:
+
+| Tier | Operators | Notes |
+| --- | --- | --- |
+| 1 (tightest) | `.`, `[]`, `()`, `::<T>` | Postfix access and calls |
+| 2 | `+`, `-`, `!`, `~`, `&`, `^`, `*` | Unary prefix |
+| 3 | `*`, `/`, `%` | Multiplicative |
+| 4 | `+`, `-` | Additive |
+| 5 | `<<`, `>>` | Bitwise shift |
+| 6 | `&` | Bitwise AND (tighter than comparison: `x & 1 == 0`) |
+| 7 | `^` | Bitwise XOR |
+| 8 | `<`, `<=`, `>`, `>=` | Relational |
+| 9 | `==`, `!=` | Equality |
+| 10 | `and` | Short-circuiting logical AND |
+| 11 | `or` | Short-circuiting logical OR |
+| 12 | `\|` | Bitwise OR (excluded bare from match arms: write `\| A -> (x \| y)`) |
+| 13 (loosest) | `<-` | Place assignment (one token; `n < -1` with space compares) |
+
+`if` and `match` extend as far right as possible (until `;` or `)`), so use
+parentheses when placing either as an operator operand, receiver, or nested
+inside a `match` arm.
+
+## Externs and host interop
+
+Runtime-provided functions are declared as `extern def` inside a `struct` or
+non-generic `impl` and can satisfy trait requirements:
+
+```volute
+struct Print
+  extern def print(text: Text) noa from "volute_runtime__print_utf8"
+```
+
+Extern methods cannot have type parameters, and the compiler trusts their
+declared signatures (missing imports fail at instantiation).
+
+Opaque host handles—backed by a Wasm `externref` table slot with ARC lifetime
+tracking—are declared as `struct extern GpuBuffer`. They have no fields or type
+parameters, cannot be constructed directly in Volute, and pass their underlying
+`externref` directly across `extern def` calls.
+
+## Modules, exports, and imports
+
+Each `.volute` file is a module:
+
+- **Library modules** live under `src/` relative to the current working
+  directory, named by path without `.volute`: `src/geo/points.volute` is
+  `geo.points`, and `src/geo.volute` is `geo` (with submodules under
+  `src/geo/`).
+- **Entry-point scripts** (such as `examples/*.volute` or `app/*.volute`) are
+  passed by path to `volute build` / `volute run` and cannot be imported.
+- **Standard library namespaces** (`prelude`, `std`, and their submodules) are
+  reserved and loaded from `volute/lib/`. The prelude
+  (`volute/lib/prelude.volute`) is imported automatically by every module and
+  exports `Any`, `Option`, `Text`, `PartialEq`, `Eq`, and `Display`.
+
+A file begins with an optional `export` list (which may re-export imported
+symbols), an optional `import` block, and then its declarations:
+
+```volute
+export { Point, Area }
+import {
+  geo.shapes { Circle }
+}
+```
+
+### Bundles and coherence
+
+Exporting a struct, enum, or trait exports its bundle (the declaration and its
+associated impls). Inherent methods belong to their type; trait impls belong to
+their trait, so a trait's methods are in scope wherever the trait is imported.
+Every `impl` must be written in the module that declares either its type or its
+trait, ensuring every module sees a consistent set of impls. Method calls only
+consider impls in scope at the call site.
+
+## Compiler passes and runtime
+
+### Compiler pipeline
+
+- `volute/parser.py` — parses a module graph (including the prelude) from
+  Tree-sitter parse trees into the immutable `ast.Program` (`volute/ast.py`).
+- `volute/tir.py` — elaborates `ast.Program -> tir.Program`, resolving modules,
+  bounds, impls, places, `noa` constraints, escape sets, and pattern decision
+  trees once.
+- `volute/wasm.py` — lowers `tir.Program` directly to a Wasm32 linear-memory
+  `.wasm` binary with packed layouts, a shadow stack, ARC retain/release/drop
+  glue, and leak exports.
+- `volute/dist.py` — emits runnable NodeJS and browser bundles and drives
+  `volute build` / `volute run`.
+
+### TypeScript runtime
+
+The runtime lives under `runtime/src/` (`volute_runtime.ts`,
+`volute_runtime_nodejs.ts`, `volute_runtime_browser.ts`) and compiles via `make`
+into `volute/runtime/` (`.js` + `.d.ts`). `ProgramImports` supplies core
+linear-memory helpers and WebGPU bindings on both NodeJS (`webgpu`/Dawn) and
+browsers, using `Function.prototype.call.bind` for hot WebIDL calls and JSPI
+(`WebAssembly.Suspending` / `WebAssembly.promising`) for async host calls.
+`BrowserProgramImports` adds DOM, `<canvas>`, and `requestAnimationFrame`
+bindings. NodeJS bundles emit `main.mjs`, `package.json` (with `npm run sea`
+using Node 26's `--build-sea` to package `.wasm` and `dawn.node`), and
+`build-sea.mjs`; browser bundles emit `<entry>.html`.
