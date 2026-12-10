@@ -61,6 +61,7 @@ type DiagnosticId = Literal[
     "field-mismatch",
     "include-failed",
     "infinite-size",
+    "intrinsic-outside-stdlib",
     "invalid-conversion",
     "invalid-entry",
     "invalid-escape",

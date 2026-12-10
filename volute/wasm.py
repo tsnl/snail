@@ -303,16 +303,16 @@ class Emitter:
     def _emit_intrinsic(self, intr: mir.IntrinsicFunc) -> None:
         params, res = self._wasm_signature(intr.param_types, intr.result_type)
         match intr.link_name:
-            case "volute_intrinsic__bytes_type_id":
+            case "bytes_type_id":
                 body = b"\x41" + sleb(self.type_id("[]UInt8")) + b"\x0b"
-            case "volute_intrinsic__size_of":
+            case "size_of":
                 body = b"\x41" + sleb(self.layout_of(intr.type_args[0]).size) + b"\x0b"
-            case "volute_intrinsic__align_of":
+            case "align_of":
                 body = b"\x41" + sleb(self.layout_of(intr.type_args[0]).align) + b"\x0b"
-            case "volute_intrinsic__span_drop_fn":
+            case "span_drop_fn":
                 idx = self.span_drop_fn_index(intr.type_args[0])
                 body = b"\x41" + sleb(idx) + b"\x0b"
-            case "volute_intrinsic__span_type_id":
+            case "span_type_id":
                 name = tir.describe(tir.SpanType(intr.type_args[0]), qualified=True)
                 body = b"\x41" + sleb(self.type_id(name)) + b"\x0b"
             case _:
@@ -1285,31 +1285,25 @@ OP_I32_SUB = 0x6B
 OP_I32_MUL = 0x6C
 
 INTRINSICS: Mapping[str, bytes] = {
-    "volute_intrinsic__heap_base": b"\x23" + bytes((GLOBAL_HEAP_BASE,)) + b"\x0b",
-    "volute_intrinsic__heap_end": b"\x23" + bytes((GLOBAL_HEAP_END,)) + b"\x0b",
-    "volute_intrinsic__set_heap_end": b"\x20\x00\x24"
-    + bytes((GLOBAL_HEAP_END,))
-    + b"\x0b",
-    "volute_intrinsic__free_head": b"\x23" + bytes((GLOBAL_FREE_HEAD,)) + b"\x0b",
-    "volute_intrinsic__set_free_head": b"\x20\x00\x24"
-    + bytes((GLOBAL_FREE_HEAD,))
-    + b"\x0b",
-    "volute_intrinsic__memory_size": b"\x3f\x00\x0b",
-    "volute_intrinsic__memory_grow": b"\x20\x00\x40\x00\x0b",
-    "volute_intrinsic__trap": b"\x00\x0b",
-    "volute_intrinsic__id": b"\x20\x00\x0b",
-    "volute_intrinsic__mem_copy": b"\x20\x00\x20\x01\x20\x02\xfc\x0a\x00\x00\x0b",
-    "volute_intrinsic__mem_fill": b"\x20\x00\x20\x01\x20\x02\xfc\x0b\x00\x0b",
-    "volute_intrinsic__word0": b"\x20\x00\x28\x02\x00\x0b",
-    "volute_intrinsic__word1": b"\x20\x00\x28\x02\x04\x0b",
-    "volute_intrinsic__word2": b"\x20\x00\x28\x02\x08\x0b",
-    "volute_intrinsic__store2": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x0b",
-    "volute_intrinsic__store3": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x20\x00\x20\x03\x36\x02\x08\x0b",
-    "volute_intrinsic__call_drop": b"\x20\x00\x20\x01\x11"
-    + bytes((DROP_SIG_INDEX,))
-    + b"\x00\x0b",
-    "volute_intrinsic__f32_bits": b"\x20\x00\xbc\x0b",
-    "volute_intrinsic__f64_bits": b"\x20\x00\xbd\x0b",
+    "heap_base": b"\x23" + bytes((GLOBAL_HEAP_BASE,)) + b"\x0b",
+    "heap_end": b"\x23" + bytes((GLOBAL_HEAP_END,)) + b"\x0b",
+    "set_heap_end": b"\x20\x00\x24" + bytes((GLOBAL_HEAP_END,)) + b"\x0b",
+    "free_head": b"\x23" + bytes((GLOBAL_FREE_HEAD,)) + b"\x0b",
+    "set_free_head": b"\x20\x00\x24" + bytes((GLOBAL_FREE_HEAD,)) + b"\x0b",
+    "memory_size": b"\x3f\x00\x0b",
+    "memory_grow": b"\x20\x00\x40\x00\x0b",
+    "trap": b"\x00\x0b",
+    "id": b"\x20\x00\x0b",
+    "mem_copy": b"\x20\x00\x20\x01\x20\x02\xfc\x0a\x00\x00\x0b",
+    "mem_fill": b"\x20\x00\x20\x01\x20\x02\xfc\x0b\x00\x0b",
+    "word0": b"\x20\x00\x28\x02\x00\x0b",
+    "word1": b"\x20\x00\x28\x02\x04\x0b",
+    "word2": b"\x20\x00\x28\x02\x08\x0b",
+    "store2": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x0b",
+    "store3": b"\x20\x00\x20\x01\x36\x02\x00\x20\x00\x20\x02\x36\x02\x04\x20\x00\x20\x03\x36\x02\x08\x0b",
+    "call_drop": b"\x20\x00\x20\x01\x11" + bytes((DROP_SIG_INDEX,)) + b"\x00\x0b",
+    "f32_bits": b"\x20\x00\xbc\x0b",
+    "f64_bits": b"\x20\x00\xbd\x0b",
 }
 
 SCALAR_BYTES: Mapping[mir.ValType, bytes] = {

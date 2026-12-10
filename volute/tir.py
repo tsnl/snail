@@ -413,6 +413,7 @@ class MethodDecl:
     params: tuple[tuple[str, Type], ...]
     result: Type
     noa: bool = False
+    is_intrinsic: bool = False
     link_name: str | None = None
     body: Expr | None = None
     escaped: frozenset[int] = frozenset()
@@ -1005,16 +1006,14 @@ class Elaborator:
     ) -> dict[str, ast.Def]:
         defs = unique_map(((d.name, d.loc, d) for d in def_list), "method")
         for d in defs.values():
-            is_intrinsic = (
-                is_prelude(module.name)
-                and d.link_name is not None
-                and d.link_name.startswith("volute_intrinsic__")
-            )
-            if (
-                d.link_name is not None
-                and not is_intrinsic
-                and (d.formals or has_owner_formals)
-            ):
+            if d.is_intrinsic:
+                if not is_stdlib(module.name):
+                    raise TypeCheckError(
+                        d.loc,
+                        "intrinsic-outside-stdlib",
+                        "intrinsic def is only allowed in the standard library",
+                    )
+            elif d.link_name is not None and (d.formals or has_owner_formals):
                 raise TypeCheckError(
                     d.loc,
                     "extern-signature",
@@ -1228,7 +1227,12 @@ class Elaborator:
         result = (
             UNIT if node.return_type is None else self.resolve(node.return_type, scope)
         )
-        if node.link_name is not None and node.noa and returns_extern_struct(result):
+        if (
+            node.link_name is not None
+            and not node.is_intrinsic
+            and node.noa
+            and returns_extern_struct(result)
+        ):
             raise TypeCheckError(
                 node.loc,
                 "noa-violation",
@@ -1245,6 +1249,7 @@ class Elaborator:
             params=tuple(params_map.items()),
             result=result,
             noa=node.noa,
+            is_intrinsic=node.is_intrinsic,
             link_name=node.link_name,
         )
 
@@ -3037,6 +3042,14 @@ def call_hit(
 
 def is_prelude(module_name: str) -> bool:
     return module_name == "prelude" or module_name.startswith("prelude.")
+
+
+def is_stdlib(module_name: str) -> bool:
+    return (
+        is_prelude(module_name)
+        or module_name == "std"
+        or module_name.startswith("std.")
+    )
 
 
 def is_heap_alloc(method: MethodDecl) -> bool:

@@ -317,6 +317,15 @@ struct Print
 Extern methods cannot have type parameters, and the compiler trusts their
 declared signatures (missing imports fail at instantiation).
 
+Compiler-supplied intrinsics use the parallel `intrinsic def` form (allowed
+only in the standard library namespaces `prelude` and `std`), which may take
+type parameters and binds to built-in Wasm lowering rather than a host import:
+
+```volute
+struct Mem
+  intrinsic def size_of<T: Any>() noa -> USize from "size_of"
+```
+
 Opaque host handles—backed by a Wasm `externref` table slot with ARC lifetime
 tracking—are declared as `struct extern GpuBuffer`. They have no fields or type
 parameters, cannot be constructed directly in Volute, and pass their underlying
