@@ -1768,6 +1768,10 @@ class BackendTests(unittest.TestCase):
             "iterators": ("IterationDemo", "first 1, total 60\n"),
             "traits": ("TraitDemo", "origin-ish (2, 3)\n"),
             "shapes": ("ShapeDemo", "total area 24\n"),
+            "tensor_arithmetic": (
+                "TensorDemo",
+                "28 29\n56 58\n84 87\n56 58\n143 144\n",
+            ),
         }
         assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
@@ -2450,6 +2454,79 @@ class BackendTests(unittest.TestCase):
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
                 compile_text(main_program(body, declarations))
+            self.assertEqual(raised.exception.id, id_)
+
+    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+    def test_mixed_arithmetic(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Value { number: Int32 }
+
+            impl Value: Mul<Value> =
+              type Output = Int32
+              def mul(self, other: Value) noa -> Int32 = self.number * other.number
+
+            impl Value: Mul<Bool> =
+              type Output = Bool
+              def mul(self, other: Bool) noa -> Bool = self.number != 0 and other
+
+            for<R>
+            impl Value: Add<R> =
+              type Output = R
+              def add(self, other: R) noa -> R = other
+
+            struct Mixed
+              def product<L: Mul<R>, R>(left: L, right: R) -> L::Mul<R>::Output =
+                left * right
+
+              def concrete(value: Value) noa -> Value::Mul<Value>::Output =
+                value.mul(Value { number = 3 })
+
+            trait Product<R> =
+              def apply<L: Mul<R>>(self, left: L, right: R) -> L::Mul<R>::Output =
+                left * right
+
+            struct Multiplier
+
+            for<R>
+            impl Multiplier: Product<R>
+            """)
+        body = textwrap.dedent("""\
+            var value = Value { number = 7 };
+            show(Mixed::product(value, value));
+            show(Mixed::product(value, false));
+            show(Mixed::concrete(value));
+            show(Mul<Bool>::mul(value, true));
+            show(Value::mul(value, false));
+            show(Product<Value>::apply(Multiplier {}, value, value));
+            show(Product<Bool>::apply(Multiplier {}, value, true));
+            show(value + "rhs")
+            """)
+        for arch in ("wasm32", "wasm64"):
+            with self.subTest(arch=arch):
+                self.assertEqual(
+                    run(main_program(body, declarations), arch=arch),
+                    "49\nfalse\n21\ntrue\nfalse\n49\ntrue\nrhs\n",
+                )
+
+    def test_mixed_arithmetic_diagnostics(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct V { value: Int32 }
+            impl V: Mul<V> =
+              type Output = Int32
+              def mul(self, other: V) -> Int32 = self.value * other.value
+            """)
+        additions = {
+            "impl V: Mul = def mul(self, other: V) -> V = self": "overlapping-impls",
+            "for<T> impl V: Mul<T> = type Output = V def mul(self, other: T) -> V = self": "overlapping-impls",
+            "impl V: Mul<Bool> = def mul(self, other: Bool) -> V = self": "missing-implementation",
+            "impl V: Mul<Bool> = type Output = Int32 def mul(self, other: Bool) -> V = self": "signature-mismatch",
+            "struct Ops def square<T: Mul>(x: T) -> T = x * x def first() -> V = Ops::square(V { value = 1 })": "unsatisfied-bound",
+            "trait Product<R: Display> struct Hidden struct Ops def invalid<T: Product<Hidden>>(x: T) = ()": "unsatisfied-bound",
+            'struct Ops def invalid(x: V) = x * "unsupported"': "unsatisfied-bound",
+        }
+        for extra, id_ in additions.items():
+            with self.subTest(extra=extra), self.assertRaises(UserError) as raised:
+                compile_text(main_program("()", declarations + extra))
             self.assertEqual(raised.exception.id, id_)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")

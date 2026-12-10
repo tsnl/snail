@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Literal
 
 __all__ = [
+    "ARITHMETIC_TRAITS",
     "BINARY_TRAITS",
     "BUILTIN_TYPE_NAMES",
     "FLOATS",
@@ -127,6 +128,12 @@ BINARY_TRAITS: Mapping[BinaryOperator, tuple[str, str]] = {
     "^": ("BitXor", "bit_xor"),
     "<<": ("Shl", "shl"),
     ">>": ("Shr", "shr"),
+}
+
+ARITHMETIC_TRAITS = {
+    trait: method
+    for op, (trait, method) in BINARY_TRAITS.items()
+    if op in ("+", "-", "*", "/", "%")
 }
 
 

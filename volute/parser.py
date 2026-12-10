@@ -291,6 +291,7 @@ class Builder:
                     ast.Trait(
                         loc=loc,
                         name=self._field_text(node, "name"),
+                        formals=self._formals(node.child_by_field_name("formals")),
                         supers=tuple(
                             self.build_type(s)
                             for s in node.children_by_field_name("super")
@@ -648,7 +649,17 @@ class Builder:
                 return ast.AssociatedType(
                     loc=loc,
                     owner=self.build_type(self._required(node, "owner")),
-                    trait=member if qualified is not None else None,
+                    trait=(
+                        ast.IdType(
+                            loc=loc,
+                            name=member,
+                            arguments=self._type_list(
+                                node.child_by_field_name("trait_arguments")
+                            ),
+                        )
+                        if qualified is not None
+                        else None
+                    ),
                     name=node_text(qualified) if qualified is not None else member,
                 )
             case _:

@@ -32,24 +32,34 @@ trait PartialOrd: PartialEq =
 trait Ord: PartialOrd + Eq
 
 # Binary `+`.
-trait Add =
-  def add(self, other: Self) -> Self
+trait Add<Rhs> =
+  type Output
+
+  def add(self, other: Rhs) -> Self::Output
 
 # Binary `-`.
-trait Sub =
-  def sub(self, other: Self) -> Self
+trait Sub<Rhs> =
+  type Output
+
+  def sub(self, other: Rhs) -> Self::Output
 
 # Binary `*`.
-trait Mul =
-  def mul(self, other: Self) -> Self
+trait Mul<Rhs> =
+  type Output
+
+  def mul(self, other: Rhs) -> Self::Output
 
 # Binary `/`.
-trait Div =
-  def div(self, other: Self) -> Self
+trait Div<Rhs> =
+  type Output
+
+  def div(self, other: Rhs) -> Self::Output
 
 # Binary `%`.
-trait Rem =
-  def rem(self, other: Self) -> Self
+trait Rem<Rhs> =
+  type Output
+
+  def rem(self, other: Rhs) -> Self::Output
 
 # Unary `-`.
 trait Neg =

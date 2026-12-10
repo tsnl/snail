@@ -125,6 +125,7 @@ export default grammar({
         trait: $ => seq(
             "trait",
             field("name", $.tid),
+            optional(field("formals", $.formal_list)),
             optional(seq(":", sep1(field("super", $.type), "+"))),
             optional(seq("=", repeat1(field("body",
                 choice($.def, $.abstract_def, $.associated_type_decl))))),
@@ -479,7 +480,11 @@ export default grammar({
             field("owner", choice($.id_type, $.primitive_type)),
             "::",
             field("member", $.tid),
-            optional(seq("::", field("qualified_member", $.tid))),
+            optional(seq(
+                optional(field("trait_arguments", $.type_argument_list)),
+                "::",
+                field("qualified_member", $.tid),
+            )),
         ),
 
         // Pointer types: `&T` (strong ARC), `^T` (weak), `*T` (raw C pointer).

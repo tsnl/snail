@@ -582,6 +582,16 @@
             "named": true
           }
         ]
+      },
+      "trait_arguments": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_argument_list",
+            "named": true
+          }
+        ]
       }
     }
   },
@@ -4011,6 +4021,16 @@
           },
           {
             "type": "def",
+            "named": true
+          }
+        ]
+      },
+      "formals": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "formal_list",
             "named": true
           }
         ]

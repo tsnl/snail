@@ -255,6 +255,38 @@ are synthesized by the compiler and inlined to single instructions in MIR):
   `BitOr::bit_or`, `BitXor::bit_xor`, `Shl::shl`, and `Shr::shr`.
 - Unary `-`, `!`, `~` call `Neg::neg`, `Not::not`, and `BitNot::bit_not`.
 
+The five binary arithmetic traits `Add<Rhs>`, `Sub<Rhs>`, `Mul<Rhs>`,
+`Div<Rhs>`, and `Rem<Rhs>` declare an associated `Output` type. Volute selects
+an impl by the left and right operand types. A type can implement the same
+trait for several right operand types, including a tensor multiplied by a
+scalar and a matrix multiplied by a vector.
+
+```volute
+impl Matrix2: Mul<Vector2> =
+  type Output = Vector2
+
+  def mul(self, vector: Vector2) noa -> Vector2 =
+    Vector2 { x = self.top.dot(vector), y = self.bottom.dot(vector) }
+
+struct Products
+  def product<R, L: Mul<R>>(left: L, right: R) -> L::Mul<R>::Output =
+    left * right
+```
+
+Use `L::Mul<R>::Output` to name the result for a specific pair of operands.
+`Mul::mul(left, right)` uses the same operand lookup as `left * right`.
+`Mul<R>::mul(left, right)` specifies the right operand type explicitly.
+An impl may live in the defining module of a nominal operand type, including
+the right operand. Implementing both `Matrix2: Mul<Float32>` and
+`Float32: Mul<Matrix2>` lets both multiplication orders work.
+
+A bare arithmetic impl such as `impl Vec2: Mul` takes two `Vec2` operands
+and returns `Vec2`. The bare bound `T: Mul` requires this same-type contract,
+so `def square<T: Mul>(value: T) -> T = value * value` still works. An
+explicit `impl Vec2: Mul<Vec2>` can choose any output type and uses the
+explicit bound `T: Mul<R>` in generic code. Those two impl spellings overlap
+for the same pair of operands.
+
 `derive(PartialEq, Eq)` on a `struct` or `enum` generates field-by-field (or
 case-then-fields) impls, bounding each type parameter by the derived trait.
 
@@ -424,12 +456,11 @@ import {
 
 ### Bundles and coherence
 
-Exporting a struct, enum, or trait exports its bundle (the declaration and its
-associated impls). Inherent methods belong to their type; trait impls belong to
-their trait, so a trait's methods are in scope wherever the trait is imported.
-Every `impl` must be written in the module that declares either its type or its
-trait, ensuring every module sees a consistent set of impls. Method calls only
-consider impls in scope at the call site.
+Exporting a struct, enum, or trait exports its declaration and its associated
+impls. Inherent methods are in scope wherever their type is imported, and trait
+methods are in scope wherever their trait is imported. Declare a trait impl in
+the module that defines the trait, the receiver type, or a nominal type named
+directly as a trait argument. An inherent impl belongs in its type's module.
 
 ## Compiler passes and runtime
 

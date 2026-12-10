@@ -135,6 +135,7 @@ class DataCase:
 class Trait:
     loc: Loc
     name: str
+    formals: tuple[Formal, ...] = ()
     supers: tuple[TypeNode, ...] = ()
     associated_types: tuple[AssociatedTypeDecl, ...] = ()
     body: tuple[Def, ...] = ()
@@ -392,7 +393,7 @@ class PtrType:
 class AssociatedType:
     loc: Loc
     owner: TypeNode
-    trait: str | None
+    trait: IdType | None
     name: str
 
 

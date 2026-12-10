@@ -1,0 +1,58 @@
+struct Vector2 { x: Float32, y: Float32 }
+  def scale(self, scalar: Float32) noa -> Vector2 = Vector2 { x = self.x * scalar, y = self.y * scalar }
+
+  def dot(self, other: Vector2) noa -> Float32 = self.x * other.x + self.y * other.y
+
+struct Matrix2 { top: Vector2, bottom: Vector2 }
+
+impl Matrix2: Mul =
+  def mul(self, other: Matrix2) noa -> Matrix2 =
+    var first = Vector2 { x = other.top.x, y = other.bottom.x };
+    var second = Vector2 { x = other.top.y, y = other.bottom.y };
+    Matrix2 {
+      top = Vector2 { x = self.top.dot(first), y = self.top.dot(second) },
+      bottom = Vector2 { x = self.bottom.dot(first), y = self.bottom.dot(second) },
+    }
+
+impl Matrix2: Mul<Float32> =
+  type Output = Matrix2
+
+  def mul(self, scalar: Float32) noa -> Matrix2 = Matrix2 { top = self.top.scale(scalar), bottom = self.bottom.scale(scalar) }
+
+impl Float32: Mul<Matrix2> =
+  type Output = Matrix2
+
+  def mul(self, matrix: Matrix2) noa -> Matrix2 = matrix * self
+
+impl Matrix2: Mul<Vector2> =
+  type Output = Vector2
+
+  def mul(self, vector: Vector2) noa -> Vector2 = Vector2 { x = self.top.dot(vector), y = self.bottom.dot(vector) }
+
+struct TensorDemo
+  def main() =
+    var matrix = Matrix2 { top = Vector2 { x = 2.0, y = 3.0 }, bottom = Vector2 { x = 1.0, y = 4.0 } };
+    var vector = Vector2 { x = 5.0, y = 6.0 };
+    var product = TensorDemo::multiply(matrix, vector);
+    var scaled_left = (2.0 * matrix) * vector;
+    var scaled_right = (matrix * 3.0) * vector;
+    var scaled_nested = (matrix * (1.0 + 1.0)) * vector;
+    var squared = (matrix * matrix) * vector;
+    Print::print(fmt(
+      "{} {}\n{} {}\n{} {}\n{} {}\n{} {}\n",
+      product.x,
+      product.y,
+      scaled_left.x,
+      scaled_left.y,
+      scaled_right.x,
+      scaled_right.y,
+      scaled_nested.x,
+      scaled_nested.y,
+      squared.x,
+      squared.y,
+    ))
+
+  def multiply<R, L: Mul<R>>(left: L, right: R) -> L::Mul<R>::Output = left * right
+
+struct Print
+  extern def print(text: Text) noa from "volute_runtime__print_utf8"

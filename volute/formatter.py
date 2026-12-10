@@ -163,9 +163,9 @@ class Formatter:
         supers = " + ".join(
             self.format_type(s) for s in node.children_by_field_name("super")
         )
-        head = f"trait {self.field_text(node, 'name')}" + (
-            f": {supers}" if supers else ""
-        )
+        name = self.field_text(node, "name")
+        formals = self.format_formals(node.child_by_field_name("formals"))
+        head = f"trait {name}{formals}" + (f": {supers}" if supers else "")
         body = node.children_by_field_name("body")
         if body:
             return f"{head} =\n{indent(self.format_defs(body))}"
@@ -531,7 +531,10 @@ class Formatter:
                 member = self.field_text(node, "member")
                 qualified = node.child_by_field_name("qualified_member")
                 suffix = f"::{node_text(qualified)}" if qualified is not None else ""
-                return f"{owner}::{member}{suffix}"
+                args = self.format_type_args(
+                    node.child_by_field_name("trait_arguments")
+                )
+                return f"{owner}::{member}{args}{suffix}"
             case _:
                 return (
                     f"{self.field_text(node, 'kind')}"
