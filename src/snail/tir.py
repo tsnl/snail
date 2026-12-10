@@ -25,6 +25,7 @@ __all__ = [
     "UINT8",
     "UNIT",
     "USIZE",
+    "AddrOf",
     "Array",
     "ArrayType",
     "Binary",
@@ -35,6 +36,8 @@ __all__ = [
     "Const",
     "Convert",
     "Decl",
+    "Deref",
+    "Downgrade",
     "EnumDecl",
     "EnumType",
     "Expr",
@@ -52,6 +55,7 @@ __all__ = [
     "ParamType",
     "PrimitiveType",
     "Program",
+    "PtrType",
     "RecordType",
     "Seq",
     "Set",
@@ -76,6 +80,7 @@ __all__ = [
     "map_types",
     "match_impl",
     "record_type",
+    "resolve_trait_impl",
     "substitute",
     "unify",
 ]
@@ -128,6 +133,8 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
             return fn(StructType(decl, tuple(map_types(a, fn) for a in args)))
         case EnumType(decl=decl, args=args):
             return fn(EnumType(decl, tuple(map_types(a, fn) for a in args)))
+        case PtrType(kind=kind, target=target):
+            return fn(PtrType(kind, map_types(target, fn)))
 
 
 def substitute(type_: Type, env: Mapping[ParamType, Type]) -> Type:
@@ -189,6 +196,8 @@ def unify(
             return unify(e1, e2, formals, bound, strict=strict)
         case SpanType(element=e1), SpanType(element=e2):
             return unify(e1, e2, formals, bound, strict=strict)
+        case PtrType(kind=k1, target=t1), PtrType(kind=k2, target=t2) if k1 == k2:
+            return unify(t1, t2, formals, bound, strict=strict)
         case RecordType(fields=f1), RecordType(fields=f2):
             if strict:
                 if tuple(f.name for f in f1) != tuple(f.name for f in f2):
@@ -223,6 +232,31 @@ def match_impl(
     return tuple(bound[f] for f in impl.formals)
 
 
+def resolve_trait_impl(
+    impls: tuple[ImplDecl, ...],
+    trait: TraitDecl,
+    receiver: Type,
+) -> tuple[ImplDecl, tuple[Type, ...]]:
+    """Find the concrete impl of `trait` for `receiver` during specialization."""
+
+    def implements_concrete(ty: Type, tr: TraitDecl) -> bool:
+        if tr.qualified == "prelude.Any":
+            return True
+        return any(
+            match_impl(impl, ty, implements_concrete) is not None
+            for impl in impls
+            if impl.trait is tr
+        )
+
+    for impl in impls:
+        if impl.trait is not trait:
+            continue
+        bindings = match_impl(impl, receiver, implements_concrete)
+        if bindings is not None:
+            return impl, bindings
+    raise AssertionError(f"missing impl of {trait.qualified} for {describe(receiver)}")
+
+
 def describe(type_: Type, qualified: bool = False) -> str:
     """Spell a type as source would, or qualified by module for emitted names."""
     match type_:
@@ -245,6 +279,9 @@ def describe(type_: Type, qualified: bool = False) -> str:
             return f"{name}<{spelled}>"
         case ParamType(name=name):
             return name
+        case PtrType(kind=kind, target=target):
+            prefix = PTR_PREFIXES[kind]
+            return f"{prefix}{describe(target, qualified)}"
 
 
 def fields_of(type_: Type) -> tuple[Field, ...]:
@@ -359,8 +396,14 @@ class MethodDecl:
     self_type: Type
     params: tuple[tuple[str, Type], ...]
     result: Type
+    self_ref: bool = False
     link_name: str | None = None
     body: Expr | None = None
+    escaped: frozenset[int] = frozenset()
+
+    @property
+    def self_param_type(self) -> Type:
+        return PtrType("strong", self.self_type) if self.self_ref else self.self_type
 
 
 type Decl = StructDecl | EnumDecl | TraitDecl
@@ -399,6 +442,12 @@ class EnumType:
     args: tuple[Type, ...] = ()
 
 
+@dataclass(frozen=True)
+class PtrType:
+    kind: vocab.PtrKind
+    target: Type
+
+
 @dataclass(frozen=True, eq=False)
 class ParamType:
     """A rigid type parameter; compared by identity across declarations."""
@@ -420,8 +469,11 @@ type Type = (
     | RecordType
     | StructType
     | EnumType
+    | PtrType
     | ParamType
 )
+
+PTR_PREFIXES: Mapping[vocab.PtrKind, str] = {"strong": "&", "weak": "^", "raw": "*"}
 
 BOOL = PrimitiveType("Bool")
 INT32 = PrimitiveType("Int32")
@@ -502,9 +554,27 @@ class Unreachable:
 
 @dataclass(frozen=True)
 class Set:
-    target: Local | FieldExpr | Index
+    target: Local | FieldExpr | Index | Deref
     value: Expr
     type: Type = field(default=UNIT, init=False)
+
+
+@dataclass(frozen=True)
+class AddrOf:
+    operand: Expr
+    type: PtrType
+
+
+@dataclass(frozen=True)
+class Downgrade:
+    operand: Expr
+    type: PtrType
+
+
+@dataclass(frozen=True)
+class Deref:
+    operand: Expr
+    type: Type
 
 
 @dataclass(frozen=True)
@@ -604,7 +674,17 @@ class TraitCall:
     type: Type
 
 
-type ViewKind = Literal["utf8", "concat", "len", "span", "subspan"]
+type ViewKind = Literal[
+    "utf8",
+    "concat",
+    "len",
+    "span",
+    "subspan",
+    "upgrade",
+    "raw",
+    "offset",
+    "addr",
+]
 
 
 @dataclass(frozen=True)
@@ -626,6 +706,9 @@ type Expr = (
     | Jump
     | Unreachable
     | Set
+    | AddrOf
+    | Downgrade
+    | Deref
     | FieldExpr
     | Tag
     | CaseField
@@ -899,7 +982,7 @@ class Elaborator:
                         "missing-implementation",
                         f"this impl does not define {m_name}",
                     )
-        scope = {**module.visible, **{f.name: f for f in formals}}
+        scope = type_scope(module, formals)
         target = self._resolve(node.type, scope, check_bounds=False)
         used = free_params(target)
         for formal, f_node in zip(formals, node.formals, strict=True):
@@ -916,44 +999,18 @@ class Elaborator:
         for impl, node in self.impl_nodes:
             self._check_type_bounds(impl.target, node.type.loc)
         for decl, node in self.structs:
-            scope = {**decl.module.visible, **{f.name: f for f in decl.formals}}
-            decl.fields = unique_map(
-                (
-                    (
-                        f.declaration.name,
-                        f.loc,
-                        self.resolve(f.declaration.type, scope),
-                    )
-                    for f in node.field_list
-                ),
-                "field",
+            decl.fields = self._resolve_fields(
+                node.field_list, type_scope(decl.module, decl.formals)
             )
         for decl, node in self.enums:
-            scope = {**decl.module.visible, **{f.name: f for f in decl.formals}}
+            scope = type_scope(decl.module, decl.formals)
             cases = unique_map(((c.name, c.loc, c) for c in node.cases), "case")
             decl.cases = {
-                c.name: CaseDecl(
-                    c.name,
-                    tag,
-                    unique_map(
-                        (
-                            (
-                                f.declaration.name,
-                                f.loc,
-                                self.resolve(f.declaration.type, scope),
-                            )
-                            for f in c.fields
-                        ),
-                        "field",
-                    ),
-                )
+                c.name: CaseDecl(c.name, tag, self._resolve_fields(c.fields, scope))
                 for tag, c in enumerate(cases.values())
             }
         for trait, node in self.traits:
-            scope: dict[str, Type | Decl] = {
-                **trait.module.visible,
-                "Self": trait.self_param,
-            }
+            scope = type_scope(trait.module, self_type=trait.self_param)
             for d in node.body:
                 method = self._resolve_method(
                     d, trait.module, trait, trait.self_param, scope, frozenset()
@@ -962,11 +1019,7 @@ class Elaborator:
                 self.ast_defs[method] = d
         for impl, node in self.impl_nodes:
             outer = frozenset(f.name for f in impl.formals)
-            scope = {
-                **impl.module.visible,
-                **{f.name: f for f in impl.formals},
-                "Self": impl.target,
-            }
+            scope = type_scope(impl.module, impl.formals, impl.target)
             for d in node.def_list:
                 method = self._resolve_method(
                     d, impl.module, impl, impl.target, scope, outer
@@ -999,6 +1052,17 @@ class Elaborator:
                             f" but not {sup.name}, which it requires",
                         )
             self._register_impl(impl, registered)
+
+    def _resolve_fields(
+        self, fields: tuple[ast.Field, ...], scope: Mapping[str, Type | Decl]
+    ) -> dict[str, Type]:
+        return unique_map(
+            (
+                (f.declaration.name, f.loc, self.resolve(f.declaration.type, scope))
+                for f in fields
+            ),
+            "field",
+        )
 
     def _register_impl(self, later: ImplDecl, registered: list[ImplDecl]) -> None:
         """Insert `later` into the coherent impl table, rejecting overlaps on entry."""
@@ -1059,6 +1123,7 @@ class Elaborator:
             self_type=self_type,
             params=tuple(params_map.items()),
             result=result,
+            self_ref=node.self_ref,
             link_name=node.link_name,
         )
 
@@ -1071,6 +1136,7 @@ class Elaborator:
         assert impl.trait is not None
         ok = (
             written.has_self == required.has_self
+            and written.self_ref == required.self_ref
             and len(written.formals) == len(required.formals)
             and len(written.params) == len(required.params)
             and all(
@@ -1109,24 +1175,23 @@ class Elaborator:
                 continue
             owner = method.owner
             outer_formals = owner.formals if isinstance(owner, ImplDecl) else ()
-            types: dict[str, Type | Decl] = {
-                **method.module.visible,
-                **{f.name: f for f in outer_formals},
-                "Self": method.self_type,
-                **{f.name: f for f in method.formals},
-            }
+            types = type_scope(
+                method.module, (*outer_formals, *method.formals), method.self_type
+            )
             ids = count()
             values: dict[str, Expr] = {}
             if method.has_self:
-                self_local = Local(next(ids), "self", method.self_type)
-                if isinstance(method.self_type, StructType):
-                    for idx, f in enumerate(fields_of(method.self_type)):
-                        values[f.name] = FieldExpr(self_local, idx, f.type)
+                self_local = Local(next(ids), "self", method.self_param_type)
+                bare_recv = auto_deref(self_local)
+                if isinstance(bare_recv.type, StructType):
+                    for idx, f in enumerate(fields_of(bare_recv.type)):
+                        values[f.name] = FieldExpr(bare_recv, idx, f.type)
                 values["self"] = self_local
             for p_name, p_type in method.params:
                 values[p_name] = Local(next(ids), p_name, p_type)
             body_el = BodyElaborator(self, method.module, types, values, ids)
             method.body = body_el.check(ast_def.body, method.result)
+            method.escaped = frozenset(body_el.escaped)
         for impl, decl in self.derived_eq:
             self._elaborate_derived_eq(impl, decl)
 
@@ -1175,10 +1240,7 @@ class Elaborator:
                 body = case_exprs[0][1]
             else:
                 tag_local = body_el.fresh_local("tag", INT32)
-                chain = case_exprs[-1][1]
-                for tag, expr in reversed(case_exprs[:-1]):
-                    cond = Binary("==", tag_local, Const(tag, INT32), BOOL)
-                    chain = If(cond, expr, chain, BOOL)
+                chain = tag_switch(tag_local, case_exprs, BOOL)
                 same_tag = Binary("==", tag_local, Tag(other_local), BOOL)
                 body = Var(
                     tag_local,
@@ -1187,6 +1249,7 @@ class Elaborator:
                     BOOL,
                 )
         impl.methods["eq"].body = body
+        impl.methods["eq"].escaped = frozenset(body_el.escaped)
 
     def resolve_entry(self, entry: str) -> MethodDecl:
         module = self.modules[self.program.entry]
@@ -1251,6 +1314,10 @@ class Elaborator:
                     "field",
                 )
                 return record_type(resolved)
+            case ast.PtrType(kind=kind, target=target):
+                return PtrType(
+                    kind, self._resolve(target, scope, check_bounds=check_bounds)
+                )
             case ast.IdType(name=name, arguments=arguments):
                 if name not in scope:
                     raise TypeCheckError(
@@ -1354,7 +1421,7 @@ class Elaborator:
         module: Module,
         only: TraitDecl | None = None,
     ) -> LookupHit | None:
-        views = builtin_views(receiver)
+        views = builtin_views(receiver, self.prelude_enum("Option"))
         own: tuple[LookupHit, ...] = (
             (views[name],) if name in views and only is None else ()
         )
@@ -1403,6 +1470,11 @@ class Elaborator:
         assert isinstance(decl, TraitDecl)
         return decl
 
+    def prelude_enum(self, name: str) -> EnumDecl:
+        decl = self.modules["prelude"].visible[name]
+        assert isinstance(decl, EnumDecl)
+        return decl
+
 
 @dataclass(frozen=True)
 class ResolvedCall:
@@ -1437,7 +1509,7 @@ def hit_place(hit: LookupHit) -> str:
             return "builtin"
 
 
-def builtin_views(receiver: Type) -> Mapping[str, ViewHit]:
+def builtin_views(receiver: Type, option_decl: EnumDecl) -> Mapping[str, ViewHit]:
     match receiver:
         case PrimitiveType(name="Text"):
             return {
@@ -1449,10 +1521,26 @@ def builtin_views(receiver: Type) -> Mapping[str, ViewHit]:
                 "len": ViewHit("len", (), USIZE),
                 "span": ViewHit("span", (), SpanType(element)),
             }
-        case SpanType():
+        case SpanType(element=element):
             return {
                 "len": ViewHit("len", (), USIZE),
                 "subspan": ViewHit("subspan", (USIZE, USIZE), receiver),
+                "raw": ViewHit("raw", (), PtrType("raw", element)),
+            }
+        case PtrType(kind="strong", target=target):
+            return {
+                "raw": ViewHit("raw", (), PtrType("raw", target)),
+            }
+        case PtrType(kind="weak", target=target):
+            return {
+                "upgrade": ViewHit(
+                    "upgrade", (), EnumType(option_decl, (PtrType("strong", target),))
+                ),
+            }
+        case PtrType(kind="raw"):
+            return {
+                "offset": ViewHit("offset", (INT32,), receiver),
+                "addr": ViewHit("addr", (), USIZE),
             }
         case _:
             return {}
@@ -1477,6 +1565,15 @@ class BodyElaborator:
     values: Mapping[str, Expr]
     ids: Iterator[int]
     loop_frame: LoopFrame | None = None
+    escaped: set[int] = field(default_factory=set)
+
+    def mark_escaped(self, expr: Expr) -> None:
+        if (local_id := place_root_local(expr)) is not None:
+            self.escaped.add(local_id)
+
+    def make_addr_of(self, operand: Expr) -> AddrOf:
+        self.mark_escaped(operand)
+        return AddrOf(operand, PtrType("strong", operand.type))
 
     def fresh_local(self, name: str, ty: Type) -> Local:
         return Local(next(self.ids), name, ty)
@@ -1535,7 +1632,7 @@ class BodyElaborator:
             case ast.IfExpr():
                 return self.if_expr(node, expected)
             case ast.UnaryExpr():
-                return self.unary(node)
+                return self.unary(node, expected)
             case ast.BinaryExpr():
                 return self.binary(node)
             case ast.ConversionExpr():
@@ -1558,13 +1655,28 @@ class BodyElaborator:
                 return self.index(node)
             case ast.MethodCallExpr():
                 receiver = self.expr(node.receiver)
-                return self.call(receiver.type, receiver, node, expected)
+                return self._lookup_and_call(
+                    receiver.type,
+                    receiver,
+                    node.method,
+                    node.type_arguments,
+                    node.arguments,
+                    expected,
+                    node.loc,
+                )
             case ast.StaticMethodCallExpr():
                 named = self.types.get(node.receiver.name)
                 if isinstance(named, TraitDecl):
                     return self.call_through(named, node, expected)
-                owner = self.resolve(node.receiver)
-                return self.call(owner, None, node, expected)
+                return self._lookup_and_call(
+                    self.resolve(node.receiver),
+                    None,
+                    node.method,
+                    node.type_arguments,
+                    node.arguments,
+                    expected,
+                    node.loc,
+                )
 
     def literal(self, value: int | float, expected: Type | None, loc: Loc) -> Const:
         if isinstance(value, float):
@@ -1670,20 +1782,49 @@ class BodyElaborator:
                         f"{name!r} is not a local here: a field is set as"
                         f" `self.{name} <- ...`",
                     )
-                target: Local | FieldExpr | Index = found
+                target: Local | FieldExpr | Index | Deref = found
             case ast.DotExpr() as dot:
                 target = self.dot(dot)
             case ast.IndexExpr() as idx:
                 target = self.index(idx)
+            case ast.UnaryExpr(operator="*", operand=op):
+                target = self.deref(op, node.target.loc)
             case _:
                 raise TypeCheckError(
                     node.target.loc,
                     "not-assignable",
-                    "only a local, a field or an element can be set",
+                    "only a local, a field, an element or a dereference can be set",
                 )
         return Set(target, self.check(node.value, target.type))
 
-    def unary(self, node: ast.UnaryExpr) -> Unary:
+    def deref(self, operand_node: ast.ExprNode, loc: Loc) -> Deref:
+        operand = self.expr(operand_node)
+        if (target := deref_target(operand.type)) is not None:
+            return Deref(operand, target)
+        raise undefined("*", operand.type, loc)
+
+    def unary(self, node: ast.UnaryExpr, expected: Type | None = None) -> Expr:
+        if node.operator == "&":
+            inner_expected = (
+                expected.target
+                if isinstance(expected, PtrType) and expected.kind == "strong"
+                else None
+            )
+            return self.make_addr_of(self.expr(node.operand, inner_expected))
+        if node.operator == "^":
+            inner_expected = (
+                PtrType("strong", expected.target)
+                if isinstance(expected, PtrType) and expected.kind == "weak"
+                else None
+            )
+            operand = self.expr(node.operand, inner_expected)
+            if not (
+                isinstance(operand.type, PtrType) and operand.type.kind == "strong"
+            ):
+                raise undefined("^", operand.type, node.loc)
+            return Downgrade(operand, PtrType("weak", operand.type.target))
+        if node.operator == "*":
+            return self.deref(node.operand, node.loc)
         operand = self.expr(node.operand)
         result = (
             vocab.unary_result(node.operator, operand.type.name)
@@ -1740,18 +1881,18 @@ class BodyElaborator:
             rhs = self.check(right, left.type) if isinstance(right, ast.Expr) else right
             return Binary(op, left, rhs, PrimitiveType(prim))
         hit = self.elaborator.lookup(
-            left.type, "eq" if op == "==" else "ne", loc, self.module
+            left.type,
+            "eq" if op == "==" else "ne",
+            loc,
+            self.module,
+            self.elaborator.prelude_trait("PartialEq"),
         )
         if hit is None:
             raise undefined(op, left.type, loc)
         if isinstance(right, ast.Expr):
             return self._finish_call(hit, left.type, left, (), (right,), BOOL, loc)
-        if isinstance(hit, ResolvedCall):
-            return Call(hit.method, hit.impl, hit.impl_args, (), left, (right,), BOOL)
-        assert isinstance(hit, BoundCall)
-        return TraitCall(
-            hit.trait, hit.method.name, left.type, (), left, (right,), BOOL
-        )
+        assert isinstance(hit, ResolvedCall | BoundCall)
+        return call_hit(hit, left.type, (), left, (right,), BOOL)
 
     def conversion(self, node: ast.ConversionExpr) -> Convert:
         value = self.expr(node.value)
@@ -1813,39 +1954,44 @@ class BodyElaborator:
                     f"{what} expects {len(formals)} type arguments",
                 )
             type_args = tuple(self.resolve(a) for a in explicit)
-            self.elaborator.check_bounds(formals, type_args, loc)
-            env = dict(zip(formals, type_args, strict=True))
-            checked = tuple(
+            lowered: tuple[Expr, ...] | None = None
+        else:
+            formal_set = frozenset(formals)
+            bound: Mapping[ParamType, Type] = (
+                unify(result, expected, formal_set, {}, strict=False) or {}
+                if expected is not None
+                else {}
+            )
+            inferred: list[Expr] = []
+            for param, arg in zip(params, args, strict=True):
+                known = free_params(param) & formal_set <= bound.keys()
+                hint = substitute(param, bound) if known else None
+                value = self.expr(arg, hint)
+                bound = (
+                    unify(param, value.type, formal_set, bound, strict=False) or bound
+                )
+                inferred.append(value)
+            missing = tuple(f.name for f in formals if f not in bound)
+            if missing:
+                raise TypeCheckError(
+                    loc,
+                    "cannot-infer",
+                    f"cannot infer {', '.join(missing)}; write the type arguments",
+                )
+            type_args = tuple(bound[f] for f in formals)
+            lowered = tuple(inferred)
+        self.elaborator.check_bounds(formals, type_args, loc)
+        env = dict(zip(formals, type_args, strict=True))
+        checked = (
+            tuple(
                 self.check(a, substitute(p, env))
                 for a, p in zip(args, params, strict=True)
             )
-            return type_args, checked, substitute(result, env)
-        formal_set = frozenset(formals)
-        bound: Mapping[ParamType, Type] = (
-            unify(result, expected, formal_set, {}, strict=False) or {}
-            if expected is not None
-            else {}
-        )
-        lowered: list[Expr] = []
-        for param, arg in zip(params, args, strict=True):
-            known = free_params(param) & formal_set <= bound.keys()
-            hint = substitute(param, bound) if known else None
-            value = self.expr(arg, hint)
-            bound = unify(param, value.type, formal_set, bound, strict=False) or bound
-            lowered.append(value)
-        missing = tuple(f.name for f in formals if f not in bound)
-        if missing:
-            raise TypeCheckError(
-                loc,
-                "cannot-infer",
-                f"cannot infer {', '.join(missing)}; write the type arguments",
+            if lowered is None
+            else tuple(
+                self.coerce(v, substitute(p, env), a.loc)
+                for a, v, p in zip(args, lowered, params, strict=True)
             )
-        type_args = tuple(bound[f] for f in formals)
-        self.elaborator.check_bounds(formals, type_args, loc)
-        env = dict(zip(formals, type_args, strict=True))
-        checked = tuple(
-            self.coerce(v, substitute(p, env), a.loc)
-            for a, v, p in zip(args, lowered, params, strict=True)
         )
         return type_args, checked, substitute(result, env)
 
@@ -1962,12 +2108,12 @@ class BodyElaborator:
         return Build(fields, tag, ty)
 
     def dot(self, node: ast.DotExpr) -> FieldExpr:
-        receiver = self.expr(node.receiver)
+        receiver = auto_deref(self.expr(node.receiver))
         index, f = member_field(receiver.type, node)
         return FieldExpr(receiver, index, f.type)
 
     def index(self, node: ast.IndexExpr) -> Index:
-        receiver = self.expr(node.receiver)
+        receiver = auto_deref(self.expr(node.receiver))
         index = self.check(node.index, USIZE)
         element = element_type(receiver.type, node.loc)
         return Index(receiver, index, element)
@@ -1997,23 +2143,6 @@ class BodyElaborator:
             trait,
         )
 
-    def call(
-        self,
-        owner: Type,
-        receiver: Expr | None,
-        node: ast.MethodCallExpr | ast.StaticMethodCallExpr,
-        expected: Type | None,
-    ) -> Expr:
-        return self._lookup_and_call(
-            owner,
-            receiver,
-            node.method,
-            node.type_arguments,
-            node.arguments,
-            expected,
-            node.loc,
-        )
-
     def _lookup_and_call(
         self,
         owner: Type,
@@ -2025,14 +2154,44 @@ class BodyElaborator:
         loc: Loc,
         only: TraitDecl | None = None,
     ) -> Expr:
-        hit = self.elaborator.lookup(owner, name, loc, self.module, only)
-        if hit is None:
+        resolved = self._resolve_receiver(owner, receiver, name, loc, only)
+        if resolved is None:
             raise TypeCheckError(
                 loc, "missing-method", f"{describe(owner)} has no method {name!r}"
             )
+        hit, hit_owner, hit_recv = resolved
         return self._finish_call(
-            hit, owner, receiver, type_args, arguments, expected, loc
+            hit, hit_owner, hit_recv, type_args, arguments, expected, loc
         )
+
+    def _resolve_receiver(
+        self,
+        owner: Type,
+        receiver: Expr | None,
+        name: str,
+        loc: Loc,
+        only: TraitDecl | None,
+    ) -> tuple[LookupHit, Type, Expr | None] | None:
+        hit = self.elaborator.lookup(owner, name, loc, self.module, only)
+        if hit is not None:
+            if receiver is not None and needs_self_ref(hit):
+                receiver = self.make_addr_of(receiver)
+            return hit, owner, receiver
+        if receiver is None:
+            return None
+        cur_recv, cur_owner = receiver, owner
+        while (inner := deref_target(cur_owner)) is not None:
+            inner_hit = self.elaborator.lookup(inner, name, loc, self.module, only)
+            if inner_hit is not None:
+                if needs_self_ref(inner_hit):
+                    if isinstance(cur_owner, PtrType) and cur_owner.kind == "raw":
+                        cur_recv = self.make_addr_of(Deref(cur_recv, inner))
+                else:
+                    cur_recv = Deref(cur_recv, inner)
+                return inner_hit, inner, cur_recv
+            cur_recv = Deref(cur_recv, inner)
+            cur_owner = inner
+        return None
 
     def _finish_call(
         self,
@@ -2054,6 +2213,8 @@ class BodyElaborator:
             checked = tuple(
                 self.check(a, p) for a, p in zip(arguments, hit.params, strict=True)
             )
+            if hit.kind == "span":
+                self.mark_escaped(receiver)
             return ViewCall(hit.kind, receiver, checked, hit.result)
         method = hit.method
         if method.has_self != (receiver is not None):
@@ -2096,13 +2257,7 @@ class BodyElaborator:
             loc,
             method.name,
         )
-        if isinstance(hit, ResolvedCall):
-            return Call(
-                method, hit.impl, hit.impl_args, m_args, receiver, checked, res_type
-            )
-        return TraitCall(
-            hit.trait, method.name, owner, m_args, receiver, checked, res_type
-        )
+        return call_hit(hit, owner, m_args, receiver, checked, res_type)
 
     #
     # Pattern compilation directly into a `tir.Expr` decision tree
@@ -2238,10 +2393,7 @@ class BodyElaborator:
                     if len(branches) == 1:
                         return branches[0][1]
                     tag_local = self.fresh_local("tag", INT32)
-                    chain = branches[-1][1]
-                    for tag, branch in reversed(branches[:-1]):
-                        cond = Binary("==", tag_local, Const(tag, INT32), BOOL)
-                        chain = If(cond, branch, chain, result_type)
+                    chain = tag_switch(tag_local, branches, result_type)
                     return Var(tag_local, Tag(occ_c), chain, result_type)
                 case PrimitiveType(name="Bool"):
                     t_rows = filter_rows(
@@ -2433,6 +2585,79 @@ def specialize_row(
 #
 # Shared helpers
 #
+
+
+def type_scope(
+    module: Module,
+    formals: Iterable[ParamType] = (),
+    self_type: Type | None = None,
+) -> dict[str, Type | Decl]:
+    scope: dict[str, Type | Decl] = {**module.visible, **{f.name: f for f in formals}}
+    if self_type is not None:
+        scope["Self"] = self_type
+    return scope
+
+
+def deref_target(type_: Type) -> Type | None:
+    if isinstance(type_, PtrType) and type_.kind in ("strong", "raw"):
+        return type_.target
+    return None
+
+
+def auto_deref(expr: Expr) -> Expr:
+    while (target := deref_target(expr.type)) is not None:
+        expr = Deref(expr, target)
+    return expr
+
+
+def tag_switch(
+    tag_local: Local, branches: list[tuple[int, Expr]], result_type: Type
+) -> Expr:
+    chain = branches[-1][1]
+    for tag, branch in reversed(branches[:-1]):
+        cond = Binary("==", tag_local, Const(tag, INT32), BOOL)
+        chain = If(cond, branch, chain, result_type)
+    return chain
+
+
+def call_hit(
+    hit: ResolvedCall | BoundCall,
+    owner: Type,
+    method_args: tuple[Type, ...],
+    receiver: Expr | None,
+    arguments: tuple[Expr, ...],
+    res_type: Type,
+) -> Call | TraitCall:
+    if isinstance(hit, ResolvedCall):
+        return Call(
+            hit.method,
+            hit.impl,
+            hit.impl_args,
+            method_args,
+            receiver,
+            arguments,
+            res_type,
+        )
+    return TraitCall(
+        hit.trait, hit.method.name, owner, method_args, receiver, arguments, res_type
+    )
+
+
+def needs_self_ref(hit: LookupHit) -> bool:
+    return isinstance(hit, ResolvedCall | BoundCall) and hit.method.self_ref
+
+
+def place_root_local(expr: Expr) -> int | None:
+    while True:
+        match expr:
+            case Local(id=local_id):
+                return local_id
+            case FieldExpr(receiver=r):
+                expr = r
+            case Index(receiver=r) if isinstance(r.type, ArrayType):
+                expr = r
+            case _:
+                return None
 
 
 def unique_map[T](items: Iterable[tuple[str, Loc, T]], what: str) -> dict[str, T]:

@@ -58,6 +58,7 @@ __all__ = [
     "PatternNode",
     "PrimitiveType",
     "Program",
+    "PtrType",
     "RecordExpr",
     "RecordField",
     "RecordType",
@@ -181,6 +182,7 @@ class Field(BaseNode):
 class Def(BaseNode):
     link_name: str | None = None
     has_self: bool = False
+    self_ref: bool = False
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     params_trailing_comma: bool = False
@@ -444,11 +446,17 @@ class ArrayType(Type):
 
 
 @dataclass(frozen=True, kw_only=True)
+class PtrType(Type):
+    kind: vocab.PtrKind
+    target: TypeNode
+
+
+@dataclass(frozen=True, kw_only=True)
 class Const(BaseNode):
     value: int
 
 
-type TypeNode = RecordType | IdType | PrimitiveType | ArrayType
+type TypeNode = RecordType | IdType | PrimitiveType | ArrayType | PtrType
 
 
 @dataclass(frozen=True, kw_only=True)

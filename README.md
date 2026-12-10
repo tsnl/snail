@@ -16,9 +16,9 @@ every construct to be a feature introduced in Python 3.14.
 
 ## Compile and run
 
-Node 22+ (with WasmGC support) runs compiled NodeJS bundles; no external Wasm
-assembler or optimizer is required. The compiler takes a source file and the
-struct containing a zero-argument static `main` method:
+Node 22+ runs compiled NodeJS bundles on standard Wasm32 linear memory; no
+external Wasm assembler or optimizer is required. The compiler takes a source
+file and the struct containing a zero-argument static `main` method:
 
 ```sh
 uv run snail build examples/hello_world.snail HelloWorld
@@ -85,8 +85,8 @@ There are no trait objects: every call is resolved when the caller is
 specialized.
 
 An enum is one of its cases, each with fields of its own, named as a struct's
-are: `enum List<T: Any> = Nil | Cons { head: T, tail: List<T> }`. There are no
-tuples. A case is written with its enum, `List.Cons { head = 1, tail = List.Nil }`,
+are: `enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }`. There are no
+tuples. A case is written with its enum, `List.Cons { head = 1, tail = &List.Nil }`,
 in expressions and in `match` arms, which test literals, cases
 (`List.Cons { head, tail }`), struct fields (`Point { x, y = 0 }`) and record
 fields (`{ x, y = 0 }`) and bind names. A field a pattern does not name is not
@@ -142,17 +142,27 @@ var big_value =
 big_value
 ```
 
-`target <- value` sets a local, a field or an element, as in `n <- n + 1`,
-`p.x <- 0`, `a[i] <- v` or `line.points[i].x <- 0`, and answers `Unit`. `<-` is
-the loosest operator, and the value it sets may end in an `if` or a `match`:
-`best <- if a > b then a else b`. Its target is any operand, checked to
-be a local, a field or an element, so `a <- b <- c`, which sets `a <- b`, is an
-error, and `<-` is one token wherever an operator may stand: `n < -1`, with a
-space, compares.
+`target <- value` sets a local, a field, an element or a dereference, as in
+`n <- n + 1`, `p.x <- 0`, `a[i] <- v`, `*r <- 0` or `line.points[i].x <- 0`,
+and answers `Unit`. `<-` is the loosest operator, and the value it sets may end
+in an `if` or a `match`: `best <- if a > b then a else b`. Its target is any
+operand, checked to be a local, a field, an element or a dereference, so
+`a <- b <- c`, which sets `a <- b`, is an error, and `<-` is one token wherever
+an operator may stand: `n < -1`, with a space, compares.
 
-Structs, records and arrays are references: after `var q = p; q.x <- 0;`, `p.x`
-is 0 too. A span writes to the array it views, and its count is checked when it
-writes as when it reads. A field is set through `self`, as `self.x <- 0`, not by
+Structs, records, enums and fixed arrays are densely packed value types in
+linear memory: `var q = p; q.x <- 0;` leaves `p.x` unchanged, and a type that
+holds itself directly has infinite size. Three pointer types provide shared and
+raw indirection: `&T` is a strong reference-counted fat pointer `(data, ctrl)`
+supporting interior pointers (`&p.x`, `&a[i]`) that retain the root allocation;
+`^T` is a weak pointer (`^p`) whose `.upgrade()` returns `Option<&T>`; `*T` is
+a raw uncounted pointer (`p.raw()`, `s.raw()`, `.offset(n)`, `.addr()`). Taking
+the address or span of a local promotes it to an ARC heap allocation. `.` and
+`[]` auto-dereference `&T` and `*T`; a method declared `def f(&self, ...)`
+receives `&Self` and auto-promotes a local value receiver. The coalescing
+free-list heap allocator lives in `prelude.snail` (`Heap`) and is verified by
+the compiler never to allocate; the runtime reports any leaked allocations
+after `main` returns. A field is set through `self`, as `self.x <- 0`, not by
 its bare name.
 
 Parameters and fields state their types. A `var` may leave its type to be
@@ -223,22 +233,24 @@ fails on an import the runtime does not supply.
 same array, and traps unless they are all within `s`. Indexing a span checks
 its count. Both have `len()`; spans compare with `==`.
 
-`Text` wraps a span of its UTF-8 bytes, `[]UInt8`, which `text.utf8()` returns
-without copying, so a byte set through that span changes the text. A string literal's escapes are `\n`, `\r`, `\t`, `\0`, `\\`,
-`\"`, and `\u{1F40C}` for the Unicode scalar value in the braces; any other is an
-error. The JS runtime reads a text through exported length and byte
-accessors, since GC arrays are opaque to JavaScript.
+`Text` is an immutable UTF-8 span, `[]UInt8`, whose literals live in static data
+with zero heap allocation (`ctrl = 0`); `text.utf8()` views its bytes without
+copying, and writing through a `Text`'s bytes traps. A string literal's escapes are
+`\n`, `\r`, `\t`, `\0`, `\\`, `\"`, and `\u{1F40C}` for the Unicode scalar value
+in the braces; any other is an error. The JS runtime reads and writes UTF-8
+directly over exported linear memory.
 
 ## Compiler passes
 
 - `parser.py` parses a module graph (including `prelude.snail`) into the
   immutable `ast.Program` of `ast.py` from Tree-sitter's parse trees.
 - `tir.py` defines the typed IR and `elaborate()`s `ast.Program -> tir.Program`,
-  resolving every module, declaration, bound, impl, capture, and pattern
+  resolving every module, declaration, bound, impl, escape set, and pattern
   decision tree once.
-- `wasm.py` lowers `tir.Program` directly to a WasmGC `.wasm` binary,
-  monomorphizing reachable methods from `entry.main` and erasing zero-size
-  types.
+- `wasm.py` lowers `tir.Program` directly to a Wasm32 linear-memory `.wasm`
+  binary with densely packed value layouts, a shadow stack, ARC
+  retain/release/drop glue, and leak exports (using `prelude.Heap` for
+  allocation).
 - `dist.py` writes the bundle and runs it on NodeJS or serves it to a browser.
 
 Run `make test` (or `uv run pytest tests/`). Backend execution tests require

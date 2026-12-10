@@ -635,9 +635,9 @@ class ParserTests(unittest.TestCase):
                 4,
                 "invalid syntax",
             ),
-            "struct A\nimpl A =\n  def f() =\n    if true && false then 1 else 2": (
+            "struct A\nimpl A =\n  def f() =\n    if true || false then 1 else 2": (
                 4,
-                "unexpected &",
+                "unexpected |",
             ),
             "struct A\nimpl A =\n  def f() = A.g(1": (
                 3,
@@ -795,6 +795,28 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn(str(bad), result.stderr)
             self.assertNotIn("Traceback", result.stderr)
+
+    def test_pointer_types_and_operators(self) -> None:
+        file = parse_text(
+            textwrap.dedent("""\
+            struct Node { value: Int32, next: Option<&Node>, parent: ^Node, raw: *Int32 }
+            impl Node =
+              def bump(&self, by: Int32) = *(&self.value) <- value + by
+              def weak(&self) -> ^Node = ^self
+            """)
+        )
+        node = expect(file.definitions[0], ast.Struct)
+        fields = {f.declaration.name: f.declaration.type for f in node.field_list}
+        opt = expect(fields["next"], ast.IdType)
+        self.assertEqual(expect(opt.arguments[0], ast.PtrType).kind, "strong")
+        self.assertEqual(expect(fields["parent"], ast.PtrType).kind, "weak")
+        self.assertEqual(expect(fields["raw"], ast.PtrType).kind, "raw")
+        impl = expect(file.definitions[1], ast.Impl)
+        self.assertTrue(impl.def_list[0].has_self)
+        self.assertTrue(impl.def_list[0].self_ref)
+        assign = expect(impl.def_list[0].body, ast.AssignExpr)
+        self.assertEqual(expect(assign.target, ast.UnaryExpr).operator, "*")
+        self.assertEqual(expect(impl.def_list[1].body, ast.UnaryExpr).operator, "^")
 
 
 #

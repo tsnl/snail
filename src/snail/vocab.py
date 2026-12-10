@@ -16,6 +16,7 @@ __all__ = [
     "BinaryOperator",
     "OptLevel",
     "PrimitiveType",
+    "PtrKind",
     "Target",
     "UnaryOperator",
     "binary_result",
@@ -50,7 +51,9 @@ type PrimitiveType = Literal[
     "Never",
 ]
 
-type UnaryOperator = Literal["+", "-", "!", "~"]
+type UnaryOperator = Literal["+", "-", "!", "~", "&", "^", "*"]
+
+type PtrKind = Literal["strong", "weak", "raw"]
 
 type BinaryOperator = Literal[
     "or",

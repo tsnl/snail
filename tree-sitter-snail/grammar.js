@@ -261,7 +261,7 @@ export default grammar({
 
         _unary_expr: $ => choice($._closed_expr, $.unary_expr),
         unary_expr: $ => seq(
-            field("operator", choice("+", "-", "!", "~")),
+            field("operator", choice("+", "-", "!", "~", "&", "^", "*")),
             field("operand", $._unary_expr),
         ),
 
@@ -479,7 +479,13 @@ export default grammar({
         //
 
         type: $ => choice(
-            $.id_type, $.primitive_type, $.record_type, $.array_type,
+            $.id_type, $.primitive_type, $.record_type, $.array_type, $.ptr_type,
+        ),
+
+        // Pointer types: `&T` (strong ARC), `^T` (weak), `*T` (raw C pointer).
+        ptr_type: $ => seq(
+            field("kind", choice("&", "^", "*")),
+            field("target", $.type),
         ),
 
         record_type: $ => seq("{", comma($.param), "}"),
@@ -542,10 +548,16 @@ export default grammar({
         type_argument_list: $ => seq("<", comma1(field("type", $.type)), ">"),
 
         param_list: $ => choice($.self_param_list, $.plain_param_list),
-        self_param_list: $ => seq("(", field("self", "self"), optional(choice(
-            field("trailing_comma", ","),
-            seq(",", comma1($.param)),
-        )), ")"),
+        self_param_list: $ => seq(
+            "(",
+            optional(field("self_ref", "&")),
+            field("self", "self"),
+            optional(choice(
+                field("trailing_comma", ","),
+                seq(",", comma1($.param)),
+            )),
+            ")",
+        ),
         plain_param_list: $ => seq("(", comma($.param), ")"),
         param: $ => seq(
             field("name", $.lid),

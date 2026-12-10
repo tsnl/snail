@@ -132,10 +132,11 @@ def optimize(wasm_path: Path, level: vocab.OptLevel, loc: Loc | None) -> None:
 
 START = textwrap.dedent(
     """\
-    import {{ instantiate }} from "./snail_runtime_{target}.mjs";
+    import {{ instantiate, reportLeaks }} from "./snail_runtime_{target}.mjs";
 
     const instance = await instantiate(new URL({wasm}, import.meta.url));
     instance.exports.main();
+    reportLeaks(instance);
     """
 )
 

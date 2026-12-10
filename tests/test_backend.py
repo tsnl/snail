@@ -435,7 +435,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
         # Struct construction propagates inferred type parameters left-to-right.
         compile_text(
-            "enum List<T: Any> = Nil | Cons { head: T, tail: List<T> } "
+            "enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> } "
             "struct Pair<T: Any> { left: T, right: List<T> } "
             "struct Main impl Main = def main() = var p = Pair { left = 1, right = List.Nil }; ()"
         )
@@ -555,7 +555,7 @@ class BackendTests(unittest.TestCase):
             struct Line { start: Point, end: Point }
             struct Holder { unit: Unit, count: Int32 }
             impl Point =
-              def shift(self, by: Int32) = self.x <- x + by
+              def shift(&self, by: Int32) = self.x <- x + by
             struct Counter
             impl Counter =
               def twice(n: Int32) -> Int32 =
@@ -565,8 +565,8 @@ class BackendTests(unittest.TestCase):
         cases = {
             "var n = 1; n <- n + 1; n <- n * 10; show(n)": "20\n",
             "show(Counter.twice(21))": "42\n",
-            # A struct is a reference: a field set through one name is set for all.
-            'var p = Point { x = 1, y = 2 }; var q = p; q.y <- 9; var _ = p.shift(3); show(fmt("{} {}", p.x, p.y))': "4 9\n",
+            # Structs are value types; `&p` shares through ARC and `&self` mutates in place.
+            'var p = Point { x = 1, y = 2 }; var copy = p; copy.y <- 99; var q = &p; q.y <- 9; var _ = p.shift(3); show(fmt("{} {} {}", p.x, p.y, copy.y))': "4 9 99\n",
             "var l = Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 1 } }; l.end.x <- 5; show(l.end.x)": "5\n",
             "var r = { a = 1, b = 2 }; r.b <- r.a + r.b; show(r.b)": "3\n",
             # A span writes to the array it views.
@@ -679,7 +679,7 @@ class BackendTests(unittest.TestCase):
             | Empty
 
             derive(PartialEq, Eq)
-            enum List<T: Any> = Nil | Cons { head: T, tail: List<T> }
+            enum List<T: Any> = Nil | Cons { head: T, tail: &List<T> }
 
             derive(PartialEq, Eq)
             struct Pair<A: Any, B: Any>
@@ -693,13 +693,13 @@ class BackendTests(unittest.TestCase):
               def bit(b: Bool, place: Int32) -> Int32 = if b then place else 0
               def main() -> Int32 =
                 var p = Point { x = 1, y = 2 };
-                var l = List.Cons { head = 1, tail = List.Cons { head = 2, tail = List<Int32>.Nil } };
+                var l = List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List<Int32>.Nil } };
                 Main.bit(p == Point { y = 2, x = 1 }, 1)
                   + Main.bit(p != Point { x = 1, y = 3 }, 2)
                   + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Circle { radius = 1.5, center = p }, 4)
                   + Main.bit(Shape.Circle { center = p, radius = 1.5 } == Shape.Square { corner = p, side = 1 }, 8)
-                  + Main.bit(l == List.Cons { head = 1, tail = List.Cons { head = 2, tail = List.Nil } }, 16)
-                  + Main.bit(l == List.Cons { head = 1, tail = List.Nil }, 32)
+                  + Main.bit(l == List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List.Nil } }, 16)
+                  + Main.bit(l == List.Cons { head = 1, tail = &List.Nil }, 32)
                   + Main.bit("héllo" == "héllo", 64)
                   + Main.bit("a" != "b", 128)
                   + Main.bit([1, 2, 3].span() == [1, 2, 3].span(), 256)
@@ -846,7 +846,7 @@ class BackendTests(unittest.TestCase):
             | Red
             | Green
             | Rgb { r: Int32, g: Int32, b: Int32 }
-            enum List<T: Any> = Empty | Cons { head: T, tail: List<T> }
+            enum List<T: Any> = Empty | Cons { head: T, tail: &List<T> }
             struct Point { x: Int32, y: Int32 }
             for<T: Any>
             impl List<T> =
@@ -871,7 +871,7 @@ class BackendTests(unittest.TestCase):
             """)
         cases = (
             (
-                "List.Cons { head = 1, tail = List.Cons { head = 2, tail = List<Int32>.Empty } }.length()",
+                "List.Cons { head = 1, tail = &List.Cons { head = 2, tail = &List<Int32>.Empty } }.length()",
                 "2",
             ),
             ("var empty: List<Bool> = List.Empty; empty.length()", "0"),
@@ -1397,6 +1397,93 @@ class BackendTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("RuntimeError", result.stderr)
 
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_pointers_arc_and_leaks(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Point { x: Int32, y: Int32 }
+            struct Boxed { arr: [3]Int32, tag: Int32 }
+            struct Node { value: Int32, next: Option<&Node> }
+            impl Point =
+              def shift(&self, dx: Int32) = self.x <- x + dx
+              def double_y(&self) = self.y <- y * 2
+              def sum(self) -> Int32 = x + y
+            struct Helpers
+            impl Helpers =
+              def make_point(x: Int32, y: Int32) -> &Point =
+                var p = Point { x = x, y = y };
+                &p
+              def box_param(n: Int32) -> &Int32 = &n
+              def field_ref() -> &Int32 =
+                var p = Point { x = 11, y = 22 };
+                &p.y
+              def array_elem_ref() -> &Int32 =
+                var b = Boxed { arr = [10, 20, 30], tag = 7 };
+                &b.arr[1]
+              def array_span() -> []Int32 =
+                var b = Boxed { arr = [4, 5, 6], tag = 1 };
+                b.arr.span()
+              def weak_value(w: ^Int32) -> Int32 =
+                match w.upgrade() with
+                | Option.Some { value } -> *value
+                | Option.None -> -1
+            """)
+        cases = {
+            # Local heap promotion & deref assignment.
+            'var p = Helpers.make_point(3, 4); p.shift(2); p.double_y(); show(fmt("{} {} {}", p.x, p.y, p.sum()))': "5 8 13\n",
+            "var n = Helpers.box_param(7); *n <- *n + 5; show(*n)": "12\n",
+            # Interior pointers keep the root allocation alive after it leaves scope.
+            "var y = Helpers.field_ref(); *y <- *y + 1; show(*y)": "23\n",
+            "var e = Helpers.array_elem_ref(); show(*e)": "20\n",
+            # Escaping span over a struct's array field retains the struct allocation.
+            "var s = Helpers.array_span(); s[2] <- 60; show(s[0] + s[1] + s[2])": "69\n",
+            # Weak pointer upgrades to Some while strong ref lives, and None once dropped.
+            'var alive = &42; var w = ^alive; var before = Helpers.weak_value(w); alive <- &99; var after = Helpers.weak_value(w); show(fmt("{} {}", before, after))': "42 -1\n",
+            # Interior weak pointer tracks the root allocation's lifetime.
+            'var p = &Point { x = 1, y = 77 }; var wy = ^(&p.y); var a = Helpers.weak_value(wy); p <- &Point { x = 0, y = 0 }; var b = Helpers.weak_value(wy); show(fmt("{} {}", a, b))': "77 -1\n",
+            # Raw C pointers: `.raw()`, `.offset()`, `.addr()`, deref read/write, equality.
+            'var a = [10, 20, 30]; var s = a.span(); var r = s.raw(); var r2 = r.offset(2); *r2 <- 99; show(fmt("{} {} {}", *r, a[2], r.offset(2) == r2))': "10 99 true\n",
+            # Reassigning a linked node (`head <- next`) drops old head without UAF.
+            "var head = &Node { value = 1, next = Option.Some { value = &Node { value = 2, next = Option.None } } }; head <- (match head.next with | Option.Some { value } -> value | Option.None -> head); show(head.value)": "2\n",
+            # Loop allocating and freeing ARC boxes + early break leaks nothing.
+            "var i = 0; var total = 0; loop (var p = &Point { x = i, y = i * 2 }; total <- total + p.x; i <- i + 1; if i == 500 then break else ()); show(total)": "124750\n",
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(run(main_program(body, declarations)), expected)
+        # Mutating any Text's bytes (static literal or formatted) traps.
+        for body in (
+            'var b = "abc".utf8(); b[0] <- 65',
+            'var b = fmt("a{}", "bc").utf8(); b[0] <- 65',
+        ):
+            with (
+                self.subTest(body=body),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                run(main_program(body, declarations))
+        # Direct recursive value types have infinite size.
+        for bad in (
+            "struct Loop { next: Loop } struct Main impl Main = def main() = var p: Option<Loop> = Option.None; ()",
+            "enum Bad = End | More { rest: Bad } struct Main impl Main = def main() = var b = Bad.End; ()",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(UserError) as raised:
+                compile_text(bad)
+            self.assertEqual(raised.exception.id, "infinite-size")
+        # Weak pointer cannot be dereferenced directly without `.upgrade()`.
+        with self.assertRaises(UserError) as raised:
+            compile_text(main_program("var p = &1; var w = ^p; show(*w)", declarations))
+        self.assertEqual(raised.exception.id, "undefined-operator")
+        # Reference cycles are reported to stderr on program exit.
+        cycle = textwrap.dedent("""\
+            var a = &Node { value = 1, next = Option.None };
+            var b = &Node { value = 2, next = Option.Some { value = a } };
+            a.next <- Option.Some { value = b };
+            show(a.value)
+            """)
+        stdout, stderr = run_both(main_program(cycle, declarations))
+        self.assertEqual(stdout, "1\n")
+        self.assertIn("leak:", stderr)
+        self.assertIn("main.Node", stderr)
+
 
 #
 # Test helpers
@@ -1405,10 +1492,19 @@ class BackendTests(unittest.TestCase):
 
 def execute(binary: bytes) -> str:
     assert NODE is not None
+    runtime = Path(__file__).resolve().parents[1] / "src/snail/snail_runtime_common.mjs"
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "input.wasm"
         path.write_bytes(binary)
-        script = f'const fs = await import("node:fs/promises"); const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(path)!r}), {{snail_runtime: {{snail_runtime__print_utf8() {{}}}}}}); console.log(instance.exports.main());'
+        script = (
+            'const fs = await import("node:fs/promises");'
+            f"const {{ reportLeaks }} = await import({runtime.as_uri()!r});"
+            f"const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(path)!r}), {{snail_runtime: {{snail_runtime__print_utf8() {{}}}}}});"
+            "const out = instance.exports.main();"
+            "const leaks = reportLeaks(instance, (msg) => process.stderr.write(msg));"
+            "if (leaks !== 0) { process.exit(2); }"
+            "console.log(out);"
+        )
         result = subprocess.run(
             (NODE, "--input-type=module", "-e", script),
             check=True,
@@ -1418,8 +1514,8 @@ def execute(binary: bytes) -> str:
         return result.stdout.strip()
 
 
-def run(text: str) -> str:
-    """Build a program for Node with its runtime, run it, and answer its output."""
+def run_both(text: str) -> tuple[str, str]:
+    """Build a program for Node with its runtime, run it, and answer `(stdout, stderr)`."""
     assert NODE is not None
     binary = compile_text(text)
     with tempfile.TemporaryDirectory() as directory:
@@ -1427,7 +1523,14 @@ def run(text: str) -> str:
         result = subprocess.run(
             (NODE, str(bundle.entry)), capture_output=True, text=True, check=True
         )
-        return result.stdout
+        return result.stdout, result.stderr
+
+
+def run(text: str) -> str:
+    """Build a program for Node with its runtime, run it, and assert zero leaks."""
+    stdout, stderr = run_both(text)
+    assert stderr == "", f"unexpected stderr (memory leak?):\n{stderr}"
+    return stdout
 
 
 def main_program(body: str, declarations: str = "") -> str:

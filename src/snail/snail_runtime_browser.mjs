@@ -1,4 +1,7 @@
-import { instantiate as instantiateCommon } from "./snail_runtime_common.mjs";
+import {
+    instantiate as instantiateCommon,
+    reportLeaks as reportLeaksCommon,
+} from "./snail_runtime_common.mjs";
 
 //
 // Browser entry point
@@ -14,6 +17,16 @@ export async function instantiate(url) {
         throw new Error(`Cannot load Wasm: ${response.status} ${response.statusText}`);
     }
     return instantiateCommon(await response.arrayBuffer(), write);
+}
+
+/**
+ * @param {WebAssembly.Instance} instance
+ * @returns {number}
+ */
+export function reportLeaks(instance) {
+    return reportLeaksCommon(instance, (text) => {
+        console.warn(text.trimEnd());
+    });
 }
 
 //

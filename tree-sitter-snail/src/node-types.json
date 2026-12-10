@@ -16,6 +16,10 @@
         "named": true
       },
       {
+        "type": "ptr_type",
+        "named": true
+      },
+      {
         "type": "record_type",
         "named": true
       }
@@ -3154,6 +3158,40 @@
     "fields": {}
   },
   {
+    "type": "ptr_type",
+    "named": true,
+    "fields": {
+      "kind": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
+            "type": "^",
+            "named": false
+          }
+        ]
+      },
+      "target": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "record_expr",
     "named": true,
     "fields": {
@@ -3363,6 +3401,16 @@
         "types": [
           {
             "type": "self",
+            "named": false
+          }
+        ]
+      },
+      "self_ref": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "&",
             "named": false
           }
         ]
@@ -3922,11 +3970,23 @@
             "named": false
           },
           {
+            "type": "&",
+            "named": false
+          },
+          {
+            "type": "*",
+            "named": false
+          },
+          {
             "type": "+",
             "named": false
           },
           {
             "type": "-",
+            "named": false
+          },
+          {
+            "type": "^",
             "named": false
           },
           {

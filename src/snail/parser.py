@@ -243,6 +243,7 @@ class Builder:
                     docs=self.docs(node),
                     name=self.field_text(node, "name"),
                     has_self=params.child_by_field_name("self") is not None,
+                    self_ref=params.child_by_field_name("self_ref") is not None,
                     params=self.items(params, ast.Param),
                     params_trailing_comma=self.trailing(params),
                     return_type=self.optional_type(node, "return_type"),
@@ -489,6 +490,12 @@ class Builder:
                         self.build_as(length, ast.Const) if length is not None else None
                     ),
                 )
+            case "ptr_type":
+                return ast.PtrType(
+                    loc=loc,
+                    kind=PTR_KINDS[self.field_text(node, "kind")],
+                    target=self.type(node, "target"),
+                )
             case "const":
                 return ast.Const(loc=loc, value=int(self.field_text(node, "value")))
             case _:
@@ -674,3 +681,4 @@ class Builder:
 FORMAT = re.compile(r"(\{\{|\}\}|\{\})")
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]{1,6}\}|.)")
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"'}
+PTR_KINDS: dict[str, vocab.PtrKind] = {"&": "strong", "^": "weak", "*": "raw"}

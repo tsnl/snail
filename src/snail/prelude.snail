@@ -1,9 +1,13 @@
 #! What every module sees without importing it.
 
-export { Any, PartialEq, Eq, Display }
+export { Any, Option, PartialEq, Eq, Display }
 
 ## Every type implements Any, so `T: Any` asks nothing of T.
 trait Any
+
+## A value, or none.
+derive(PartialEq, Eq)
+enum Option<T: Any> = None | Some { value: T }
 
 ## `==` and `!=`: `a == b` calls `a.eq(b)` unless the builtins compare a and b
 ## with one instruction.
@@ -95,6 +99,20 @@ impl []T: PartialEq =
 for<T: Eq>
 impl []T: Eq
 
+for<T: PartialEq>
+impl &T: PartialEq =
+  def eq(self, other: &T) -> Bool = *self == *other
+
+for<T: Eq>
+impl &T: Eq
+
+for<T: Any>
+impl *T: PartialEq =
+  def eq(self, other: *T) -> Bool = self.addr() == other.addr()
+
+for<T: Any>
+impl *T: Eq
+
 ## What `fmt` can hold: `fmt("n = {}\n", n)` puts `n.display()` where the `{}`
 ## is. A type displays itself through its parts:
 ## `def display(self) -> Text = fmt("({}, {})", x, y)`.
@@ -141,6 +159,10 @@ impl Float32: Display =
 impl Float64: Display =
   def display(self) -> Text = Digits.float64(self)
 
+for<T: Display>
+impl &T: Display =
+  def display(self) -> Text = (*self).display()
+
 ## A number's decimal digits, from the runtime. These externs are pure: each
 ## answers new text and touches nothing else. A float has the fewest digits
 ## that read back as the same value at its own width: `0.1` as a Float32 is
@@ -152,3 +174,170 @@ impl Digits =
   extern def uint64(value: UInt64) -> Text from "snail_runtime__format_uint64"
   extern def float32(value: Float32) -> Text from "snail_runtime__format_float32"
   extern def float64(value: Float64) -> Text from "snail_runtime__format_float64"
+
+## Coalescing free-list heap allocator over linear memory. Not exported;
+## the compiler verifies that none of its methods allocate.
+struct Heap
+
+impl Heap =
+  extern def base() -> USize from "snail_intrinsic__heap_base"
+  extern def end() -> USize from "snail_intrinsic__heap_end"
+  extern def set_end(addr: USize) from "snail_intrinsic__set_heap_end"
+  extern def free_head() -> USize from "snail_intrinsic__free_head"
+  extern def set_free_head(addr: USize) from "snail_intrinsic__set_free_head"
+  extern def memory_size() -> USize from "snail_intrinsic__memory_size"
+  extern def memory_grow(pages: USize) -> Int32 from "snail_intrinsic__memory_grow"
+  extern def trap() -> Never from "snail_intrinsic__trap"
+  extern def word(addr: USize) -> *UInt32 from "snail_intrinsic__id"
+
+  def link_prev(prev: USize, next: USize) =
+    if prev == 0 then
+      Heap.set_free_head(next)
+    else
+      *(Heap.word(prev).offset(1)) <- UInt32(next)
+
+  def alloc(payload_size: USize, type_id: UInt32) -> USize =
+    var aligned = ((payload_size + 7) & ~USize(7)) + 8;
+    var total: USize = if aligned < 16 then 16 else aligned;
+    var prev: USize = 0;
+    var cur = Heap.free_head();
+    var found: USize = 0;
+    while cur != 0 do
+    ( var w = Heap.word(cur);
+      var blk_size = USize(*w);
+      if blk_size >= total then
+      ( var next = USize(*(w.offset(1)));
+        if blk_size - total >= 16 then
+        ( var rem = cur + total;
+          var rw = Heap.word(rem);
+          *rw <- UInt32(blk_size - total);
+          *(rw.offset(1)) <- UInt32(next);
+          Heap.link_prev(prev, rem);
+          *w <- UInt32(total | 1);
+          *(w.offset(1)) <- type_id;
+          found <- cur + 8;
+          break )
+        else
+        ( Heap.link_prev(prev, next);
+          *w <- UInt32(blk_size | 1);
+          *(w.offset(1)) <- type_id;
+          found <- cur + 8;
+          break ) )
+      else
+      ( prev <- cur;
+        cur <- USize(*(w.offset(1))) ) );
+    if found != 0 then
+      found
+    else
+    ( var blk = Heap.end();
+      var new_end = blk + total;
+      var cur_bytes = Heap.memory_size() << 16;
+      if new_end > cur_bytes then
+      ( var pages = ((new_end - cur_bytes) + 65535) >> 16;
+        if Heap.memory_grow(pages) == -1 then Heap.trap() else () )
+      else ();
+      Heap.set_end(new_end);
+      var w = Heap.word(blk);
+      *w <- UInt32(total | 1);
+      *(w.offset(1)) <- type_id;
+      blk + 8 )
+
+  def free(ptr: USize) =
+    if ptr == 0 then
+      ()
+    else
+    ( var blk = ptr - 8;
+      var bw = Heap.word(blk);
+      var blk_size = USize(*bw) & ~USize(1);
+      *bw <- UInt32(blk_size);
+      var prev: USize = 0;
+      var cur = Heap.free_head();
+      while cur != 0 and cur < blk do
+      ( prev <- cur;
+        cur <- USize(*(Heap.word(cur).offset(1))) );
+      *(bw.offset(1)) <- UInt32(cur);
+      Heap.link_prev(prev, blk);
+      if cur != 0 and blk + blk_size == cur then
+      ( var cw = Heap.word(cur);
+        blk_size <- blk_size + USize(*cw);
+        *bw <- UInt32(blk_size);
+        *(bw.offset(1)) <- *(cw.offset(1)) )
+      else ();
+      if prev != 0 then
+      ( var pw = Heap.word(prev);
+        var prev_size = USize(*pw);
+        if prev + prev_size == blk then
+        ( *pw <- UInt32(prev_size + blk_size);
+          *(pw.offset(1)) <- *(bw.offset(1)) )
+        else () )
+      else () )
+
+## Reference-counted control blocks: `[strong, weak, drop_fn, flags, payload...]`.
+## Not exported; called by compiler-generated retain/release/allocation sites.
+struct Arc
+
+impl Arc =
+  extern def call_drop(ptr: USize, fn_idx: UInt32) from "snail_intrinsic__call_drop"
+  extern def bytes_type_id() -> UInt32 from "snail_intrinsic__bytes_type_id"
+
+  def alloc(payload_size: USize, drop_fn: UInt32, type_id: UInt32, flags: UInt32) -> USize =
+    var ctrl = Heap.alloc(payload_size + 16, type_id);
+    var w = Heap.word(ctrl);
+    *w <- 1;
+    *(w.offset(1)) <- 1;
+    *(w.offset(2)) <- drop_fn;
+    *(w.offset(3)) <- flags;
+    ctrl
+
+  def retain_strong(ctrl: USize) =
+    if ctrl != 0 then
+    ( var w = Heap.word(ctrl);
+      *w <- *w + 1 )
+    else ()
+
+  def retain_weak(ctrl: USize) =
+    if ctrl != 0 then
+    ( var w = Heap.word(ctrl).offset(1);
+      *w <- *w + 1 )
+    else ()
+
+  def release_weak(ctrl: USize) =
+    if ctrl != 0 then
+    ( var w = Heap.word(ctrl).offset(1);
+      var next = *w - 1;
+      *w <- next;
+      if next == 0 then Heap.free(ctrl) else () )
+    else ()
+
+  def release_strong(ctrl: USize) =
+    if ctrl != 0 then
+    ( var w = Heap.word(ctrl);
+      var next = *w - 1;
+      *w <- next;
+      if next == 0 then
+      ( var df = *(w.offset(2));
+        if df != 0 then Arc.call_drop(ctrl + 16, df) else ();
+        Arc.release_weak(ctrl) )
+      else () )
+    else ()
+
+  def try_upgrade(ctrl: USize) -> Bool =
+    var ok = ctrl != 0 and *Heap.word(ctrl) > 0;
+    if ok then Arc.retain_strong(ctrl) else ();
+    Arc.release_weak(ctrl);
+    ok
+
+  def check_mutable(ctrl: USize) =
+    if ctrl == 0 or *(Heap.word(ctrl).offset(3)) != 0 then Heap.trap() else ()
+
+  def check_subspan(length: USize, start: USize, count: USize) =
+    if start > length or count > length - start then Heap.trap() else ()
+
+  def bytes_new(ret_ptr: USize, length: USize) -> USize =
+    var ctrl = Arc.alloc(length, 0, Arc.bytes_type_id(), 1);
+    var data = ctrl + 16;
+    var out = Heap.word(ret_ptr);
+    *out <- UInt32(data);
+    *(out.offset(1)) <- UInt32(length);
+    *(out.offset(2)) <- UInt32(ctrl);
+    data
