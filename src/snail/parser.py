@@ -278,8 +278,7 @@ class Builder:
                     formals_trailing_comma=self.trailing(formals),
                     docs=self.docs(node),
                     name=self.field_text(node, "name"),
-                    has_self=params.child_by_field_name("self") is not None,
-                    self_ref=params.child_by_field_name("self_ref") is not None,
+                    self_kind=self.self_kind(params),
                     noa=node.child_by_field_name("noa") is not None,
                     params=self.items(params, ast.Param),
                     params_trailing_comma=self.trailing(params),
@@ -704,6 +703,13 @@ class Builder:
         )
 
     @staticmethod
+    def self_kind(params: tree_sitter.Node) -> vocab.SelfKind | None:
+        if params.child_by_field_name("self") is None:
+            return None
+        kind = params.child_by_field_name("self_kind")
+        return "value" if kind is None else SELF_KINDS[Builder.text(kind)]
+
+    @staticmethod
     def trailing(node: tree_sitter.Node | None) -> bool:
         return (
             node is not None and node.child_by_field_name("trailing_comma") is not None
@@ -724,3 +730,4 @@ FORMAT = re.compile(r"(\{\{|\}\}|\{\})")
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]{1,6}\}|.)")
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"'}
 PTR_KINDS: dict[str, vocab.PtrKind] = {"&": "strong", "^": "weak", "*": "raw"}
+SELF_KINDS: dict[str, vocab.SelfKind] = {"&": "strong", "*": "raw"}

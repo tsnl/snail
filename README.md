@@ -147,13 +147,14 @@ var big_value =
 big_value
 ```
 
-`target <- value` sets a local, a field, an element or a dereference, as in
-`n <- n + 1`, `p.x <- 0`, `a[i] <- v`, `*r <- 0` or `line.points[i].x <- 0`,
-and answers `Unit`. `<-` is the loosest operator, and the value it sets may end
-in an `if` or a `match`: `best <- if a > b then a else b`. Its target is any
-operand, checked to be a local, a field, an element or a dereference, so
-`a <- b <- c`, which sets `a <- b`, is an error, and `<-` is one token wherever
-an operator may stand: `n < -1`, with a space, compares.
+`target <- value` sets a place — a local, a dereference (`*p`), a span element,
+or a field or array element of another place — as in `n <- n + 1`, `p.x <- 0`,
+`a[i] <- v`, `*r <- 0` or `line.points[i].x <- 0`, and answers `Unit`. `<-` is
+the loosest operator, and the value it sets may end in an `if` or a `match`:
+`best <- if a > b then a else b`. Its target is any operand, checked to be a
+place (parentheses around a place remain a place), so non-place values such as
+`Point { x = 1, y = 2 }.x <- 0` or `a <- b <- c` are errors, and `<-` is one
+token wherever an operator may stand: `n < -1`, with a space, compares.
 
 Structs, records, enums and fixed arrays are densely packed value types in
 linear memory: `var q = p; q.x <- 0;` leaves `p.x` unchanged, and a type that
@@ -163,11 +164,14 @@ supporting interior pointers (`&p.x`, `&a[i]`) that retain the root allocation;
 `^T` is a weak pointer (`^p`) whose `.upgrade()` returns `Option<&T>`; `*T` is
 a raw uncounted pointer (`p.raw()`, `s.raw()`, `.offset(n)`, `.addr()`). Taking
 the address or span of a local promotes it to an ARC heap allocation. `.` and
-`[]` auto-dereference `&T` and `*T`; a method declared `def f(&self, ...)`
-receives `&Self` and auto-promotes a local value receiver. The coalescing free-list heap allocator lives in `src/snail/prelude/heap.snail`
-(`Heap`), supports power-of-two alignments, and is checked statically via `noa`;
-the runtime reports any leaked allocations after `main` returns. A `def` (or
-trait/`extern` method signature) annotated `noa`, e.g.
+`[]` auto-dereference `&T` and `*T`; a method declared `def f(*self, ...)`
+receives `*Self` by taking the address of any place without ARC heap promotion
+(and cannot be aliased into `&Self`), while `def f(&self, ...)` receives `&Self`
+and requires a local or ARC-backed place. The coalescing free-list heap
+allocator lives in `src/snail/prelude/heap.snail` (`Heap`), supports
+power-of-two alignments, and is checked statically via `noa`; the runtime
+reports any leaked allocations after `main` returns. A `def` (or trait/`extern`
+method signature) annotated `noa`, e.g.
 `def dot(self, other: Vec2) noa -> Float32 = ...`, is statically verified by the
 type checker never to heap-allocate or call non-`noa` functions. A field is set
 through `self`, as `self.x <- 0`, not by its bare name.

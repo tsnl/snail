@@ -551,7 +551,7 @@ export default grammar({
         param_list: $ => choice($.self_param_list, $.plain_param_list),
         self_param_list: $ => seq(
             "(",
-            optional(field("self_ref", "&")),
+            optional(field("self_kind", choice("&", "*"))),
             field("self", "self"),
             optional(choice(
                 field("trailing_comma", ","),
