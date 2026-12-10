@@ -1,4 +1,4 @@
-#! Immutable UTF-8 text, Display trait, and decimal formatting.
+# Immutable UTF-8 text, Display trait, and decimal formatting.
 
 export { Text, Display }
 
@@ -9,7 +9,7 @@ import {
   prelude.shortest { Decimal, Shortest }
 }
 
-## Immutable UTF-8 text.
+# Immutable UTF-8 text.
 struct Text { bytes: []UInt8 }
   def len(self) noa -> USize = self.bytes.len()
 
@@ -68,11 +68,11 @@ impl Text: PartialEq =
 
 impl Text: Eq
 
-## What `fmt` can hold: `fmt("n = {}\n", n)` puts `n.display()` where the `{}`
-## is. A type displays itself through its parts:
-## `def display(self) -> Text = fmt("({}, {})", x, y)`.
+# What `fmt` can hold: `fmt("n = {}\n", n)` puts `n.display()` where the `{}`
+# is. A type displays itself through its parts:
+# `def display(self) -> Text = fmt("({}, {})", x, y)`.
 trait Display =
-  ## This value as text.
+  # This value as text.
   def display(self) -> Text
 
 impl Text: Display =
@@ -118,9 +118,10 @@ for<T: Display>
 impl &T: Display =
   def display(self) -> Text = (*self).display()
 
-## A number's decimal digits, formatted in pure Volute.
+# A number's decimal digits, formatted in pure Volute.
 struct Digits
   extern def f32_bits(value: Float32) noa -> UInt32 from "volute_intrinsic__f32_bits"
+
   extern def f64_bits(value: Float64) noa -> UInt64 from "volute_intrinsic__f64_bits"
 
   def float32(value: Float32) -> Text =
@@ -141,7 +142,12 @@ struct Digits
     bias: Int32,
   ) -> Text =
     if exponent == 2 * bias + 1 then
-      if mantissa != 0 then "NaN" else if negative then "-Infinity" else "Infinity"
+      if mantissa != 0 then
+        "NaN"
+      else if negative then
+        "-Infinity"
+      else
+        "Infinity"
     else if mantissa == 0 and exponent == 0 then
       "0"
     else
@@ -163,9 +169,7 @@ struct Digits
     var count = Int32(20 - start);
     var point = count + decimal.exponent;
     var out = DecimalBuf {
-      bytes =
-        [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ],
+      bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
       len = 0,
     };
     if negative then out.push(45) else ();
@@ -200,7 +204,8 @@ struct Digits
         while i < n do
         ( out.push(digs[start + i]);
           i <- i + 1 ) )
-      else ();
+      else
+        ();
       out.push(101);
       var exp = point - 1;
       if exp < 0 then
@@ -213,8 +218,7 @@ struct Digits
       out.push(UInt8(48 + exp % 10)) );
     out.to_text()
 
-  def uint64(value: UInt64) -> Text =
-    if value == 0 then "0" else Digits.format_unsigned(value, false)
+  def uint64(value: UInt64) -> Text = if value == 0 then "0" else Digits.format_unsigned(value, false)
 
   def int64(value: Int64) -> Text =
     if value == 0 then
@@ -235,7 +239,8 @@ struct Digits
     if negative then
     ( pos <- pos - 1;
       buf[pos] <- 45 )
-    else ();
+    else
+      ();
     var n = 21 - pos;
     var ctrl = Arc.alloc(n, 8, 0, Arc.bytes_type_id());
     var dst = ctrl + 16;

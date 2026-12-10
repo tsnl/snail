@@ -1,0 +1,506 @@
+import dataclasses
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from typing import cast
+
+from volute import ast, source
+from volute.formatter import format_file
+from volute.parser import Parser
+
+__all__ = ["FormatterTests"]
+
+
+#
+# Tests
+#
+
+
+class FormatterTests(unittest.TestCase):
+    def test_every_volute_source_is_formatted_with_standard_comments(self) -> None:
+        self.assertTrue(SOURCES)
+        for path in SOURCES:
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(format_text(text), text)
+                for line in text.splitlines():
+                    stripped = line.lstrip()
+                    self.assertFalse(
+                        stripped.startswith(("#!", "##")),
+                        f"special comment in {path}: {line!r}",
+                    )
+
+    def test_formatting_preserves_ast_and_is_idempotent(self) -> None:
+        for path in SOURCES:
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                parsed = parse(path.read_text(encoding="utf-8"))
+                formatted = format_file(parsed)
+                self.assertEqual(
+                    without_locations(parse(formatted)), without_locations(parsed)
+                )
+                self.assertEqual(format_text(formatted), formatted)
+
+    def test_magic_trailing_commas_force_line_breaks(self) -> None:
+        self.assert_formats(
+            """
+            export { Pair, Flat, }
+            import { prelude.core { Any, Eq, } prelude.text { Text } }
+            derive(Eq,)
+            struct Pair<T: Any,> { first: T, second: T, }
+            struct Flat<T: Any> {
+              first: T,
+              second: T
+            }
+            enum Shape<T: Any,>
+              | Dot
+              | Box { width: T, height: T, }
+            for<T: Any,>
+            impl Pair<T,> =
+              def sum(&self,) -> Int32 = a.f::<Int32,>(first, second,) + [1, 2,][0]
+              def take(*self, r: { x: Int32, y: Int32, },) -> Int32 =
+                var { x, y, } = r;
+                var p = Pair<Int32,> { first = x, second = y, };
+                var c = Shape<Int32>.Box { width = x, height = y, };
+                var rec = { a = 1, b = 2, };
+                var msg = fmt("{} {}", x, y,);
+                Pair.make<Int32,>(x, y,)
+            """,
+            """
+            export {
+              Pair,
+              Flat,
+            }
+
+            import {
+              prelude.core {
+                Any,
+                Eq,
+              }
+              prelude.text { Text }
+            }
+
+            derive(
+              Eq,
+            )
+            struct Pair<
+              T: Any,
+            > {
+              first: T,
+              second: T,
+            }
+
+            struct Flat<T: Any> { first: T, second: T }
+
+            enum Shape<
+              T: Any,
+            >
+              | Dot
+              | Box {
+                  width: T,
+                  height: T,
+                }
+
+            for<
+              T: Any,
+            >
+            impl Pair<
+              T,
+            > =
+              def sum(
+                &self,
+              ) -> Int32 =
+                a.f::<
+                  Int32,
+                >(
+                  first,
+                  second,
+                ) + [
+                  1,
+                  2,
+                ][0]
+
+              def take(
+                *self,
+                r: {
+                  x: Int32,
+                  y: Int32,
+                },
+              ) -> Int32 =
+                var {
+                  x,
+                  y,
+                } = r;
+                var p = Pair<
+                  Int32,
+                > {
+                  first = x,
+                  second = y,
+                };
+                var c = Shape<Int32>.Box {
+                  width = x,
+                  height = y,
+                };
+                var rec = {
+                  a = 1,
+                  b = 2,
+                };
+                var msg = fmt(
+                  "{} {}",
+                  x,
+                  y,
+                );
+                Pair.make<
+                  Int32,
+                >(
+                  x,
+                  y,
+                )
+            """,
+        )
+
+    def test_definitions_and_empty_forms(self) -> None:
+        self.assert_formats(
+            """
+            struct extern GpuBuffer
+            struct Marker
+            trait Any
+            trait Eq: PartialEq + Any
+            impl Marker: Any
+            struct Box<T: Any> { value: T }
+              def get(self) noa -> T = self.value
+              extern def raw(self) noa -> *T from "raw_ptr"
+            enum Color
+              | Red
+              | Rgb { r: UInt8, g: UInt8, b: UInt8 }
+              def is_red(self) noa -> Bool = match self with Color.Red -> true | _ -> false
+            """,
+            """
+            struct extern GpuBuffer
+
+            struct Marker
+
+            trait Any
+
+            trait Eq: PartialEq + Any
+
+            impl Marker: Any
+
+            struct Box<T: Any> { value: T }
+              def get(self) noa -> T = self.value
+
+              extern def raw(self) noa -> *T from "raw_ptr"
+
+            enum Color
+              | Red
+              | Rgb { r: UInt8, g: UInt8, b: UInt8 }
+
+              def is_red(self) noa -> Bool =
+                match self with
+                  | Color.Red -> true
+                  | _ -> false
+            """,
+        )
+
+    def test_blocks_control_flow_and_loops(self) -> None:
+        self.assert_formats(
+            """
+            struct S
+              def blocks() -> Int32 =
+                var big_value = (var x = 42; var y = 44; x + y);
+                var i = 0;
+                while i < big_value do (i <- i + 1; S.ping());
+                while i > 0 do (i <- i - 1);
+                loop (if i == 0 then break else continue);
+                loop (var n = i; if n == 0 then break else i <- n - 1);
+                if i == 0 then 0 else if i == 1 then 1 else (var z = i * 2; z)
+
+              def inline_if(x: Int32) -> Int32 = if x > 0 then x else -x
+
+              def match_multiline(x: Option<Int32>) -> Int32 =
+                match x with
+                  | Option.Some { value, } -> (var y = value + 1; y)
+                  | Option.None -> 0
+            """,
+            """
+            struct S
+              def blocks() -> Int32 =
+                var big_value =
+                ( var x = 42;
+                  var y = 44;
+                  x + y );
+                var i = 0;
+                while i < big_value do
+                ( i <- i + 1;
+                  S.ping() );
+                while i > 0 do (i <- i - 1);
+                loop (if i == 0 then break else continue);
+                loop
+                ( var n = i;
+                  if n == 0 then break else i <- n - 1 );
+                if i == 0 then
+                  0
+                else if i == 1 then
+                  1
+                else
+                ( var z = i * 2;
+                  z )
+
+              def inline_if(x: Int32) -> Int32 = if x > 0 then x else -x
+
+              def match_multiline(x: Option<Int32>) -> Int32 =
+                match x with
+                  | Option.Some {
+                      value,
+                    } ->
+                    ( var y = value + 1;
+                      y )
+                  | Option.None -> 0
+            """,
+        )
+
+    def test_comments_are_preserved_everywhere(self) -> None:
+        self.assert_formats(
+            """
+            #File header line 1.
+            #
+
+            # Public exports.
+            export { A }
+
+            # Required modules.
+            import {
+              # Core types.
+              prelude.core { Any }
+            }
+
+            # A's comment.
+            struct A { # Trails A.
+              # The field.
+              n: Int32
+            }
+              def f(self) -> Int32 = self.n # Trails f.
+
+              # g's comment.
+              def g(self) -> Int32 =
+                # Initialize x.
+                var x =
+                  # Computed value.
+                  self.n; # Trails init.
+                var y = x; # Trails var.
+                # Loop over x.
+                while x > 0 do
+                ( # Decrement x.
+                  x <- x - 1;
+                  S.tick() );
+                if x == 0 then
+                  # Zero branch.
+                  0
+                # Non-zero branch.
+                else if x == 1 then
+                  1
+                else
+                  2
+
+              def lists() -> Int32 =
+                var xs = [
+                  # First element.
+                  1,
+                  # Second element.
+                  2,
+                ];
+                var r = {
+                  # Field a.
+                  a = 1,
+                };
+                match xs[0] with
+                  # Arm one.
+                  | 1 ->
+                    # Arm body.
+                    r.a
+                  | _ -> 0
+            # Trailing comment at EOF.
+            """,
+            """
+            # File header line 1.
+            #
+            # Trailing comment at EOF.
+
+            # Public exports.
+            export { A }
+
+            # Required modules.
+            import {
+              # Core types.
+              prelude.core { Any }
+            }
+
+            # A's comment.
+            # Trails A.
+            struct A {
+              # The field.
+              n: Int32
+            }
+              # Trails f.
+              def f(self) -> Int32 = self.n
+
+              # g's comment.
+              def g(self) -> Int32 =
+                # Initialize x.
+                var x =
+                  # Computed value.
+                  # Trails init.
+                  self.n;
+                # Trails var.
+                var y = x;
+                # Loop over x.
+                while x > 0 do
+                ( # Decrement x.
+                  x <- x - 1;
+                  S.tick() );
+                if x == 0 then
+                  # Zero branch.
+                  0
+                else
+                  # Non-zero branch.
+                  if x == 1 then 1 else 2
+
+              def lists() -> Int32 =
+                var xs = [
+                  # First element.
+                  1,
+                  # Second element.
+                  2,
+                ];
+                var r = {
+                  # Field a.
+                  a = 1,
+                };
+                match xs[0] with
+                  # Arm one.
+                  | 1 ->
+                    # Arm body.
+                    r.a
+                  | _ -> 0
+            """,
+        )
+
+    def test_empty_and_comment_only_files(self) -> None:
+        self.assertEqual(format_text(""), "")
+        self.assertEqual(format_text("   \n\n"), "")
+        self.assert_formats(
+            "# Just a note.\n# Line two.\n", "# Just a note.\n# Line two.\n"
+        )
+
+    def test_literals_and_escapes(self) -> None:
+        self.assert_formats(
+            r"""
+            struct S
+              def f() = fmt("{{a}} {}\n\"q\" \u{e9}\t\\", 2.5e2, 1e-7, 007, "\0")
+              def g(p: { a: Int32 }) -> Int32 = match p with | { a = -1 } -> -1 | _ -> 0
+            """,
+            r"""
+            struct S
+              def f() = fmt("{{a}} {}\n\"q\" é\t\\", 250.0, 1e-07, 7, "\0")
+
+              def g(p: { a: Int32 }) -> Int32 =
+                match p with
+                  | { a = -1 } -> -1
+                  | _ -> 0
+            """,
+        )
+
+    def test_cli_format_in_place_check_and_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "build").mkdir()
+            (root / ".hidden").mkdir()
+            source_file = root / "src/app.volute"
+            source_file.write_text("struct A{x:Int32}\n", encoding="utf-8")
+            ignored_build = root / "build/gen.volute"
+            ignored_build.write_text("struct B{y:Int32}\n", encoding="utf-8")
+            ignored_hidden = root / ".hidden/secret.volute"
+            ignored_hidden.write_text("struct C{z:Int32}\n", encoding="utf-8")
+
+            check_fail = run_cli(root, "format", "--check")
+            self.assertEqual(check_fail.returncode, 1)
+            self.assertEqual(check_fail.stdout.strip(), "src/app.volute")
+            self.assertEqual(
+                source_file.read_text(encoding="utf-8"), "struct A{x:Int32}\n"
+            )
+
+            formatted = run_cli(root, "format")
+            self.assertEqual(formatted.returncode, 0, formatted.stderr)
+            self.assertEqual(
+                source_file.read_text(encoding="utf-8"), "struct A { x: Int32 }\n"
+            )
+            self.assertEqual(
+                ignored_build.read_text(encoding="utf-8"), "struct B{y:Int32}\n"
+            )
+            self.assertEqual(
+                ignored_hidden.read_text(encoding="utf-8"), "struct C{z:Int32}\n"
+            )
+
+            check_pass = run_cli(root, "format", "--check")
+            self.assertEqual(check_pass.returncode, 0, check_pass.stderr)
+            self.assertEqual(check_pass.stdout, "")
+
+            bad = root / "bad.volute"
+            bad.write_text("struct A {\n", encoding="utf-8")
+            broken = run_cli(root, "format", str(bad))
+            self.assertEqual(broken.returncode, 1)
+            self.assertIn("invalid-syntax", broken.stderr)
+
+    def assert_formats(self, raw: str, expected: str) -> None:
+        expected = textwrap.dedent(expected).lstrip()
+        actual = format_text(textwrap.dedent(raw).lstrip())
+        self.assertEqual(actual, expected)
+        self.assertEqual(format_text(expected), expected)
+        self.assertEqual(
+            without_locations(parse(actual)), without_locations(parse(expected))
+        )
+
+
+#
+# Helpers
+#
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = sorted(
+    [*ROOT.glob("examples/*.volute"), *ROOT.glob("volute/lib/**/*.volute")]
+)
+parser = Parser()
+
+
+def format_text(text: str) -> str:
+    return format_file(parse(text))
+
+
+def parse(text: str) -> ast.File:
+    return parser.parse(source.File(Path("test.volute"), text))
+
+
+def run_cli(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "volute.cli", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+
+
+def without_locations(value: object) -> object:
+    """Compare ASTs ignoring source locations."""
+    match value:
+        case ast.BaseNode():
+            names = (f.name for f in dataclasses.fields(value) if f.name != "loc")
+            fields = (cast(object, getattr(value, name)) for name in names)
+            return (type(value).__name__, *map(without_locations, fields))
+        case tuple():
+            return tuple(map(without_locations, cast(tuple[object, ...], value)))
+        case _:
+            return value

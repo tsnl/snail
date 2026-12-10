@@ -808,7 +808,7 @@ class BackendTests(unittest.TestCase):
             struct Square { side: Int32 }
             struct Rect { w: Int32, h: Int32 }
               def square(side: Int32) -> Rect = Rect { w = side, h = side }
-              ## The type's own method wins over the trait's.
+              # The type's own method wins over the trait's.
               def twice(self) -> Int32 = 7
             struct Box<T: Shape> { value: T }
               def area(self) -> Int32 = self.value.area()
@@ -816,7 +816,7 @@ class BackendTests(unittest.TestCase):
               def area(self) -> Int32 = self.side * self.side
             impl Rect: Shape =
               def area(self) -> Int32 = self.w * self.h
-            ## A blanket impl: every Shape describes itself.
+            # A blanket impl: every Shape describes itself.
             for<T: Shape>
             impl T: Describe =
               def size(self) -> Int32 = self.area() + 1
@@ -917,7 +917,7 @@ class BackendTests(unittest.TestCase):
                 """,
             "src/other.volute": """\
                 export { Point, Maker }
-                ## Another Point, which must not collide with geo.points'.
+                # Another Point, which must not collide with geo.points'.
                 struct Point { z: Int64 }
                 struct Maker
                   def make() -> Point = Point { z = 7 }
@@ -1800,7 +1800,7 @@ class BackendTests(unittest.TestCase):
             impl Pt: Metric =
               def weight(self) noa -> Int32 = self.x + self.y
             impl Pt: Open =
-              ## A `noa` impl satisfies a non-`noa` trait method.
+              # A `noa` impl satisfies a non-`noa` trait method.
               def score(self) noa -> Int32 = self.x * self.y
             struct Alloc
               def box(n: Int32) -> &Int32 = &n

@@ -1,4 +1,4 @@
-#! Enums, match, and a recursive list.
+# Enums, match, and a recursive list.
 
 struct ShapeDemo
   def main() =
@@ -21,7 +21,7 @@ enum Shape
   | Rect { width: Int32, height: Int32 }
   | Empty
 
-  ## Areas in whole units, with pi taken as 3.
+  # Areas in whole units, with pi taken as 3.
   def area(self) noa -> Int32 =
     match self with
       | Shape.Circle { radius } -> 3 * radius * radius

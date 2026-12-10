@@ -1,4 +1,4 @@
-#! ARC control blocks and built-in span / strong / weak pointer methods.
+# ARC control blocks and built-in span / strong / weak pointer methods.
 
 export { Arc, Span }
 
@@ -7,17 +7,26 @@ import {
   prelude.heap { Heap, Mem, Ptr }
 }
 
-## Reference-counted control blocks: `[strong, weak, drop_fn, payload_offset, ...pad..., payload...]`.
+# Reference-counted control blocks: `[strong, weak, drop_fn, payload_offset, ...pad..., payload...]`.
 struct Arc
   extern def call_drop(ptr: USize, fn_idx: UInt32) noa from "volute_intrinsic__call_drop"
+
   extern def bytes_type_id() noa -> UInt32 from "volute_intrinsic__bytes_type_id"
+
   extern def span_drop_fn<T: Any>() noa -> UInt32 from "volute_intrinsic__span_drop_fn"
+
   extern def span_type_id<T: Any>() noa -> UInt32 from "volute_intrinsic__span_type_id"
+
   extern def word0<T: Any>(value: T) noa -> USize from "volute_intrinsic__word0"
+
   extern def word1<T: Any>(value: T) noa -> USize from "volute_intrinsic__word1"
+
   extern def word2<T: Any>(value: T) noa -> USize from "volute_intrinsic__word2"
+
   extern def make_ptr<T: Any>(data: USize, ctrl: USize) noa -> &T from "volute_intrinsic__store2"
+
   extern def make_weak<T: Any>(data: USize, ctrl: USize) noa -> ^T from "volute_intrinsic__store2"
+
   extern def make_span<T: Any>(data: USize, length: USize, ctrl: USize) noa -> []T from "volute_intrinsic__store3"
 
   def alloc(payload_size: USize, align: USize, drop_fn: UInt32, type_id: UInt32) -> USize =
@@ -30,20 +39,21 @@ struct Arc
     *(w.offset(3)) <- UInt32(header);
     ctrl
 
-  def payload(ctrl: USize) noa -> USize =
-    ctrl + USize(*(Heap.word(ctrl).offset(3)))
+  def payload(ctrl: USize) noa -> USize = ctrl + USize(*(Heap.word(ctrl).offset(3)))
 
   def retain_strong(ctrl: USize) noa =
     if ctrl != 0 then
     ( var w = Heap.word(ctrl);
       *w <- *w + 1 )
-    else ()
+    else
+      ()
 
   def retain_weak(ctrl: USize) noa =
     if ctrl != 0 then
     ( var w = Heap.word(ctrl).offset(1);
       *w <- *w + 1 )
-    else ()
+    else
+      ()
 
   def release_weak(ctrl: USize) noa =
     if ctrl != 0 then
@@ -51,7 +61,8 @@ struct Arc
       var next = *w - 1;
       *w <- next;
       if next == 0 then Heap.free(ctrl) else () )
-    else ()
+    else
+      ()
 
   def release_strong(ctrl: USize) noa =
     if ctrl != 0 then
@@ -62,8 +73,10 @@ struct Arc
       ( var df = *(w.offset(2));
         if df != 0 then Arc.call_drop(Arc.payload(ctrl), df) else ();
         Arc.release_weak(ctrl) )
-      else () )
-    else ()
+      else
+        () )
+    else
+      ()
 
   def downgrade<T: Any>(ptr: &T) noa -> ^T =
     var ctrl = Arc.word1<&T>(ptr);
@@ -79,7 +92,7 @@ struct Arc
     *(out.offset(2)) <- UInt32(ctrl);
     data
 
-## Heap-allocated runtime-sized spans backed by ARC.
+# Heap-allocated runtime-sized spans backed by ARC.
 struct Span
   def alloc<T: Any>(count: USize, fill: T) -> []T =
     var stride = Mem.size_of<T>();
@@ -88,7 +101,13 @@ struct Span
     else
     ( var align = Mem.align_of<T>();
       var df = Arc.span_drop_fn<T>();
-      var prefix: USize = if df == 0 then 0 else if align > 4 then align else 4;
+      var prefix: USize =
+        if df == 0 then
+          0
+        else if align > 4 then
+          align
+        else
+          4;
       if count > (2147483647 - prefix) / stride then Heap.trap() else ();
       var total = count * stride;
       var ctrl = Arc.alloc(prefix + total, align, df, Arc.span_type_id<T>());
@@ -106,6 +125,7 @@ struct Span
 for<T: Any>
 impl []T =
   extern def len(self) noa -> USize from "volute_intrinsic__word1"
+
   extern def raw(self) noa -> *T from "volute_intrinsic__word0"
 
   def subspan(self, start: USize, count: USize) noa -> []T =
@@ -116,7 +136,7 @@ impl []T =
     var data = self.raw().offset(Int32(start)).addr();
     Arc.make_span<T>(data, count, ctrl)
 
-## Spans are equal when their elements are, in order.
+# Spans are equal when their elements are, in order.
 for<T: PartialEq>
 impl []T: PartialEq =
   def eq(self, other: []T) -> Bool =

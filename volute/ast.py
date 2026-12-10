@@ -101,6 +101,8 @@ class BaseNode:
 
 @dataclass(frozen=True, kw_only=True)
 class File(BaseNode):
+    comments: tuple[str, ...] = ()
+    import_comments: tuple[str, ...] = ()
     definitions: tuple[Definition, ...] = ()
     exports: tuple[Export, ...] = ()
     imports: tuple[Import, ...] = ()
@@ -108,13 +110,17 @@ class File(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Export(BaseNode):
+    comments: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
+    trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
 class Import(BaseNode):
+    comments: tuple[str, ...] = ()
     module: str
     names: tuple[str, ...] = ()
+    trailing_comma: bool = False
 
 
 #
@@ -127,10 +133,12 @@ class Struct(BaseNode):
     is_extern: bool = False
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     derives: tuple[IdType, ...] = ()
+    derives_trailing_comma: bool = False
     name: str
     field_list: tuple[Field, ...] = ()
+    field_list_trailing_comma: bool = False
     def_list: tuple[Def, ...] = ()
 
 
@@ -138,8 +146,9 @@ class Struct(BaseNode):
 class Enum(BaseNode):
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     derives: tuple[IdType, ...] = ()
+    derives_trailing_comma: bool = False
     name: str
     cases: tuple[EnumCase, ...]
     def_list: tuple[Def, ...] = ()
@@ -147,13 +156,15 @@ class Enum(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class EnumCase(BaseNode):
+    comments: tuple[str, ...] = ()
     name: str
     fields: tuple[Field, ...] = ()
+    trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
 class Trait(BaseNode):
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     name: str
     supers: tuple[TypeNode, ...] = ()
     body: tuple[Def, ...] = ()
@@ -163,7 +174,7 @@ class Trait(BaseNode):
 class Impl(BaseNode):
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     trait: TypeNode | None = None
     type: TypeNode
     def_list: tuple[Def, ...] = ()
@@ -177,7 +188,7 @@ class Formal(BaseNode):
 
 @dataclass(frozen=True, kw_only=True)
 class Field(BaseNode):
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     declaration: Param
 
 
@@ -189,7 +200,7 @@ class Def(BaseNode):
     formals: tuple[Formal, ...] = ()
     formals_trailing_comma: bool = False
     params_trailing_comma: bool = False
-    docs: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
     name: str
     params: tuple[Param, ...] = ()
     return_type: TypeNode | None = None
@@ -206,7 +217,7 @@ type Definition = Struct | Enum | Trait | Impl
 
 @dataclass(frozen=True, kw_only=True)
 class Expr(BaseNode):
-    pass
+    comments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -253,6 +264,7 @@ class RecordExpr(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class RecordField(BaseNode):
+    comments: tuple[str, ...] = ()
     name: str
     value: ExprNode
 
@@ -307,6 +319,7 @@ class MatchExpr(Expr):
 
 @dataclass(frozen=True, kw_only=True)
 class MatchArm(BaseNode):
+    comments: tuple[str, ...] = ()
     pattern: PatternNode
     body: ExprNode
 

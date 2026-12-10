@@ -1,4 +1,4 @@
-#! The smallest program: one line of output.
+# The smallest program: one line of output.
 
 struct HelloWorld
   def main() = Print.print("Hello, world!\n")

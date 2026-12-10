@@ -1,88 +1,89 @@
-#! Core traits, Option, and primitive operator implementations.
+# Core traits, Option, and primitive operator implementations.
 
-export {
-  Any, Option, PartialEq, Eq, PartialOrd, Ord,
-  Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr
-}
+export { Any, Option, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
 
-## Every type implements Any, so `T: Any` asks nothing of T.
+# Every type implements Any, so `T: Any` asks nothing of T.
 trait Any
 
-## A value, or none.
+# A value, or none.
 derive(PartialEq, Eq)
 enum Option<T: Any>
   | None
   | Some { value: T }
 
-## `==` and `!=`: `a == b` calls `a.eq(b)` unless the builtins compare a and b
-## with one instruction.
+# `==` and `!=`: `a == b` calls `a.eq(b)` unless the builtins compare a and b
+# with one instruction.
 trait PartialEq =
   def eq(self, other: Self) -> Bool
+
   def ne(self, other: Self) -> Bool = !self.eq(other)
 
-## An equality that is reflexive: every value equals itself. Floats are only
-## PartialEq, since NaN is not equal to NaN.
+# An equality that is reflexive: every value equals itself. Floats are only
+# PartialEq, since NaN is not equal to NaN.
 trait Eq: PartialEq
 
-## `<`, `<=`, `>`, `>=`: implementing `lt` provides the other three.
+# `<`, `<=`, `>`, `>=`: implementing `lt` provides the other three.
 trait PartialOrd: PartialEq =
   def lt(self, other: Self) -> Bool
+
   def le(self, other: Self) -> Bool = self.lt(other) or self.eq(other)
+
   def gt(self, other: Self) -> Bool = other.lt(self)
+
   def ge(self, other: Self) -> Bool = other.lt(self) or self.eq(other)
 
-## A total order. Floats are PartialOrd only.
+# A total order. Floats are PartialOrd only.
 trait Ord: PartialOrd + Eq
 
-## Binary `+`.
+# Binary `+`.
 trait Add =
   def add(self, other: Self) -> Self
 
-## Binary `-`.
+# Binary `-`.
 trait Sub =
   def sub(self, other: Self) -> Self
 
-## Binary `*`.
+# Binary `*`.
 trait Mul =
   def mul(self, other: Self) -> Self
 
-## Binary `/`.
+# Binary `/`.
 trait Div =
   def div(self, other: Self) -> Self
 
-## Binary `%`.
+# Binary `%`.
 trait Rem =
   def rem(self, other: Self) -> Self
 
-## Unary `-`.
+# Unary `-`.
 trait Neg =
   def neg(self) -> Self
 
-## Unary `!`.
+# Unary `!`.
 trait Not =
   def not(self) -> Self
 
-## Unary `~`.
+# Unary `~`.
 trait BitNot =
   def bit_not(self) -> Self
 
-## Binary `&`.
+# Binary `&`.
 trait BitAnd =
   def bit_and(self, other: Self) -> Self
 
-## Binary `|`.
+# Binary `|`.
 trait BitOr =
   def bit_or(self, other: Self) -> Self
 
-## Binary `^`.
+# Binary `^`.
 trait BitXor =
   def bit_xor(self, other: Self) -> Self
 
-## Binary `<<`.
+# Binary `<<`.
 trait Shl =
   def shl(self, other: Self) -> Self
 
-## Binary `>>`.
+# Binary `>>`.
 trait Shr =
   def shr(self, other: Self) -> Self
 
