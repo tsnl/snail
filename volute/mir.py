@@ -7,16 +7,18 @@ for ARC balance across all exits, branches, and loop jumps.
 """
 
 import struct
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Literal
 
 from . import tir, vocab
-from .excepts import InternalError, UserError
+from .excepts import DiagnosticId, InternalError, UserError
+from .source import Loc
 
 __all__ = [
     "ARC_HEADER_SIZE",
+    "COMPTIME_CALL_LIMIT",
     "SPECIALIZATION_LIMIT",
     "ArcArray",
     "ArcCases",
@@ -36,6 +38,7 @@ __all__ = [
     "Convert",
     "CopyScalar",
     "Drop",
+    "Evaluator",
     "ExternAbi",
     "ExternDirect",
     "ExternFunc",
@@ -76,9 +79,63 @@ __all__ = [
 
 def lower(program: tir.Program) -> Program:
     """Specialize reachable functions into verified ANF MIR with explicit ARC ops."""
-    lowered = Lowerer(program).lower()
+    lowered = Lowerer(
+        program.arch, program.impls_by_trait, program.arc_impl, program.entry.loc
+    ).lower(program.entry)
     verify(lowered)
     return lowered
+
+
+@dataclass
+class Evaluator:
+    """Memoized closed expressions, each lowered independently of the runtime entry."""
+
+    arch: vocab.Arch
+    impls: Mapping[tir.TraitDecl, Iterable[tir.ImplDecl]]
+    arc_impl: tir.ImplDecl
+    check_body: Callable[[tir.MethodDecl], None]
+    results: dict[tir.Expr, int] = field(default_factory=dict)
+    active: bool = False
+
+    def evaluate(self, body: tir.Expr, loc: Loc) -> int:
+        if body in self.results:
+            return self.results[body]
+        if self.active:
+            # Lowering a method can itself need a value for a generic argument.
+            raise ValueRequest(body, loc)
+        pending = [ValueRequest(body, loc)]
+        self.active = True
+        try:
+            while pending:
+                query = pending[-1]
+                lowerer = ConstLowerer(self.arch, self.impls, self.arc_impl, query.loc)
+                try:
+                    root = FnLowerer(
+                        lowerer, {}, frozenset(), frozenset()
+                    ).lower_function(
+                        "<compile-time expression>",
+                        (),
+                        query.body.type,
+                        query.body,
+                        None,
+                    )
+                    self.results[query.body] = interpret(
+                        root, lowerer, self.check_body, query.calls
+                    )
+                except ValueRequest as dependency:
+                    if any(q.body == dependency.body for q in pending):
+                        raise eval_error(
+                            dependency.loc,
+                            "comptime-cycle",
+                            "this compile-time value depends on itself",
+                            dependency.calls,
+                        ) from None
+                    pending.append(dependency)
+                else:
+                    pending.pop()
+        finally:
+            self.active = False
+        return self.results[body]
 
 
 def verify(program: Program) -> None:
@@ -485,7 +542,10 @@ class Spec:
 
 @dataclass
 class Lowerer:
-    program: tir.Program
+    arch: vocab.Arch
+    impls_by_trait: Mapping[tir.TraitDecl, Iterable[tir.ImplDecl]]
+    arc_impl: tir.ImplDecl
+    loc: Loc
     layouts: dict[tir.Type, Layout] = field(default_factory=dict)
     visiting: set[tir.Type] = field(default_factory=set)
     functions: list[Function] = field(default_factory=list)
@@ -499,14 +559,13 @@ class Lowerer:
 
     @property
     def ptr_size(self) -> int:
-        return vocab.ptr_bytes(self.program.arch)
+        return vocab.ptr_bytes(self.arch)
 
     @property
     def ptr_vt(self) -> ValType:
-        return "i64" if self.program.arch == "wasm64" else "i32"
+        return "i64" if self.arch == "wasm64" else "i32"
 
-    def lower(self) -> Program:
-        main = self.program.entry
+    def lower(self, main: tir.MethodDecl) -> Program:
         assert isinstance(main.owner, tir.ImplDecl)
         root = Spec(main, main.owner, main.self_type, (), ())
         bytes_new = self._arc_spec("bytes_new")
@@ -518,17 +577,28 @@ class Lowerer:
         while self.pending:
             spec = self.pending.pop()
             if spec.name not in self.started:
+                count = self.method_counts.get(spec.method, 0)
+                if count == SPECIALIZATION_LIMIT:
+                    raise UserError(
+                        spec.method.loc,
+                        "specialization-limit",
+                        f"more than {SPECIALIZATION_LIMIT} specializations of"
+                        f" {spec.method.name}; does a generic method call itself at a"
+                        " growing type?",
+                    )
+                self.method_counts[spec.method] = count + 1
+                self.started.add(spec.name)
                 self._specialize(spec, export=exports.get(spec.name))
         return Program(
             functions=tuple(self.functions),
             intrinsics=tuple(self.intrinsics.values()),
             externs=tuple(self.externs),
             type_names=tuple(self.type_names),
-            arch=self.program.arch,
+            arch=self.arch,
         )
 
     def _arc_spec(self, method_name: str) -> Spec:
-        arc = self.program.arc_impl
+        arc = self.arc_impl
         return Spec(arc.methods[method_name], arc, arc.target, (), ())
 
     def need_arc(self, *methods: str) -> None:
@@ -585,7 +655,7 @@ class Lowerer:
     def layout_of(self, type_: tir.Type) -> Layout:
         if type_ in self.layouts:
             return self.layouts[type_]
-        arch = self.program.arch
+        arch = self.arch
         ptr_size = self.ptr_size
         match type_:
             case tir.PrimitiveType(name="Unit" | "Never"):
@@ -603,7 +673,14 @@ class Lowerer:
                 )
             case tir.SpanType():
                 lay = Layout(ptr_size * 3, ptr_size, None, arc=ArcWord(ptr_size * 2))
-            case tir.ArrayType(element=element, length=length):
+            case tir.ArrayType(element=element):
+                length = type_.count
+                if length >= 1 << (vocab.ptr_bits(arch) - 1):
+                    raise UserError(
+                        self.loc,
+                        "array-too-long",
+                        f"an array cannot hold {length} values",
+                    )
                 elem = self.layout_of(element) if length > 0 else None
                 if elem is None or elem.zero_size:
                     lay = Layout(0, 1, None)
@@ -612,7 +689,7 @@ class Lowerer:
                     bits = vocab.ptr_bits(arch)
                     if total >= 1 << (bits - 1):
                         raise UserError(
-                            self.program.entry.loc,
+                            self.loc,
                             "array-too-long",
                             f"array {tir.describe(type_)} exceeds {bits}-bit size limit",
                         )
@@ -701,17 +778,6 @@ class Lowerer:
         return ExternDirect(lay.scalar or self.ptr_vt)
 
     def _specialize(self, spec: Spec, export: str | None = None) -> None:
-        count = self.method_counts.get(spec.method, 0)
-        if count == SPECIALIZATION_LIMIT:
-            raise UserError(
-                spec.method.loc,
-                "specialization-limit",
-                f"more than {SPECIALIZATION_LIMIT} specializations of"
-                f" {spec.method.name}; does a generic method call itself at a"
-                " growing type?",
-            )
-        self.method_counts[spec.method] = count + 1
-        self.started.add(spec.name)
         method = spec.method
         if method.owner is spec.impl:
             env: dict[tir.ParamType, tir.Type] = {
@@ -770,6 +836,225 @@ class Lowerer:
                     addressed=method.addressed,
                 ).lower_function(spec.name, tuple(param_types), res_ty, body, export)
                 self.functions.append(fn)
+
+
+#
+# On-demand integer MIR evaluation
+#
+
+
+COMPTIME_CALL_LIMIT = 128
+
+
+@dataclass
+class ValueRequest(Exception):
+    body: tir.Expr
+    loc: Loc
+    calls: tuple[str, ...] = ()
+
+
+@dataclass
+class ConstLowerer(Lowerer):
+    requested: dict[str, Spec] = field(default_factory=dict)
+    compiled: dict[str, Function] = field(default_factory=dict)
+
+    def request(self, spec: Spec) -> str:
+        self.requested[spec.name] = spec
+        return spec.name
+
+    def function(
+        self, spec: Spec, check_body: Callable[[tir.MethodDecl], None]
+    ) -> Function:
+        if spec.name not in self.compiled:
+            check_body(spec.method)
+            self._specialize(spec)
+            self.compiled[spec.name] = self.functions[-1]
+        return self.compiled[spec.name]
+
+
+@dataclass
+class ConstBlock:
+    remaining: Iterator[Stmt]
+    loop: Loop | None = None
+
+
+@dataclass
+class ConstFrame:
+    fn: Function
+    dst: int | None
+    locals: list[int]
+    blocks: list[ConstBlock]
+
+    @classmethod
+    def enter(cls, fn: Function, dst: int | None, args: Iterable[int]) -> ConstFrame:
+        values = [0] * len(fn.locals)
+        for local, arg in zip(fn.param_locals, args, strict=True):
+            values[local] = arg
+        return cls(fn, dst, values, [ConstBlock(iter(fn.body))])
+
+    def jump(self, stmt: Break | Continue) -> None:
+        while self.blocks:
+            block = self.blocks.pop()
+            if block.loop is not None and block.loop.label == stmt.label:
+                if isinstance(stmt, Continue):
+                    self.blocks.append(ConstBlock(iter(block.loop.body), block.loop))
+                return
+        raise InternalError("missing compile-time MIR loop label")
+
+
+def interpret(
+    root: Function,
+    lowerer: ConstLowerer,
+    check_body: Callable[[tir.MethodDecl], None],
+    outer_calls: tuple[str, ...],
+) -> int:
+    stack = [ConstFrame.enter(root, None, ())]
+
+    def calls(callee: str | None = None) -> tuple[str, ...]:
+        chain = (*outer_calls, *(frame.fn.name for frame in stack[1:]))
+        return chain if callee is None else (*chain, callee)
+
+    def error(id_: DiagnosticId, message: str, callee: str | None = None) -> UserError:
+        return eval_error(lowerer.loc, id_, message, calls(callee))
+
+    while stack:
+        frame = stack[-1]
+        block = frame.blocks[-1]
+        stmt = next(block.remaining, None)
+        if stmt is None:
+            if block.loop is not None:
+                block.remaining = iter(block.loop.body)
+            else:
+                frame.blocks.pop()
+            continue
+        values = frame.locals
+        match stmt:
+            case ConstScalar(dst=dst, value=int() as n):
+                values[dst] = n
+            case CopyScalar(dst=dst, src=src):
+                values[dst] = values[src]
+            case Unary(dst=dst, op=op, operand=src):
+                n = values[src]
+                values[dst] = int_wrap(
+                    -n if op == "-" else ~n if op == "~" else int(not n),
+                    frame.fn.locals[dst].layout,
+                    lowerer.arch,
+                )
+            case Binary(dst=dst, op=op, left=left, right=right):
+                prim = frame.fn.locals[left].layout.prim
+                assert prim is not None
+                lo, hi = vocab.limits(prim, lowerer.arch)
+                a, b = values[left], values[right]
+                if op in ("/", "%"):
+                    if b == 0:
+                        raise error("comptime-trap", "integer division by zero")
+                    if op == "/" and a == lo and b == -1:
+                        raise error("comptime-trap", f"{prim} division overflows")
+                    q = abs(a) // abs(b)
+                    if (a < 0) != (b < 0):
+                        q = -q
+                    value = q if op == "/" else a - q * b
+                else:
+                    if op in ("<<", ">>"):
+                        b &= (hi - lo).bit_length() - 1
+                    value = INTEGER_OPS[op](a, b)
+                values[dst] = int_wrap(value, frame.fn.locals[dst].layout, lowerer.arch)
+            case Convert(dst=dst, operand=src):
+                if frame.fn.locals[dst].layout.prim not in vocab.INTEGERS:
+                    raise error(
+                        "not-comptime",
+                        "only integer conversions are available at compile time",
+                    )
+                values[dst] = int_wrap(
+                    values[src], frame.fn.locals[dst].layout, lowerer.arch
+                )
+            case If(cond=c, then=yes, otherwise=no):
+                frame.blocks.append(ConstBlock(iter(yes if values[c] else no)))
+            case Loop():
+                frame.blocks.append(ConstBlock(iter(stmt.body), stmt))
+            case Break() | Continue():
+                frame.jump(stmt)
+            case Call(dst=dst, callee=callee, args=args):
+                spec = lowerer.requested.get(callee)
+                if spec is None or isinstance(spec.method.body, tir.ExternLink):
+                    raise error(
+                        "not-comptime",
+                        f"{callee} is unavailable at compile time",
+                        callee,
+                    )
+                if len(outer_calls) + len(stack) > COMPTIME_CALL_LIMIT:
+                    raise error(
+                        "comptime-depth",
+                        f"compile-time call depth exceeds {COMPTIME_CALL_LIMIT}",
+                        callee,
+                    )
+                try:
+                    fn = lowerer.function(spec, check_body)
+                except ValueRequest as dependency:
+                    dependency.calls = calls(callee)
+                    raise
+                if fn.ret_slot is not None or any(
+                    fn.locals[p].storage != "scalar" for p in fn.param_locals
+                ):
+                    raise error(
+                        "not-comptime",
+                        f"{callee} uses an aggregate calling convention",
+                        callee,
+                    )
+                stack.append(ConstFrame.enter(fn, dst, (values[a] for a in args)))
+            case Return(value=src):
+                stack.pop()
+                if not stack:
+                    assert src is not None
+                    return values[src]
+                if frame.dst is not None:
+                    assert src is not None
+                    stack[-1].locals[frame.dst] = values[src]
+            case Unreachable():
+                raise error("comptime-trap", "reached unreachable code")
+            case _:
+                raise error(
+                    "not-comptime",
+                    f"{type(stmt).__name__} is unavailable in scalar compile-time evaluation",
+                )
+    raise InternalError("missing return in compile-time MIR")
+
+
+def eval_error(
+    loc: Loc, id_: DiagnosticId, message: str, calls: tuple[str, ...]
+) -> UserError:
+    if len(calls) > 10:
+        calls = (*calls[:3], "...", *calls[-6:])
+    if calls:
+        message += f" (compile-time calls: {' -> '.join(calls)})"
+    return UserError(loc, id_, message)
+
+
+INTEGER_OPS: Mapping[vocab.BinaryOperator, Callable[[int, int], int]] = {
+    "+": lambda a, b: a + b,
+    "-": lambda a, b: a - b,
+    "*": lambda a, b: a * b,
+    "&": lambda a, b: a & b,
+    "|": lambda a, b: a | b,
+    "^": lambda a, b: a ^ b,
+    "<<": lambda a, b: a << b,
+    ">>": lambda a, b: a >> b,
+    "==": lambda a, b: a == b,
+    "!=": lambda a, b: a != b,
+    "<": lambda a, b: a < b,
+    "<=": lambda a, b: a <= b,
+    ">": lambda a, b: a > b,
+    ">=": lambda a, b: a >= b,
+}
+
+
+def int_wrap(value: int, layout: Layout, arch: vocab.Arch) -> int:
+    prim = layout.prim
+    if prim == "Bool":
+        return int(bool(value))
+    assert prim is not None
+    lo, hi = vocab.limits(prim, arch)
+    return ((value - lo) & (hi - lo)) + lo
 
 
 #
@@ -1016,7 +1301,7 @@ class FnLowerer:
 
     def _index_array(self, base: int, arr_ty: tir.ArrayType, index: tir.Expr) -> int:
         idx = self._lower_scalar(index)
-        self.emit(BoundsCheck(idx, arr_ty.length, const_limit=True))
+        self.emit(BoundsCheck(idx, arr_ty.count, const_limit=True))
         stride = self.layout_of(arr_ty.element).stride
         if stride == 0:
             return base
@@ -1042,6 +1327,10 @@ class FnLowerer:
                     and not isinstance(value, bytes)
                 )
                 self.emit(ConstScalar(dst, value))
+            case tir.ValueRef(arg=arg):
+                value = self.sub(arg)
+                assert dst is not None and isinstance(value, tir.IntArg)
+                self.emit(ConstScalar(dst, value.value))
             case tir.Local(id=local_id):
                 self._lower_local_read(local_id, self.sub(node.type), dst)
             case tir.Var(local=local, init=init, rest=rest):
@@ -1075,11 +1364,11 @@ class FnLowerer:
                 assert isinstance(recv_ty, tir.ArrayType)
                 if self.layout_of(recv_ty).zero_size:
                     self._lower_dropped(operand)
-                    self._emit_span(dst, None, None, recv_ty.length)
+                    self._emit_span(dst, None, None, recv_ty.count)
                 else:
                     data, ctrl = self._lower_arc_place(operand)
                     self.consume_from_live(ctrl)
-                    self._emit_span(dst, data, ctrl, recv_ty.length)
+                    self._emit_span(dst, data, ctrl, recv_ty.count)
             case tir.RawAddrOf():
                 raise InternalError("RawAddrOf only appears as a call receiver")
             case tir.Deref() | tir.Field() | tir.Index():
@@ -1396,9 +1685,7 @@ class FnLowerer:
                 return b""
             case tir.Const(value=value) if not isinstance(value, bytes):
                 assert isinstance(concrete, tir.PrimitiveType)
-                return struct.pack(
-                    prim_pack(concrete.name, self.lowerer.program.arch), value
-                )
+                return struct.pack(prim_pack(concrete.name, self.lowerer.arch), value)
             case tir.Array(elements=elements):
                 assert isinstance(concrete, tir.ArrayType)
                 elem_lay = self.layout_of(concrete.element)
@@ -1440,7 +1727,7 @@ class FnLowerer:
         else:
             receiver_ty = self.sub(node.receiver_type)
             impl, impl_args = tir.resolve_trait_impl(
-                self.lowerer.program.impls_by_trait, node.trait, receiver_ty
+                self.lowerer.impls_by_trait, node.trait, receiver_ty
             )
             method = impl.methods.get(node.method) or node.trait.methods[node.method]
 
@@ -1488,6 +1775,13 @@ class FnLowerer:
             if node.receiver is not None
             else node.arguments
         )
+        if isinstance(self.lowerer, ConstLowerer) and link_name not in (
+            "size_of",
+            "align_of",
+            "trap",
+        ):
+            self.emit(Call(dst, f"intrinsic {link_name}", ()))
+            return
         match link_name:
             case "size_of":
                 assert dst is not None

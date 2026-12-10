@@ -149,7 +149,7 @@ class ParserTests(unittest.TestCase):
         impl = expect(file.definitions[1], ast.Impl)
         trait = expect(file.definitions[2], ast.Trait)
         array = expect(struct.cases[0].fields[0].type, ast.ArrayType)
-        self.assertEqual(array.length, 3)
+        self.assertEqual(expect(array.length, ast.LiteralExpr).value, 3)
         self.assertEqual(expect(array.element, ast.IdType).name, "Text")
         self.assertEqual(expect(impl.trait, ast.IdType).name, "J")
         self.assertEqual(expect(impl.type, ast.IdType).name, "Pair")

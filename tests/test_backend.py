@@ -86,6 +86,179 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(raised.exception.id, "tool-failed")
             self.assertIn("invalid module", raised.exception.message)
 
+    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+    def test_value_generic_arrays_and_mir_evaluation(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Matrix<T, rows: USize, cols: USize> { data: [rows][cols]T }
+              def area(self) -> USize = rows * cols
+
+            struct TilesCount<n: USize> def get() -> USize = n
+            struct Band<n: USize> { data: [n + 1]Int32 }
+            struct Grid
+              def band<m: USize>(xs: [m + 1]Int32) -> Band<m> = Band<m> { data = xs }
+              def width<n: USize>(xs: [n]Int32) -> USize = n
+              def sample() -> Matrix<Int32, Tiles::ceil_div(3, 2), 1 + 1> =
+                Matrix { data = [[11, 12], [21, 22]] }
+
+            struct Tiles
+              def ceil_div(n: USize, d: USize) -> USize =
+                var count: USize = 0;
+                while n >= d do (n <- n - d; count <- count + 1);
+                if n == 0 then count else Tiles::next(count)
+              def next(x: USize) -> USize = x + 1
+            """)
+        program = main_program(
+            textwrap.dedent("""\
+                var m: Matrix<Int32, 2, 2> = Grid::sample();
+                var b = Grid::band<1 + 1>([1, 2, 3]);
+                show(m.area());
+                show(m.data[1][0]);
+                show(Grid::width(b.data));
+                show(TilesCount<Tiles::ceil_div(1920, 16)>::get())
+                """),
+            declarations,
+        )
+        parsed = parser.Parser().program_from_file("main", parse(program))
+        for arch in ("wasm32", "wasm64"):
+            with self.subTest(arch=arch):
+                lowered = mir.lower(tir.elaborate(parsed, "Main", arch))
+                self.assertFalse(
+                    any("main.Tiles." in f.name for f in lowered.functions)
+                )
+                self.assertEqual(
+                    run_binary(wasm.emit(lowered)), ("4\n21\n3\n120\n", "")
+                )
+
+    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+    def test_compile_time_integer_semantics(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Word<n: USize> def value() -> USize = n
+            struct Byte<n: Int8> def value() -> Int8 = n
+            struct Math
+              def word() -> USize = (~USize(0) >> 31) & 3
+              def shift(x: Int8) -> Int8 = (x + 1) >> 8
+              def rem(x: Int8) -> Int8 = x % -1
+              def div(x: Int8) -> Int8 = x / 2
+              def narrow(x: UInt64) -> Int8 = Int8(x)
+              def choose(x: Bool) -> USize = if x then 9 else Math::external()
+              extern def external() noa -> USize from "missing"
+            """)
+        program = main_program(
+            textwrap.dedent("""\
+                show(Word<Math::word()>::value());
+                show(Word<Math::choose(true)>::value());
+                show(Byte<Math::shift(127)>::value());
+                show(Byte<Math::rem(-128)>::value());
+                show(Byte<Math::div(-5)>::value());
+                show(Byte<Math::narrow(18446744073709551615)>::value())
+                """),
+            declarations,
+        )
+        cases: tuple[tuple[vocab.Arch, int], ...] = (("wasm32", 1), ("wasm64", 3))
+        for arch, word in cases:
+            with self.subTest(arch=arch):
+                self.assertEqual(run(program, arch), f"{word}\n9\n-128\n0\n-2\n-1\n")
+
+    def test_value_patterns_in_impls(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Pair<x: USize, y: USize>
+            trait Mark = def mark(self) -> Int32
+            for<n: USize>
+            impl Pair<n + 1, n>: Mark = def mark(self) -> Int32 = 1
+            struct Main def main() -> Int32 = Pair<3, 2> {}.mark()
+            """)
+        self.assertTrue(
+            compile_text(
+                declarations + "impl Pair<4, 2>: Mark = def mark(self) -> Int32 = 2"
+            )
+        )
+        with self.assertRaises(UserError) as overlap:
+            compile_text(
+                declarations + "impl Pair<1 + 2, 2>: Mark = def mark(self) -> Int32 = 2"
+            )
+        self.assertEqual(overlap.exception.id, "overlapping-impls")
+        with self.assertRaises(UserError) as unconstrained:
+            compile_text(declarations.replace("Pair<n + 1, n>", "Pair<n + 1, 0>"))
+        self.assertEqual(unconstrained.exception.id, "unconstrained-type-parameter")
+
+    def test_compile_time_diagnostics(self) -> None:
+        for text, id_, message in (
+            ("struct Bad<n: Float32>", "invalid-value-parameter", "integer type"),
+            ("struct Bad { x: [true]Unit }", "type-mismatch", "USize"),
+            ("struct Bad { x: [USize(1) / 0]Unit }", "comptime-trap", "zero"),
+            ("struct Bad { x: [USize(Int8(-128) / -1)]Unit }", "comptime-trap", "Int8"),
+            (
+                'struct H extern def n() noa -> USize from "host" struct Bad { x: [H::n()]Unit }',
+                "not-comptime",
+                "H.n",
+            ),
+            (
+                "struct H def n(x: USize) = var xs: [x]UInt8 = []; ()",
+                "not-comptime",
+                "runtime value",
+            ),
+            (
+                "struct S<n: USize> struct Bad { x: S<Int32> }",
+                "type-mismatch",
+                "compile-time USize",
+            ),
+            ("struct S<T> struct Bad { x: S<3> }", "type-mismatch", "type argument"),
+            (
+                "struct H def n()->USize = USize(7.5) struct Bad { x: [H::n()]Unit }",
+                "not-comptime",
+                "compile-time",
+            ),
+            (
+                "struct S<n: USize> struct H def f<m: USize>(s: S<m + 1>) -> S<1 + m> = s",
+                "type-mismatch",
+                "expected",
+            ),
+        ):
+            with self.subTest(text=text), self.assertRaises(UserError) as raised:
+                compile_text(text + " struct Main def main() = ()")
+            self.assertEqual(raised.exception.id, id_)
+            self.assertIn(message, raised.exception.message)
+
+    def test_compile_time_depth_and_dependency_cycles(self) -> None:
+        helper = "struct H def f(x: USize) -> USize = if x == 0 then 1 else H::f(x - 1)"
+        main = "struct Main def main() = ()"
+        for depth in (mir.COMPTIME_CALL_LIMIT - 1, mir.COMPTIME_CALL_LIMIT):
+            program = f"{helper} struct V {{ x: [H::f({depth})]Unit }} {main}"
+            if depth < mir.COMPTIME_CALL_LIMIT:
+                self.assertTrue(compile_text(program))
+            else:
+                with self.assertRaises(UserError) as overflow:
+                    compile_text(program)
+                self.assertEqual(overflow.exception.id, "comptime-depth")
+
+        for methods, root, id_, names in (
+            (
+                "def a(x: USize) -> USize = H::b(x + 1) def b(x: USize) -> USize = H::a(x)",
+                "H::a(0)",
+                "comptime-depth",
+                ("H.a", "H.b"),
+            ),
+            (
+                "def a<n: USize>() -> USize = H::get<H::a<n + 1>()>() def get<n: USize>() -> USize = n",
+                "H::a<0>()",
+                "comptime-depth",
+                ("H.a<0>", "H.a<1>"),
+            ),
+            (
+                "def a<n: USize>() -> USize = H::get<H::a<n>()>() def get<n: USize>() -> USize = n",
+                "H::a<0>()",
+                "comptime-cycle",
+                ("H.a<0>",),
+            ),
+        ):
+            with self.subTest(root=root), self.assertRaises(UserError) as raised:
+                compile_text(
+                    f"struct H {methods} struct Bad {{ x: [{root}]Unit }} struct Main def main() = ()"
+                )
+            self.assertEqual(raised.exception.id, id_)
+            for name in names:
+                self.assertIn(name, raised.exception.message)
+
     def test_static_calls_and_extern_signatures(self) -> None:
         file = parse(
             'struct Print extern def print_utf8(text: []UInt8) from "print" struct Main def main() = Print::print_utf8("hello".utf8())'

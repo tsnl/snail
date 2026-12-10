@@ -212,6 +212,51 @@ Inherent and trait methods can also be called with uniform function call syntax
 arguments follow `::` on method calls (`x.f::<Int32>(y)`, since `x.f < y`
 compares) and `<...>` or `::<...>` on static calls (`T::f<U>()`, `T::f::<U>()`).
 
+A lowercase generic parameter declares a compile-time integer value. Give it
+an integer type in a struct, enum, method, or `for<...>` list. Its name is
+available in types and method bodies.
+
+```volute
+struct Matrix<T, rows: USize, cols: USize> { data: [rows][cols]T }
+  def area(self) -> USize = rows * cols
+
+struct Tiles
+  def ceil_div(n: USize, d: USize) -> USize =
+    n / d + (if n % d == 0 then 0 else 1)
+
+struct Frame { tiles: [Tiles::ceil_div(1920, 16)]UInt8 }
+
+struct Grid
+  def sample() -> Matrix<Int32, 1 + 1, 2> =
+    Matrix { data = [[1, 2], [3, 4]] }
+
+  def width<n: USize>(xs: [n]Int32) -> USize = n
+```
+
+An array count expects a compile-time `USize`. A value argument expects the
+type of its binder. Literals, conversions, arithmetic and ordinary method calls
+use the same typing and integer rules as in method bodies, including the chosen
+target's `USize` width. In angle brackets, parenthesize shifts, bitwise
+operations, comparisons and control flow, as in `Word<(n >> 1)>`. An explicit
+argument such as `Grid::width<2>([7, 8])` can also be inferred from the argument's
+array type as `Grid::width([7, 8])`.
+
+In a generic declaration, `n + 1` stays symbolic until substitution gives it a
+concrete value. Open expressions must agree structurally. Inference can read
+`n` directly from `[n]T`. It does not solve `n + 1 = 3`. In an impl target
+each binder needs a direct occurrence. Other positions can use the inferred
+value, as in `for<n: USize> impl Pair<n + 1, n>`. Impl coherence rejects
+potential overlaps that depend on an unresolved arithmetic equation.
+
+The compiler evaluates closed integer expressions on concrete MIR. A helper may
+call another method, branch, reassign locals, and loop. It may appear later in
+the file. Each evaluated call must use operations available to the scalar
+interpreter. Host calls, floating-point operations, and memory access produce a
+diagnostic when reached. `noa` retains its allocation meaning. A runtime
+parameter or local cannot supply a type argument or array count. Evaluation
+allows 128 active Volute calls and reports the call chain on overflow. Loops
+have no iteration limit.
+
 ### Operator overloading, equality, and `derive`
 
 All value operators desugar directly to prelude trait calls (primitive impls

@@ -330,9 +330,7 @@ class Builder:
             target = ast.IdType(
                 loc=data.loc,
                 name=data.name,
-                arguments=tuple(
-                    ast.IdType(loc=f.loc, name=f.name) for f in data.formals
-                ),
+                arguments=tuple(formal_argument(f) for f in data.formals),
             )
             out.append(
                 ast.Impl(
@@ -613,7 +611,7 @@ class Builder:
                 return ast.ArrayType(
                     loc=loc,
                     element=element,
-                    length=int(self._field_text(length, "value")),
+                    length=self.build_expr(length),
                 )
             case "ptr_type":
                 return ast.PtrType(
@@ -687,6 +685,9 @@ class Builder:
             ast.Formal(
                 loc=self.loc(f),
                 name=self._field_text(f, "name"),
+                value_type=self.build_type(v)
+                if (v := f.child_by_field_name("value_type")) is not None
+                else None,
                 bounds=tuple(
                     self.build_type(b) for b in f.children_by_field_name("bound")
                 ),
@@ -728,10 +729,16 @@ class Builder:
             out.append(ast.FieldPattern(loc=f_loc, name=name, pattern=pat))
         return tuple(out)
 
-    def _type_list(self, node: tree_sitter.Node | None) -> tuple[ast.TypeNode, ...]:
+    def _type_list(self, node: tree_sitter.Node | None) -> tuple[ast.GenericArg, ...]:
         if node is None:
             return ()
-        return tuple(self.build_type(c) for c in node.named_children if not c.is_extra)
+        return tuple(
+            self.build_type(c)
+            if node.field_name_for_child(i) == "type"
+            else ast.ValueArg(loc=self.loc(c), expr=self.build_expr(c))
+            for i, c in enumerate(node.children)
+            if c.is_named and not c.is_extra
+        )
 
     def _expr_list(self, node: tree_sitter.Node | None) -> tuple[ast.ExprNode, ...]:
         if node is None:
@@ -866,12 +873,22 @@ def desugar_fmt(
     )
 
 
+def formal_argument(formal: ast.Formal) -> ast.GenericArg:
+    if formal.value_type is not None:
+        return ast.ValueArg(
+            loc=formal.loc, expr=ast.LidExpr(loc=formal.loc, name=formal.name)
+        )
+    return ast.IdType(loc=formal.loc, name=formal.name)
+
+
 def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl:
     if trait_name not in ("PartialEq", "Eq"):
         raise UserError(loc, "not-derivable", f"{trait_name} cannot be derived")
     trait_type = ast.IdType(loc=loc, name=trait_name)
     formals = tuple(
-        ast.Formal(
+        f
+        if f.value_type is not None
+        else ast.Formal(
             loc=f.loc,
             name=f.name,
             bounds=(*f.bounds, ast.IdType(loc=loc, name=trait_name)),
@@ -881,7 +898,7 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
     target = ast.IdType(
         loc=loc,
         name=data.name,
-        arguments=tuple(ast.IdType(loc=f.loc, name=f.name) for f in formals),
+        arguments=tuple(formal_argument(f) for f in formals),
     )
     if trait_name == "Eq":
         return ast.Impl(loc=loc, formals=formals, type=target, trait=trait_type)

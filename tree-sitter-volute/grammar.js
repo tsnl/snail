@@ -19,9 +19,9 @@ export default grammar({
     // A def's `params` is the self or the plain list itself.
     inline: $ => [$.param_list],
 
-    // None: the parse table is deterministic, and nothing declares a
-    // precedence. The shape of the rules settles every choice.
-    conflicts: _ => [],
+    // In a generic argument the token after [n] distinguishes an array type
+    // from an array expression used as an operand.
+    conflicts: $ => [[$.array_expr, $.array_type]],
 
     // Formers delimit definitions and expressions even without newlines.
     reserved: {
@@ -487,13 +487,10 @@ export default grammar({
         // `[3]Int32` holds three; `[]Int32` is a span, a view of any count.
         array_type: $ => seq(
             "[",
-            optional(field("length", $.const)),
+            optional(field("length", $._value_expr)),
             "]",
             field("element", $.type),
         ),
-
-        // A constant known when the program is compiled. Only Int64 for now.
-        const: $ => field("value", $.int_literal),
 
         //
         // Terminals
@@ -525,11 +522,12 @@ export default grammar({
 
         formal_list: $ => seq("<", comma1(field("formal", $.formal)), ">"),
         // `T: Show + Eq`: each bound is a trait T implements.
-        formal: $ => seq(
-            field("name", $.tid),
-            optional(seq(":", sep1(field("bound", $.type), "+"))),
+        formal: $ => choice(
+            seq(field("name", $.tid), optional(seq(":", sep1(field("bound", $.type), "+")))),
+            seq(field("name", $.lid), ":", field("value_type", $.type)),
         ),
-        type_argument_list: $ => seq("<", comma1(field("type", $.type)), ">"),
+        // Parentheses admit comparisons in an argument without consuming the closing >.
+        type_argument_list: $ => seq("<", comma1(choice(field("type", $.type), field("value", $._additive_expr))), ">"),
 
         param_list: $ => choice($.self_param_list, $.plain_param_list),
         self_param_list: $ => seq(

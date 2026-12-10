@@ -44,6 +44,20 @@ class FormatterTests(unittest.TestCase):
                 )
                 self.assertEqual(format_text(formatted), formatted)
 
+    def test_value_parameter_and_expression_formatting(self) -> None:
+        self.assert_formats(
+            """
+            struct Matrix<T,rows:USize,cols:USize>{data:[rows][cols +1]T}
+            struct Grid def make<n:USize>()->Matrix<Int32,n+1,Tiles::cols(7)>=Grid::make<n>()
+            """,
+            """
+            struct Matrix<T, rows: USize, cols: USize> { data: [rows][cols + 1]T }
+
+            struct Grid
+              def make<n: USize>() -> Matrix<Int32, n + 1, Tiles::cols(7)> = Grid::make<n>()
+            """,
+        )
+
     def test_magic_trailing_commas_force_line_breaks(self) -> None:
         self.assert_formats(
             """
