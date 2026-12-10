@@ -395,8 +395,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(add.right, ast.BinaryExpr).operator, "*")
         left = expect(expression("a - b - c", ast.BinaryExpr).left, ast.BinaryExpr)
         self.assertEqual(left.operator, "-")
-        # `&` and `^` bind tighter than a comparison, and `&` tighter than `^`;
-        # `|` binds loosest of all, since a bar also starts a match arm.
+        # `&`, `^`, and `|` bind tighter than comparisons, with `&` > `^` > `|`.
         test = expression("x & 1 == 0 and y ^ z & 1 != m << 2", ast.BinaryExpr)
         self.assertEqual(test.operator, "and")
         bit = expect(test.left, ast.BinaryExpr)
@@ -407,7 +406,26 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((differs.operator, xor.operator), ("!=", "^"))
         self.assertEqual(expect(xor.right, ast.BinaryExpr).operator, "&")
         self.assertEqual(expect(differs.right, ast.BinaryExpr).operator, "<<")
-        self.assertEqual(expression("a | b == c", ast.BinaryExpr).operator, "|")
+        or_eq = expression("a | b == c", ast.BinaryExpr)
+        self.assertEqual(or_eq.operator, "==")
+        self.assertEqual(expect(or_eq.left, ast.BinaryExpr).operator, "|")
+        or_and = expression("a | b and c", ast.BinaryExpr)
+        self.assertEqual(or_and.operator, "and")
+        self.assertEqual(expect(or_and.left, ast.BinaryExpr).operator, "|")
+        xor_or = expression("a ^ b | c", ast.BinaryExpr)
+        self.assertEqual(xor_or.operator, "|")
+        self.assertEqual(expect(xor_or.left, ast.BinaryExpr).operator, "^")
+        # Inside a match arm, bitwise `|` requires parentheses while comparisons work bare.
+        arm_match = expression(
+            "match x with | 1 -> a == b | 2 -> (a | b == c) | _ -> 0",
+            ast.MatchExpr,
+        )
+        self.assertEqual(expect(arm_match.arms[0].body, ast.BinaryExpr).operator, "==")
+        inner_eq = expect(
+            expect(arm_match.arms[1].body, ast.ParenExpr).value, ast.BinaryExpr
+        )
+        self.assertEqual(inner_eq.operator, "==")
+        self.assertEqual(expect(inner_eq.left, ast.BinaryExpr).operator, "|")
         # An open form ends an expression and takes everything after it but a
         # `;`, which goes on with the block; it is never an operator's operand.
         node = expression("x; if c then a else b | z; y", ast.SequenceExpr)
@@ -765,14 +783,14 @@ class ParserTests(unittest.TestCase):
             (root / "src/math").mkdir(parents=True)
             (root / "app").mkdir()
             (root / "src/math/add.volute").write_text(
-                "export { Add } struct Add def one(x: Int32) -> Int32 = x + 1\n"
+                "export { Adder } struct Adder def one(x: Int32) -> Int32 = x + 1\n"
             )
             (root / "src/math.volute").write_text(
-                "export { Add } import { math.add { Add } }\n"
+                "export { Adder } import { math.add { Adder } }\n"
             )
             entry = root / "app/math.volute"
             entry.write_text(
-                "import { math { Add } } struct Main def main() -> Int32 = Add.one(41)\n"
+                "import { math { Adder } } struct Main def main() -> Int32 = Adder.one(41)\n"
             )
             result = subprocess.run(
                 [

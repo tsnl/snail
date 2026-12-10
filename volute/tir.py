@@ -1168,6 +1168,19 @@ class Elaborator:
             "field",
         )
 
+    def _impls_overlap(self, earlier: ImplDecl, later: ImplDecl) -> bool:
+        formals = frozenset((*earlier.formals, *later.formals))
+        sub = unify_symmetric(earlier.target, later.target, formals)
+        if sub is None:
+            return False
+        for formal in (*earlier.formals, *later.formals):
+            resolved = sub.get(formal, formal)
+            if free_params(resolved) & formals:
+                continue
+            if any(not self.implements(resolved, trait) for trait in formal.bounds):
+                return False
+        return True
+
     def _register_impl(self, later: ImplDecl, registered: list[ImplDecl]) -> None:
         """Insert `later` into the coherent impl table, rejecting overlaps on entry."""
         for earlier in registered:
@@ -1178,10 +1191,7 @@ class Elaborator:
             )
             if later.trait is None and not shared:
                 continue
-            if (
-                self.match_impl(earlier, later.target) is None
-                and self.match_impl(later, earlier.target) is None
-            ):
+            if not self._impls_overlap(earlier, later):
                 continue
             place = earlier.loc.as_link()
             if later.trait is None:
@@ -1298,12 +1308,7 @@ class Elaborator:
             ids = count()
             values: dict[str, Expr] = {}
             if method.self_kind is not None:
-                self_local = Local(next(ids), "self", method.self_param_type)
-                bare_recv = auto_deref_place(self_local)
-                if isinstance(bare_recv.type, StructType):
-                    for idx, f in enumerate(fields_of(bare_recv.type)):
-                        values[f.name] = PlaceField(bare_recv, idx, f.type)
-                values["self"] = self_local
+                values["self"] = Local(next(ids), "self", method.self_param_type)
             for p_name, p_type in method.params:
                 values[p_name] = Local(next(ids), p_name, p_type)
             body_el = BodyElaborator(
@@ -1665,6 +1670,12 @@ class BodyElaborator:
             self.addressed.add(local_id)
 
     def make_addr_of(self, operand: Expr, loc: Loc) -> AddrOf:
+        if is_raw_backed(operand):
+            raise TypeCheckError(
+                loc,
+                "invalid-conversion",
+                f"cannot convert a raw pointer place to &{describe(operand.type)}",
+            )
         if self.in_noa and not is_arc_backed(operand):
             raise TypeCheckError(
                 loc,
@@ -1737,7 +1748,7 @@ class BodyElaborator:
             case ast.UnaryExpr():
                 return self.unary(node, expected)
             case ast.BinaryExpr():
-                return self.binary(node)
+                return self.binary(node, expected)
             case ast.ConversionExpr():
                 return self.conversion(node)
             case ast.FmtExpr():
@@ -1875,17 +1886,6 @@ class BodyElaborator:
         return Jump(self.loop_frame.label, "continue")
 
     def assign(self, node: ast.AssignExpr) -> Set:
-        inner = unwrap_parens(node.target)
-        if isinstance(inner, ast.LidExpr):
-            found = self.lookup_value(inner.name, inner.loc)
-            if not isinstance(found, Local):
-                raise TypeCheckError(
-                    node.target.loc,
-                    "not-assignable",
-                    f"{inner.name!r} is not a local here: a field is set as"
-                    f" `self.{inner.name} <- ...`",
-                )
-            return Set(found, self.check(node.value, found.type))
         target = self.expr(node.target)
         if not is_place(target):
             raise TypeCheckError(
@@ -1934,28 +1934,42 @@ class BodyElaborator:
             )
         if node.operator == "*":
             return self.deref(node.operand, node.loc)
-        operand = self.expr(node.operand)
+        operand = self.expr(node.operand, expected)
         result = (
             vocab.unary_result(node.operator, operand.type.name)
             if isinstance(operand.type, PrimitiveType)
             else None
         )
-        if result is None:
-            raise undefined(node.operator, operand.type, node.loc)
-        return Unary(node.operator, operand, PrimitiveType(result))
+        if result is not None:
+            return Unary(node.operator, operand, PrimitiveType(result))
+        if node.operator in UNARY_TRAITS:
+            trait_name, method_name = UNARY_TRAITS[node.operator]
+            hit = self.elaborator.lookup(
+                operand.type,
+                method_name,
+                node.loc,
+                self.module,
+                self.elaborator.prelude_trait(trait_name),
+            )
+            if hit is not None:
+                return self._finish_call(
+                    hit, operand.type, operand, (), (), expected, node.loc
+                )
+        raise undefined(node.operator, operand.type, node.loc)
 
-    def binary(self, node: ast.BinaryExpr) -> Expr:
+    def binary(self, node: ast.BinaryExpr, expected: Type | None = None) -> Expr:
         if node.operator in ("and", "or"):
             left = self.check(node.left, BOOL)
             right = self.check(node.right, BOOL)
             if node.operator == "and":
                 return If(left, right, Const(False, BOOL), BOOL)
             return If(left, Const(True, BOOL), right, BOOL)
+        hint = expected if node.operator in VALUE_PRESERVING_OPS else None
         if literal_value(node.left) is not None and literal_value(node.right) is None:
-            right_val: Expr | None = self.expr(node.right)
+            right_val: Expr | None = self.expr(node.right, hint)
             left = self.check(node.left, right_val.type)
         else:
-            left = self.expr(node.left)
+            left = self.expr(node.left, hint)
             right_val = None
         result = (
             vocab.binary_result(node.operator, left.type.name)
@@ -1970,6 +1984,17 @@ class BodyElaborator:
                 node.operator,
                 left,
                 node.right if right_val is None else right_val,
+                node.loc,
+            )
+        if node.operator in BINARY_TRAITS:
+            trait_name, method_name = BINARY_TRAITS[node.operator]
+            return self._binary_trait_op(
+                node.operator,
+                trait_name,
+                method_name,
+                left,
+                node.right if right_val is None else right_val,
+                BOOL if trait_name == "PartialOrd" else hint,
                 node.loc,
             )
         raise undefined(node.operator, left.type, node.loc)
@@ -1989,20 +2014,41 @@ class BodyElaborator:
         if prim is not None:
             rhs = self.check(right, left.type) if isinstance(right, ast.Expr) else right
             return Binary(op, left, rhs, PrimitiveType(prim))
+        return self._binary_trait_op(
+            op,
+            "PartialEq",
+            "eq" if op == "==" else "ne",
+            left,
+            right,
+            BOOL,
+            loc,
+        )
+
+    def _binary_trait_op(
+        self,
+        op: vocab.BinaryOperator,
+        trait_name: str,
+        method_name: str,
+        left: Expr,
+        right: Expr | ast.ExprNode,
+        expected: Type | None,
+        loc: Loc,
+    ) -> Expr:
         hit = self.elaborator.lookup(
             left.type,
-            "eq" if op == "==" else "ne",
+            method_name,
             loc,
             self.module,
-            self.elaborator.prelude_trait("PartialEq"),
+            self.elaborator.prelude_trait(trait_name),
         )
         if hit is None:
             raise undefined(op, left.type, loc)
         if isinstance(right, ast.Expr):
-            return self._finish_call(hit, left.type, left, (), (right,), BOOL, loc)
+            return self._finish_call(hit, left.type, left, (), (right,), expected, loc)
         assert isinstance(hit, ResolvedCall | BoundCall)
         self.check_noa_call(hit.method, loc)
-        return call_hit(hit, left.type, (), left, (right,), BOOL)
+        res_type = BOOL if trait_name in ("PartialEq", "PartialOrd") else left.type
+        return call_hit(hit, left.type, (), left, (right,), res_type)
 
     def conversion(self, node: ast.ConversionExpr) -> Convert:
         value = self.expr(node.value)
@@ -2321,6 +2367,13 @@ class BodyElaborator:
                     )
                 if name == "len":
                     return Seq(derefed, Const(derefed.type.length, USIZE), USIZE)
+                if is_raw_backed(derefed):
+                    raise TypeCheckError(
+                        loc,
+                        "invalid-conversion",
+                        f"cannot take a span of a raw pointer place"
+                        f" {describe(derefed.type)}",
+                    )
                 if self.in_noa and not is_arc_backed(derefed):
                     raise TypeCheckError(
                         loc,
@@ -2380,7 +2433,7 @@ class BodyElaborator:
             )
         if kind == "raw":
             return self.make_raw_addr_of(receiver)
-        if place_root_local(receiver) is None and not is_arc_backed(receiver):
+        if is_raw_backed(receiver):
             raise TypeCheckError(
                 loc,
                 "receiver-mismatch",
@@ -2828,22 +2881,97 @@ def auto_deref(expr: Expr) -> Expr:
     return expr
 
 
-def auto_deref_place(place: Place) -> Place:
-    while (target := deref_target(place.type)) is not None:
-        place = Deref(place, target)
-    return place
-
-
 def field_expr(receiver: Expr, index: int, type_: Type) -> PlaceField | FieldExpr:
     if is_place(receiver):
         return PlaceField(receiver, index, type_)
     return FieldExpr(receiver, index, type_)
 
 
-def unwrap_parens(node: ast.ExprNode) -> ast.ExprNode:
-    while isinstance(node, ast.ParenExpr) and node.value is not None:
-        node = node.value
-    return node
+VALUE_PRESERVING_OPS: frozenset[vocab.BinaryOperator] = frozenset(
+    ("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>")
+)
+
+BINARY_TRAITS: Mapping[vocab.BinaryOperator, tuple[str, str]] = {
+    "+": ("Add", "add"),
+    "-": ("Sub", "sub"),
+    "*": ("Mul", "mul"),
+    "/": ("Div", "div"),
+    "%": ("Rem", "rem"),
+    "&": ("BitAnd", "bit_and"),
+    "|": ("BitOr", "bit_or"),
+    "^": ("BitXor", "bit_xor"),
+    "<<": ("Shl", "shl"),
+    ">>": ("Shr", "shr"),
+    "<": ("PartialOrd", "lt"),
+    "<=": ("PartialOrd", "le"),
+    ">": ("PartialOrd", "gt"),
+    ">=": ("PartialOrd", "ge"),
+}
+
+UNARY_TRAITS: Mapping[vocab.UnaryOperator, tuple[str, str]] = {
+    "-": ("Neg", "neg"),
+    "!": ("Not", "not"),
+    "~": ("BitNot", "bit_not"),
+}
+
+
+def unify_symmetric(
+    left: Type, right: Type, formals: frozenset[ParamType]
+) -> dict[ParamType, Type] | None:
+    sub: dict[ParamType, Type] = {}
+
+    def resolve(ty: Type) -> Type:
+        while isinstance(ty, ParamType) and ty in sub:
+            ty = sub[ty]
+        return ty
+
+    def apply(ty: Type) -> Type:
+        return map_types(
+            ty,
+            lambda t: apply(sub[t]) if isinstance(t, ParamType) and t in sub else t,
+        )
+
+    def bind(var: ParamType, target: Type) -> bool:
+        target = apply(target)
+        if var == target:
+            return True
+        if var in free_params(target):
+            return False
+        sub[var] = target
+        return True
+
+    def go(a: Type, b: Type) -> bool:
+        a, b = resolve(a), resolve(b)
+        if a == b:
+            return True
+        if isinstance(a, ParamType) and a in formals:
+            return bind(a, b)
+        if isinstance(b, ParamType) and b in formals:
+            return bind(b, a)
+        match a, b:
+            case (
+                (StructType(decl=d1, args=a1) | EnumType(decl=d1, args=a1)),
+                (StructType(decl=d2, args=a2) | EnumType(decl=d2, args=a2)),
+            ) if d1 is d2 and len(a1) == len(a2):
+                return all(go(x, y) for x, y in zip(a1, a2, strict=True))
+            case ArrayType(element=e1, length=n1), ArrayType(element=e2, length=n2) if (
+                n1 == n2
+            ):
+                return go(e1, e2)
+            case SpanType(element=e1), SpanType(element=e2):
+                return go(e1, e2)
+            case PtrType(kind=k1, target=t1), PtrType(kind=k2, target=t2) if k1 == k2:
+                return go(t1, t2)
+            case RecordType(fields=f1), RecordType(fields=f2) if tuple(
+                f.name for f in f1
+            ) == tuple(f.name for f in f2):
+                return all(go(x.type, y.type) for x, y in zip(f1, f2, strict=True))
+            case _:
+                return False
+
+    if not go(left, right):
+        return None
+    return {var: apply(val) for var, val in sub.items()}
 
 
 def tag_switch(
@@ -2901,6 +3029,17 @@ def is_arc_backed(expr: Expr) -> bool:
                 expr = r
             case SpanIndex():
                 return True
+            case _:
+                return False
+
+
+def is_raw_backed(expr: Expr) -> bool:
+    while True:
+        match expr:
+            case Deref(operand=op):
+                return isinstance(op.type, PtrType) and op.type.kind == "raw"
+            case PlaceField(receiver=r) | PlaceIndex(receiver=r):
+                expr = r
             case _:
                 return False
 

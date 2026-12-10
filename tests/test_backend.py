@@ -324,12 +324,25 @@ class BackendTests(unittest.TestCase):
                 "overlapping-impls",
             ),
             (
-                # Blanket impls that share only some types meet at a call.
+                # Overlapping blanket impls are rejected at declaration time.
                 "trait A trait B trait I = def f(self) -> Int32 struct S "
                 "impl S: A impl S: B "
                 "for<T: A> impl T: I = def f(self) -> Int32 = 1 for<T: B> impl T: I = def f(self) -> Int32 = 2 "
                 "struct Main def main() = var x = S {}.f(); ()",
-                "ambiguous-method",
+                "overlapping-impls",
+            ),
+            (
+                # Partial overlap between generic impls is rejected via symmetric unification.
+                "trait Tr = def f(self) -> Int32 struct Pair<A: Any, B: Any> { a: A, b: B } "
+                "for<T: Any> impl Pair<T, Int32>: Tr = def f(self) -> Int32 = 1 "
+                "for<U: Any> impl Pair<Int32, U>: Tr = def f(self) -> Int32 = 2 "
+                "struct Main def main() = ()",
+                "overlapping-impls",
+            ),
+            (
+                # Array whose byte size overflows 32-bit linear memory is rejected.
+                "struct Main def main() = var a: Option<[1073741824]Int64> = Option.None; ()",
+                "array-too-long",
             ),
             (
                 "trait I = def f(self) -> Int32 struct S struct Main "
@@ -526,7 +539,7 @@ class BackendTests(unittest.TestCase):
             struct Marker
             struct Wrapped { marker: Marker, nothing: Unit }
             struct Mixed { a: Unit, b: Int32, c: Marker, d: Int32 }
-              def sum(self) -> Int32 = b + d
+              def sum(self) -> Int32 = self.b + self.d
             enum Maybe<T: Any> | None | Some { value: T }
             struct Main
               def id<T: Any>(x: T) -> T = x
@@ -553,7 +566,7 @@ class BackendTests(unittest.TestCase):
     def test_assignment(self) -> None:
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
-              def shift(&self, by: Int32) = self.x <- x + by
+              def shift(&self, by: Int32) = self.x <- self.x + by
             struct Line { start: Point, end: Point }
             struct Holder { unit: Unit, count: Int32 }
             struct Counter
@@ -609,12 +622,14 @@ class BackendTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
-        # A field is set through `self`, not by its bare name.
-        with self.assertRaises(UserError) as raised:
-            compile_text(
-                main_program("()", "struct P { x: Int32 } def reset(self) = x <- 0")
-            )
-        self.assertEqual(raised.exception.id, "not-assignable")
+        # Fields are always accessed and set through `self`, never by bare name.
+        for bad in (
+            "struct P { x: Int32 } def reset(self) = x <- 0",
+            "struct P { x: Int32 } def get(self) -> Int32 = x",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(UserError) as raised:
+                compile_text(main_program("()", bad))
+            self.assertEqual(raised.exception.id, "missing-symbol")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_loops(self) -> None:
@@ -774,7 +789,7 @@ class BackendTests(unittest.TestCase):
                 "4",
             ),
             (
-                "struct Pair { left: Int32, right: Int32 } def sum(self) -> Int32 = left + right struct Main def main() -> Int32 = Pair {right=4, left=3}.sum()",
+                "struct Pair { left: Int32, right: Int32 } def sum(self) -> Int32 = self.left + self.right struct Main def main() -> Int32 = Pair {right=4, left=3}.sum()",
                 "7",
             ),
         )
@@ -796,11 +811,11 @@ class BackendTests(unittest.TestCase):
               ## The type's own method wins over the trait's.
               def twice(self) -> Int32 = 7
             struct Box<T: Shape> { value: T }
-              def area(self) -> Int32 = value.area()
+              def area(self) -> Int32 = self.value.area()
             impl Square: Shape =
-              def area(self) -> Int32 = side * side
+              def area(self) -> Int32 = self.side * self.side
             impl Rect: Shape =
-              def area(self) -> Int32 = w * h
+              def area(self) -> Int32 = self.w * self.h
             ## A blanket impl: every Shape describes itself.
             for<T: Shape>
             impl T: Describe =
@@ -893,12 +908,12 @@ class BackendTests(unittest.TestCase):
             "src/geo/points.volute": """\
                 export { Point, Area }
                 struct Point { x: Int32, y: Int32 }
-                  def sum(self) -> Int32 = x + y
+                  def sum(self) -> Int32 = self.x + self.y
                 struct Hidden
                 trait Area =
                   def area(self) -> Int32
                 impl Point: Area =
-                  def area(self) -> Int32 = x * y
+                  def area(self) -> Int32 = self.x * self.y
                 """,
             "src/other.volute": """\
                 export { Point, Maker }
@@ -927,7 +942,7 @@ class BackendTests(unittest.TestCase):
             "src/pkg/inner.volute": """\
                 export { Value }
                 struct Value { n: Int32 }
-                  def doubled(self) -> Int32 = n * 2
+                  def doubled(self) -> Int32 = self.n * 2
                 """,
             "src/pkg.volute": """\
                 export { Value }
@@ -999,7 +1014,7 @@ class BackendTests(unittest.TestCase):
                 struct Lib { n: Int64 }
                   def hidden() -> Hidden = Hidden { n = 4 }
                   def sum<U: Any>(self, h: Hidden, other: Self, keep: U) -> Int64 =
-                    n + h.n + other.n
+                    self.n + h.n + other.n
                 """,
             "app/main.volute": """\
                 import { lib { Lib } }
@@ -1261,7 +1276,7 @@ class BackendTests(unittest.TestCase):
         program = textwrap.dedent("""\
             struct P { x: Int32, y: Int32 }
             impl P: Display =
-              def display(self) -> Text = fmt("({}, {})", x, y)
+              def display(self) -> Text = fmt("({}, {})", self.x, self.y)
             struct Print
               extern def print(text: Text) from "volute_runtime__print_utf8"
             struct Main
@@ -1392,8 +1407,10 @@ class BackendTests(unittest.TestCase):
             "var x: Int8 = -128; show(x - 1); show(x % -1); show(x / 2)": "127\n0\n-64\n",
             "var b: Int8 = 1; show(b << 9); show(b << 7 >> 15)": "2\n-1\n",
             "var u: UInt16 = 1; show(u << 17); show(1 << 33)": "2\n2\n",
-            # `&` and `^` bind tighter than a comparison.
-            "var x: Int32 = 6; show(x & 1 == 0); show(x ^ 3 == 5)": "true\ntrue\n",
+            # `&`, `^`, and `|` all bind tighter than a comparison.
+            "var x: Int32 = 6; show(x & 1 == 0); show(x ^ 3 == 5); show(1 | 2 == 3)": "true\ntrue\ntrue\n",
+            # Expected type propagates into value-preserving unary/binary expressions.
+            'var y: Float32 = 1.0 / 2.0; var z: Float32 = -(1.0 + 2.0) / 2.0; var n: Int64 = 1 + 2; var m: Int64 = -(1); var u: UInt8 = ~0; show(fmt("{} {} {} {} {}", y, z, n, m, u))': "0.5 -1.5 3 -1 255\n",
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
@@ -1416,10 +1433,10 @@ class BackendTests(unittest.TestCase):
             "show(1e999)": "literal-out-of-range",
             "var f: Float32 = 1e39; ()": "literal-out-of-range",
             "var x: UInt32 = 5; show(-x)": "undefined-operator",
-            # Nothing infers a literal's type through an expression.
-            "var y: Float32 = 1.0 / 3.0; ()": "type-mismatch",
-            "var n: Int64 = 1 + 2; ()": "type-mismatch",
-            "var n: Int64 = -(1); ()": "type-mismatch",
+            # Explicit mismatched operand types still fail against the expected type.
+            "var x: Int32 = Int64(1) + 2; ()": "type-mismatch",
+            "var x: UInt8 = 1 + Int32(2); ()": "type-mismatch",
+            "var y: Float32 = Float64(1.0) / 3.0; ()": "type-mismatch",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
@@ -1532,7 +1549,7 @@ class BackendTests(unittest.TestCase):
             "struct P\n  def f() -> Int32 = 1\n  def f() -> Int32 = 2": "duplicate-name",
             "trait Tr =\n  def f(self) -> Int32\nstruct B<T: Any> { x: T }\nfor<T: Any>\nimpl B<T>: Tr =\n  def f(self) -> Int32 = 1\nimpl B<Int32>: Tr =\n  def f(self) -> Int32 = 2": "overlapping-impls",
             "struct NoEq\nderive(PartialEq)\nstruct F { f: NoEq }": "undefined-operator",
-            "trait Sub: PartialEq\nstruct B<T: Any> { x: T }\nfor<T: Any>\nimpl B<T>: Sub": "unsatisfied-bound",
+            "trait SubTrait: PartialEq\nstruct B<T: Any> { x: T }\nfor<T: Any>\nimpl B<T>: SubTrait": "unsatisfied-bound",
         }
         for declarations, id_ in failures.items():
             with self.subTest(declarations=declarations):
@@ -1686,9 +1703,9 @@ class BackendTests(unittest.TestCase):
     def test_pointers_arc_and_leaks(self) -> None:
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
-              def shift(&self, dx: Int32) = self.x <- x + dx
-              def double_y(&self) = self.y <- y * 2
-              def sum(self) -> Int32 = x + y
+              def shift(&self, dx: Int32) = self.x <- self.x + dx
+              def double_y(&self) = self.y <- self.y * 2
+              def sum(self) -> Int32 = self.x + self.y
             struct Boxed { arr: [3]Int32, tag: Int32 }
             struct Node { value: Int32, next: Option<&Node> }
             struct Helpers
@@ -1769,7 +1786,7 @@ class BackendTests(unittest.TestCase):
             trait Open =
               def score(self) -> Int32
             struct Pt { x: Int32, y: Int32 }
-              def add(self, n: Int32) noa -> Int32 = x + y + n
+              def add(self, n: Int32) noa -> Int32 = self.x + self.y + n
               def y_ref(p: &Pt) noa -> &Int32 = &p.y
               def bump(p: &Pt) noa -> Int32 =
                 var w = ^p;
@@ -1781,10 +1798,10 @@ class BackendTests(unittest.TestCase):
                 var same = if t == "hi" then 1 else 0;
                 sub[0] + sub[1] + Int32(t.len()) + Int32(t.byte(0)) + same
             impl Pt: Metric =
-              def weight(self) noa -> Int32 = x + y
+              def weight(self) noa -> Int32 = self.x + self.y
             impl Pt: Open =
               ## A `noa` impl satisfies a non-`noa` trait method.
-              def score(self) noa -> Int32 = x * y
+              def score(self) noa -> Int32 = self.x * self.y
             struct Alloc
               def box(n: Int32) -> &Int32 = &n
             """)
@@ -1820,10 +1837,13 @@ class BackendTests(unittest.TestCase):
                     """)
             )
         self.assertEqual(raised.exception.id, "noa-violation")
-        # Power-of-two alignment in `Heap.alloc` (bump path and free-list reuse path)
+        # Power-of-two alignment in `Heap.alloc` and `Arc.alloc` (including `align > 16`)
         # preserves alignment and frees cleanly with zero leaks.
         aligned = textwrap.dedent("""\
-            import { prelude.heap { Heap } }
+            import {
+              prelude.heap { Heap }
+              prelude.arc { Arc }
+            }
             struct Main
               def check(ptr: USize, align: USize) noa -> Int32 =
                 if (ptr & (align - 1)) == 0 then 1 else 0
@@ -1832,10 +1852,16 @@ class BackendTests(unittest.TestCase):
                 var p2 = Heap.alloc(16, 16, 0);
                 var p3 = Heap.alloc(32, 64, 0);
                 var p4 = Heap.alloc(48, 256, 0);
+                var a1 = Arc.alloc(16, 32, 0, 0);
+                var a2 = Arc.alloc(48, 256, 0, 0);
                 var ok = Main.check(p1, 8)
                   + Main.check(p2, 16)
                   + Main.check(p3, 64)
-                  + Main.check(p4, 256);
+                  + Main.check(p4, 256)
+                  + Main.check(Arc.payload(a1), 32)
+                  + Main.check(Arc.payload(a2), 256);
+                Arc.release_strong(a1);
+                Arc.release_strong(a2);
                 Heap.free(p2);
                 Heap.free(p3);
                 Heap.free(p4);
@@ -1845,20 +1871,20 @@ class BackendTests(unittest.TestCase):
                 Heap.free(p5);
                 ok2
             """)
-        self.assertEqual(execute(compile_text(aligned)), "5")
+        self.assertEqual(execute(compile_text(aligned)), "7")
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_places_and_raw_self(self) -> None:
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
-              def shift(&self, dx: Int32) = self.x <- x + dx
+              def shift(&self, dx: Int32) = self.x <- self.x + dx
               def move_raw(*self, dx: Int32, dy: Int32) noa =
-                self.x <- x + dx;
-                self.y <- y + dy
+                self.x <- self.x + dx;
+                self.y <- self.y + dy
               def move_and_sum(*self, dx: Int32, dy: Int32) -> Int32 =
-                self.x <- x + dx;
-                self.y <- y + dy;
-                x + y
+                self.x <- self.x + dx;
+                self.y <- self.y + dy;
+                self.x + self.y
             struct Line { start: Point, end: Point }
             struct Marker
               def touch(*self) -> Int32 = 42
@@ -1873,8 +1899,8 @@ class BackendTests(unittest.TestCase):
               def inc(*self) = *self <- *self + 1
             impl Point: Inc =
               def inc(*self) =
-                self.x <- x + 1;
-                self.y <- y + 1
+                self.x <- self.x + 1;
+                self.y <- self.y + 1
             struct Helpers
               def make_val(x: Int32, y: Int32) -> Point = Point { x = x, y = y }
               def make_ptr(x: Int32, y: Int32) -> &Point = &Point { x = x, y = y }
@@ -1960,17 +1986,31 @@ class BackendTests(unittest.TestCase):
             "var p = &Point { x = 1, y = 2 }; var r = p.raw(); r.shift(1)": "receiver-mismatch",
             "var p = &Point { x = 1, y = 2 }; var r = p.raw(); (*r).shift(1)": "receiver-mismatch",
             "var l = &Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; var r = l.raw(); r.end.shift(1)": "receiver-mismatch",
+            # Converting a raw pointer place `*T` to `&T` or `[]T` is an error.
+            "var p = &1; var r = p.raw(); var q = &(*r); ()": "invalid-conversion",
+            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); var q = &r.x; ()": "invalid-conversion",
+            "var b = &Boxed { arr = [Point { x = 1, y = 2 }, Point { x = 3, y = 4 }] }; var r = b.raw(); var q = &r.arr[0]; ()": "invalid-conversion",
+            "var a = &[1, 2, 3]; var r = a.raw(); var s = r.span(); ()": "invalid-conversion",
         }
         for body, id_ in failures.items():
             with self.subTest(body=body), self.assertRaises(UserError) as raised:
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
 
+        # Taking `&r` (address of local holding `*T`) and `&p.x` through `*(&Point)` remain valid.
+        raw_ok = (
+            "var p = &42; var r = p.raw(); var rr: &*Int32 = &r; show(**rr)",
+            "var p = &Point { x = 7, y = 8 }; var pp = &p; var rp = pp.raw(); var x = &rp.x; show(*x)",
+        )
+        for body, expected in zip(raw_ok, ("42\n", "7\n"), strict=True):
+            with self.subTest(body=body):
+                self.assertEqual(run(main_program(body, declarations)), expected)
+
         # Bare field in parentheses, `*self` calling `&self`, and trait self-kind mismatches.
         bad_decls = (
             (
                 "struct P { x: Int32 } def reset(self) = (x) <- 0",
-                "not-assignable",
+                "missing-symbol",
             ),
             (
                 "struct P { x: Int32 } def a(&self) = self.x <- 1 def b(*self) = self.a()",
@@ -2141,6 +2181,85 @@ class BackendTests(unittest.TestCase):
             )
             self.assertIn("main.Node", result.stderr)
             self.assertIn("main.Counter", result.stderr)
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_operator_overloading(self) -> None:
+        declarations = textwrap.dedent("""\
+            derive(PartialEq, Eq)
+            struct Vec2 { x: Int32, y: Int32 }
+            impl Vec2: Display =
+              def display(self) -> Text = fmt("({}, {})", self.x, self.y)
+            impl Vec2: Add =
+              def add(self, other: Vec2) noa -> Vec2 =
+                Vec2 { x = self.x + other.x, y = self.y + other.y }
+            impl Vec2: Sub =
+              def sub(self, other: Vec2) noa -> Vec2 =
+                Vec2 { x = self.x - other.x, y = self.y - other.y }
+            impl Vec2: Mul =
+              def mul(self, other: Vec2) noa -> Vec2 =
+                Vec2 { x = self.x * other.x, y = self.y * other.y }
+            impl Vec2: Div =
+              def div(self, other: Vec2) noa -> Vec2 =
+                Vec2 { x = self.x / other.x, y = self.y / other.y }
+            impl Vec2: Rem =
+              def rem(self, other: Vec2) noa -> Vec2 =
+                Vec2 { x = self.x % other.x, y = self.y % other.y }
+            impl Vec2: Neg =
+              def neg(self) noa -> Vec2 =
+                Vec2 { x = -self.x, y = -self.y }
+            derive(PartialEq, Eq)
+            struct Bits { raw: UInt32 }
+            impl Bits: BitAnd =
+              def bit_and(self, other: Bits) noa -> Bits = Bits { raw = self.raw & other.raw }
+            impl Bits: BitOr =
+              def bit_or(self, other: Bits) noa -> Bits = Bits { raw = self.raw | other.raw }
+            impl Bits: BitXor =
+              def bit_xor(self, other: Bits) noa -> Bits = Bits { raw = self.raw ^ other.raw }
+            impl Bits: BitNot =
+              def bit_not(self) noa -> Bits = Bits { raw = ~self.raw }
+            impl Bits: Shl =
+              def shl(self, other: Bits) noa -> Bits = Bits { raw = self.raw << other.raw }
+            impl Bits: Shr =
+              def shr(self, other: Bits) noa -> Bits = Bits { raw = self.raw >> other.raw }
+            struct Flag { on: Bool }
+            impl Flag: Not =
+              def not(self) noa -> Flag = Flag { on = !self.on }
+            derive(PartialEq, Eq)
+            struct Score { value: Int32 }
+            impl Score: PartialOrd =
+              def lt(self, other: Score) noa -> Bool = self.value < other.value
+            impl Score: Ord
+            struct Ops
+              def add_twice<T: Add>(a: T, b: T) -> T = a + b + b
+              def clamp<T: PartialOrd>(x: T, lo: T, hi: T) -> T =
+                if x < lo then lo else if x > hi then hi else x
+              def sum_noa(a: Vec2, b: Vec2) noa -> Vec2 = a + -b
+            """)
+        cases = {
+            "var a = Vec2 { x = 6, y = 10 }; var b = Vec2 { x = 2, y = 3 }; show(a + b); show(a - b); show(a * b); show(a / b); show(a % b); show(-b)": "(8, 13)\n(4, 7)\n(12, 30)\n(3, 3)\n(0, 1)\n(-2, -3)\n",
+            "var a = Bits { raw = 6 }; var b = Bits { raw = 3 }; var s = Bits { raw = 1 }; show((a | b).raw); show((a & b).raw); show((a ^ b).raw); show((a << s).raw); show((a >> s).raw); show((~Bits { raw = 0 }).raw)": "7\n2\n5\n12\n3\n4294967295\n",
+            "var f = Flag { on = true }; show((!f).on)": "false\n",
+            "var a = Score { value = 3 }; var b = Score { value = 5 }; show(a < b); show(a <= a); show(b > a); show(a >= b)": "true\ntrue\ntrue\nfalse\n",
+            # Primitives and user types both satisfy operator bounds in generic code.
+            "show(Ops.add_twice(1, 2)); show(Ops.add_twice(Vec2 { x = 1, y = 2 }, Vec2 { x = 3, y = 4 }))": "5\n(7, 10)\n",
+            "show(Ops.clamp(10, 0, 5)); show(Ops.clamp(Score { value = 1 }, Score { value = 2 }, Score { value = 9 }).value)": "5\n2\n",
+            # Concrete `noa` operator impls work inside `noa` functions.
+            "show(Ops.sum_noa(Vec2 { x = 5, y = 7 }, Vec2 { x = 2, y = 3 }))": "(3, 4)\n",
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(run(main_program(body, declarations)), expected)
+        # Missing operator trait still reports `undefined-operator`, and mismatched RHS reports `type-mismatch`.
+        failures = {
+            "var f = Flag { on = true }; var _ = f + f; ()": "undefined-operator",
+            "var f = Flag { on = true }; var _ = -f; ()": "undefined-operator",
+            "var a = Vec2 { x = 1, y = 2 }; var _ = a + 1; ()": "type-mismatch",
+            "var a = Vec2 { x = 1, y = 2 }; var _ = a < a; ()": "undefined-operator",
+        }
+        for body, id_ in failures.items():
+            with self.subTest(body=body), self.assertRaises(UserError) as raised:
+                compile_text(main_program(body, declarations))
+            self.assertEqual(raised.exception.id, id_)
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_nodejs_sea_bundle(self) -> None:

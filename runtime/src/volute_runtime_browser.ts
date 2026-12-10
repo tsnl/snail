@@ -19,6 +19,7 @@ export type { BrowserProgramImports, BrowserRuntimeNamespace, ProgramExports };
 export { runProgram };
 
 export async function instantiate(url: URL): Promise<ProgramExports> {
+    // WebGPU is intentionally required up front rather than loaded lazily.
     const gpu = navigator.gpu;
     if (!gpu) {
         throw new Error("WebGPU is required (navigator.gpu is unavailable)");

@@ -21,6 +21,7 @@ export type { ProgramExports, ProgramImports };
 export { runProgram };
 
 export async function instantiate(url: URL): Promise<ProgramExports> {
+    // WebGPU is intentionally required up front rather than loaded lazily.
     const gpu = await loadWebGpu();
     const bytes = sea.isSea() ? sea.getRawAsset("program.wasm") : await readFile(url);
     const host = createRuntimeHost((text) => {

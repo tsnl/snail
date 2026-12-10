@@ -128,8 +128,10 @@ iteration.
 | `^T` | Weak ARC pointer | `^p`; `.upgrade()` returns `Option<&T>` |
 | `*T` | Raw uncounted pointer | `p.raw()`, `s.raw()`, `.offset(n)`, `.addr()`, `*r`; auto-dereferenced by `.` and `[]` |
 
-Taking `&` or `.span()` of a local promotes it to an ARC heap allocation. The
-coalescing free-list allocator lives in `volute/lib/prelude/heap.volute`
+Taking `&` or `.span()` of a local promotes it to an ARC heap allocation.
+Raw pointer places (`*T`) have no control block and cannot be converted to `&T`
+or `[]T` (`&(*r)`, `(*r).span()`, and `&self` calls through `*T` are errors).
+The coalescing free-list allocator lives in `volute/lib/prelude/heap.volute`
 (`Heap`), supports power-of-two alignments, and is checked statically with
 `noa`. The runtime reports any leaked allocations after `main` returns.
 
@@ -147,7 +149,7 @@ best <- if a > b then a else b;
 
 Non-place targets such as `Point { x = 1, y = 2 }.x <- 0` or `a <- b <- c` are
 errors. Parentheses around a place preserve its place-ness. Fields are always
-written through `self` (`self.x <- 0`), never by bare name.
+read and written through `self` (`self.x`, `self.x <- 0`), never by bare name.
 
 ### Receivers
 
@@ -207,11 +209,19 @@ Disambiguate with `Trait.method(value, ...)`. Explicit type arguments follow
 `::` on method calls (`x.f::<Int32>(y)`, since `x.f < y` compares) and `<...>`
 on static calls (`T.f<U>()`).
 
-### Value equality and `derive`
+### Operator overloading, equality, and `derive`
 
-`a == b` calls `PartialEq.eq` and `!=` calls `PartialEq.ne` (lowered to a single
-instruction for primitives). `Eq` adds reflexivity; floats implement `PartialEq`
-only. Nothing compares by identity.
+Operators dispatch to prelude traits whenever their operands are not primitives
+(primitives lower directly to single instructions):
+
+- `==` / `!=` call `PartialEq.eq` / `PartialEq.ne`; `Eq: PartialEq` adds
+  reflexivity (floats implement `PartialEq` only). Nothing compares by identity.
+- `<`, `<=`, `>`, `>=` call `PartialOrd.lt` / `le` / `gt` / `ge` (implementing
+  `lt` provides the other three); `Ord: PartialOrd + Eq` adds total ordering.
+- `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>` call `Add.add`, `Sub.sub`,
+  `Mul.mul`, `Div.div`, `Rem.rem`, `BitAnd.bit_and`, `BitOr.bit_or`,
+  `BitXor.bit_xor`, `Shl.shl`, and `Shr.shr`.
+- Unary `-`, `!`, `~` call `Neg.neg`, `Not.not`, and `BitNot.bit_not`.
 
 `derive(PartialEq, Eq)` on a `struct` or `enum` generates field-by-field (or
 case-then-fields) impls, bounding each type parameter by the derived trait.
@@ -227,12 +237,11 @@ case-then-fields) impls, bounding each type parameter by the derived trait.
 | Floating-point | `Float32`, `Float64` |
 | Other | `Bool`, `Unit`, `Never` |
 
-Literals default to `Int32` and `Float64` unless standing directly where a type
-is stated (an annotated `var`, argument, field, or the other operand of an
-operator). Literal types are never inferred through compound expressions:
-`var x: Float32 = 0.1` and `x * 2.0` are `Float32`, whereas
-`var y: Float32 = 1.0 / 3.0` is an error—write `Float32(1.0) / 3.0`. A leading
-sign is part of the literal, so `-128` fits `Int8`.
+Literals default to `Int32` and `Float64` unless standing where an expected
+type is known—an annotated `var`, return expression, argument, field, the other
+operand of a binary operator, or inside value-preserving unary/binary
+expressions (`var x: Float32 = 1.0 / 3.0` infers `Float32` for both literals).
+A leading sign is part of the literal, so `-128` fits `Int8`.
 
 Integer `+`, `-`, and `*` wrap modulo bit width. `/` and `%` round toward zero
 and trap on a zero divisor or `MIN / -1`. Shift counts (`<<`, `>>`) are taken
@@ -280,11 +289,11 @@ left-associative:
 | 5 | `<<`, `>>` | Bitwise shift |
 | 6 | `&` | Bitwise AND (tighter than comparison: `x & 1 == 0`) |
 | 7 | `^` | Bitwise XOR |
-| 8 | `<`, `<=`, `>`, `>=` | Relational |
-| 9 | `==`, `!=` | Equality |
-| 10 | `and` | Short-circuiting logical AND |
-| 11 | `or` | Short-circuiting logical OR |
-| 12 | `\|` | Bitwise OR (excluded bare from match arms: write `\| A -> (x \| y)`) |
+| 8 | `\|` | Bitwise OR (`a \| b == c`; excluded bare from match arms: write `\| A -> (x \| y)`) |
+| 9 | `<`, `<=`, `>`, `>=` | Relational |
+| 10 | `==`, `!=` | Equality |
+| 11 | `and` | Short-circuiting logical AND |
+| 12 | `or` | Short-circuiting logical OR |
 | 13 (loosest) | `<-` | Place assignment (one token; `n < -1` with space compares) |
 
 `if` and `match` extend as far right as possible (until `;` or `)`), so use
@@ -322,7 +331,9 @@ Each `.volute` file is a module:
 - **Standard library namespaces** (`prelude`, `std`, and their submodules) are
   reserved and loaded from `volute/lib/`. The prelude
   (`volute/lib/prelude.volute`) is imported automatically by every module and
-  exports `Any`, `Option`, `Span`, `Text`, `PartialEq`, `Eq`, and `Display`.
+  exports `Any`, `Option`, `Span`, `Text`, `Display`, `PartialEq`, `Eq`,
+  `PartialOrd`, `Ord`, and the operator traits (`Add`, `Sub`, `Mul`, `Div`,
+  `Rem`, `Neg`, `Not`, `BitNot`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`).
 
 A file begins with an optional `export` list (which may re-export imported
 symbols), an optional `import` block, and then its declarations:
