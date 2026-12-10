@@ -7,7 +7,9 @@ import { prelude.core { Any, PartialEq, Eq } }
 ## Low-level memory intrinsics.
 struct Mem
   extern def size_of<T: Any>() noa -> USize from "volute_intrinsic__size_of"
+  extern def align_of<T: Any>() noa -> USize from "volute_intrinsic__align_of"
   extern def copy(dst: USize, src: USize, n: USize) noa from "volute_intrinsic__mem_copy"
+  extern def fill(dst: USize, value: UInt8, n: USize) noa from "volute_intrinsic__mem_fill"
 
 ## Raw pointer construction.
 struct Ptr
