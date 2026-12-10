@@ -436,7 +436,7 @@ applies the same `noa` analysis to each backend. The C heap uses aligned libc
 allocations and records live blocks for leak reporting. The direct Wasm heap's
 linear-memory page and free-list operations belong to its Wasm-specific impl.
 
-A link name on an extern is a C identifier. The generated header declares
+A synchronous extern links to a C identifier. The generated header declares
 the referenced host functions and the exported entry points. Integer register
 values use `uint32_t` and `uint64_t` bit patterns, including sign-extended
 narrow signed values. Floating-point parameters and results use `float` and
@@ -458,8 +458,8 @@ pointers must address live storage of sufficient size, including during host
 calls that access the pointed-to bytes.
 
 Link a native `--library` archive with a C driver and `-lm`. Include the
-generated header, implement its host imports, then call `volute_run()` to run
-and discard the entry result, or `volute_main(...)` to receive it directly.
+generated header and implement its host imports. For a synchronous entry, call
+`volute_run()` to discard the result or `volute_main(...)` to receive it.
 For an aggregate return the header defines an aligned `volute_main_result`.
 Pass its address as the first argument. The caller owns the result. For a
 result containing ARC references, call the generated destructor once after use.
@@ -472,11 +472,17 @@ volute_main_drop_result(&value);
 ```
 
 `volute_report_leaks()` prints live allocations to stderr and returns their
-count. The default executable calls `volute_run()` followed by the leak report.
+count. The default executable reports leaks after the program completes.
 Browser builds provide an HTML entry point, Emscripten loader, and Wasm binary.
-The C host ABI in this backend is synchronous. A JSPI/WebGPU import from the
-TypeScript runtime needs a corresponding C host adapter and suspend/resume
-integration to support an asynchronous completion.
+
+An extern with a `callback:` link name suspends its task, for example
+`extern def read_pixel() -> UInt32 from "callback:read_pixel"`. The C adapter
+receives a single-shot ticket as its first parameter. Every Volute caller
+uses an ordinary call. A suspending entry exports `volute_main_start`, which
+queues an invocation on a host-owned scheduler. The default native executable
+waits for a completion signal. The Emscripten executable returns to the host
+event loop between batches of work. See the [continuation ABI](continuations.md)
+for ownership, cancellation, and a runnable browser WebGPU example.
 
 ### TypeScript runtime
 

@@ -1,0 +1,14 @@
+struct Gpu
+  extern def read_pixel() -> UInt32 from "callback:read_pixel"
+
+struct Pixel { value: UInt32 }
+  def update(*self) = self.value <- Gpu::read_pixel()
+
+struct Console
+  extern def show(value: UInt32) noa from "show_pixel"
+
+struct Main
+  def main() =
+    var pixel = Pixel { value = 0 };
+    pixel.update();
+    Console::show(pixel.value)

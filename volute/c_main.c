@@ -31,8 +31,12 @@ void volute_runtime__print_utf8(uintptr_t text) {
 #endif
 }
 
+#ifdef VOLUTE_MAIN_TASK
+#include "rt/task_main.h"
+#else
 int main(void) {
     volute_run();
     volute_report_leaks();
     return 0;
 }
+#endif

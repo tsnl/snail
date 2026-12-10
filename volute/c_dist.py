@@ -25,8 +25,9 @@ def build(
     output.parent.mkdir(parents=True, exist_ok=True)
     source = output.with_suffix(".c")
     try:
-        source.write_text(c.emit(program), encoding="utf-8")
-        output.with_suffix(".h").write_text(c.header(program), encoding="utf-8")
+        module = c.Emitter(program)
+        source.write_text(module.source(), encoding="utf-8")
+        output.with_suffix(".h").write_text(module.header(), encoding="utf-8")
     except ValueError as e:
         raise UserError(loc, "extern-signature", str(e)) from e
     native = host == "native"
@@ -39,6 +40,10 @@ def build(
         run_tool([compiler, *opts, "-c", str(source), "-o", str(obj)], loc)
         run_tool(["ar" if native else "emar", "rcs", str(archive), str(obj)], loc)
         return archive
+    if any(plan.function.export == "main" for plan in module.plans.values()):
+        opts.append("-DVOLUTE_MAIN_TASK")
+        if native:
+            opts.append("-pthread")
     entry = output if native else output.with_suffix(".js")
     if not native:
         opts.extend(["-sALLOW_MEMORY_GROWTH=1", "-sEXIT_RUNTIME=1"])

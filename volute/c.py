@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 
-from . import mir, vocab
+from . import mir, suspend, vocab
 from .excepts import InternalError
 
 __all__ = ["Emitter", "FunctionEmitter", "emit", "header"]
@@ -34,6 +34,7 @@ def header(program: mir.Program) -> str:
 @dataclass
 class Emitter:
     program: mir.Program
+    plans: dict[str, suspend.Plan] = field(init=False)
     names: dict[str, str] = field(default_factory=dict, init=False)
     aggregate_results: set[str] = field(default_factory=set, init=False)
     constants: dict[tuple[bytes, int], str] = field(default_factory=dict, init=False)
@@ -44,6 +45,7 @@ class Emitter:
     drop_ids: dict[str, int] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
+        self.plans = suspend.plan(self.program)
         for f in (
             *self.program.functions,
             *self.program.intrinsics,
@@ -62,19 +64,37 @@ class Emitter:
             if aggregate:
                 self.aggregate_results.add(f.name)
 
+    @property
+    def has_callbacks(self) -> bool:
+        return any(
+            e.link_name.startswith(vocab.CALLBACK_PREFIX) for e in self.program.externs
+        )
+
     def header(self) -> str:
+        from . import c_frames
+
         public: dict[str, str] = {}
-        for ext in self.program.externs:
-            name = link_name(ext.link_name)
-            signature = host_signature(ext)
+
+        def declare(name: str, signature: str) -> None:
             if name in public and public[name] != signature:
                 raise ValueError(f"incompatible C declarations for {name}")
             public[name] = signature
+
+        for ext in self.program.externs:
+            name = link_name(ext.link_name.removeprefix(vocab.CALLBACK_PREFIX))
+            declare(name, host_signature(ext))
+            if ext.link_name.startswith(vocab.CALLBACK_PREFIX) and isinstance(
+                ext.result, mir.ExternRef | mir.ExternOptionRef
+            ):
+                declare(name + "_store", ref_store_signature(name))
         for fn in self.program.functions:
             if fn.export is None:
                 continue
             name = self.names[fn.name]
-            declarations = [(name, self.signature(fn))]
+            if fn.name in self.plans:
+                declarations = [(name + "_start", c_frames.start_signature(self, fn))]
+            else:
+                declarations = [(name, self.signature(fn))]
             if fn.ret_slot is not None:
                 layout = fn.locals[fn.ret_slot].layout
                 result = f"{name}_result"
@@ -92,8 +112,14 @@ class Emitter:
                 if symbol in public:
                     raise ValueError(f"duplicate C symbol {symbol}")
                 public[symbol] = declaration
-        out = [HOST_TYPES, *[f"{s};" for s in public.values()]]
-        if any(f.export == "main" for f in self.program.functions):
+        out = [HOST_TYPES]
+        if self.has_callbacks:
+            out.append(c_frames.runtime_header())
+        out.extend(f"{s};" for s in public.values())
+        if any(
+            f.export == "main" and f.name not in self.plans
+            for f in self.program.functions
+        ):
             out.append("void volute_run(void);")
         out.append("size_t volute_report_leaks(void);")
         body = "\n".join(out)
@@ -101,18 +127,28 @@ class Emitter:
         return f"#ifndef {guard}\n#define {guard}\n{body}\n#endif\n"
 
     def source(self) -> str:
+        from . import c_frames
+
         prelude = [
             self.header(),
             Path(__file__).with_name("c_runtime.h").read_text(),
             f'_Static_assert(sizeof(uintptr_t) == {vocab.ptr_bytes(self.program.arch)}, "wrong target pointer width");',
         ]
-        prototypes = [self.signature(fn) + ";" for fn in self.program.functions]
+        if self.has_callbacks:
+            prelude.append(c_frames.runtime_source())
+        prototypes: list[str] = []
         bodies = [self.intrinsic(i) for i in self.program.intrinsics]
         bodies.extend(self.extern(e) for e in self.program.externs)
-        bodies.extend(FunctionEmitter(self, fn).body() for fn in self.program.functions)
         for fn in self.program.functions:
-            if fn.export == "main":
-                bodies.append(self.runner(fn))
+            if fn.name in self.plans:
+                frame = c_frames.FrameEmitter(self, fn, self.plans[fn.name])
+                prototypes.append(frame.declarations())
+                bodies.append(frame.body())
+            else:
+                prototypes.append(self.signature(fn) + ";")
+                bodies.append(FunctionEmitter(self, fn).body())
+                if fn.export == "main":
+                    bodies.append(self.runner(fn))
             if fn.export is not None and fn.ret_slot is not None:
                 plan = fn.locals[fn.ret_slot].layout.arc
                 if plan is not None:
@@ -245,11 +281,17 @@ class Emitter:
         return function(sig, lines)
 
     def extern(self, ext: mir.ExternFunc) -> str:
-        params = ["uintptr_t out"] if ext.returns_aggregate else []
+        callback = ext.link_name.startswith(vocab.CALLBACK_PREFIX)
+        params: list[str] = []
         args: list[str] = []
         ref_result = isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef)
-        if ext.returns_aggregate and not ref_result:
-            args.append("out")
+        if callback:
+            params.append("VoluteTicket *ticket")
+            args.append("ticket")
+        elif ext.returns_aggregate:
+            params.append("uintptr_t out")
+            if not ref_result:
+                args.append("out")
         for i, abi in enumerate(ext.params):
             arg = f"a{i}"
             if isinstance(abi, mir.ExternDirect):
@@ -264,7 +306,22 @@ class Emitter:
                     else ref
                 )
             args.append(arg)
-        raw = f"{link_name(ext.link_name)}({', '.join(args)})"
+        name = link_name(ext.link_name.removeprefix(vocab.CALLBACK_PREFIX))
+        raw = f"{name}({', '.join(args)})"
+        if callback:
+            if isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef):
+                store = function(
+                    ref_store_signature(name),
+                    [
+                        "uintptr_t out = (uintptr_t)destination;",
+                        *self.box_ref(ext.result),
+                    ],
+                )
+                if self.helpers.setdefault(name + "_store", store) != store:
+                    raise ValueError(f"incompatible callback result types for {name}")
+            return function(
+                prototype("static void", self.names[ext.name], params), [raw + ";"]
+            )
         result = (
             c_type(ext.result.valtype)
             if isinstance(ext.result, mir.ExternDirect)
@@ -272,34 +329,36 @@ class Emitter:
         )
         sig = prototype("static " + result, self.names[ext.name], params)
         if isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef):
-            self.helpers["vl_release_host"] = function(
-                "static void vl_release_host(uintptr_t p)",
-                [
-                    "VoluteHostRef r = vl_get_ref(p);",
-                    "if (r.release) r.release(r.value);",
-                ],
-            )
-            lines = [f"VoluteHostRef r = {raw};"]
-            offset = 0
-            if isinstance(ext.result, mir.ExternOptionRef):
-                offset = ext.result.val_offset
-                lines.extend(
-                    ["vl_put_u32(out, r.value != NULL);", "if (!r.value) return;"]
-                )
-            else:
-                lines.append("if (!r.value) abort();")
-            alloc = self.names["prelude.arc.Arc.alloc"]
-            index = self.drop_index("vl_release_host")
-            lines.extend(
-                [
-                    f"uintptr_t ctrl = {alloc}(sizeof r, _Alignof(VoluteHostRef), {index}, {ext.result.type_id});",
-                    f"vl_put_ref(ctrl + {mir.ARC_HEADER_SIZE}, r);",
-                    f"vl_put_word(out + {offset}, ctrl);",
-                ]
-            )
+            lines = [f"VoluteHostRef r = {raw};", *self.box_ref(ext.result)]
         else:
             lines = [f"{'return ' if result != 'void' else ''}{raw};"]
         return function(sig, lines)
+
+    def box_ref(self, result: mir.ExternRef | mir.ExternOptionRef) -> list[str]:
+        self.helpers["vl_release_host"] = function(
+            "static void vl_release_host(uintptr_t p)",
+            [
+                "VoluteHostRef r = vl_get_ref(p);",
+                "if (r.release) r.release(r.value);",
+            ],
+        )
+        lines: list[str] = []
+        offset = 0
+        if isinstance(result, mir.ExternOptionRef):
+            offset = result.val_offset
+            lines.extend(["vl_put_u32(out, r.value != NULL);", "if (!r.value) return;"])
+        else:
+            lines.append("if (!r.value) abort();")
+        alloc = self.names["prelude.arc.Arc.alloc"]
+        index = self.drop_index("vl_release_host")
+        lines.extend(
+            [
+                f"uintptr_t ctrl = {alloc}(sizeof r, _Alignof(VoluteHostRef), {index}, {result.type_id});",
+                f"vl_put_ref(ctrl + {mir.ARC_HEADER_SIZE}, r);",
+                f"vl_put_word(out + {offset}, ctrl);",
+            ]
+        )
+        return lines
 
     def drop_index(self, name: str) -> int:
         if name not in self.drop_ids:
@@ -617,7 +676,12 @@ typedef struct {
 
 def host_signature(ext: mir.ExternFunc) -> str:
     ref_result = isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef)
-    params = ["uintptr_t out"] if ext.returns_aggregate and not ref_result else []
+    callback = ext.link_name.startswith(vocab.CALLBACK_PREFIX)
+    params: list[str] = []
+    if callback:
+        params.append("VoluteTicket *ticket")
+    elif ext.returns_aggregate and not ref_result:
+        params.append("uintptr_t out")
     for i, p in enumerate(ext.params):
         ty = host_scalar(p) if isinstance(p, mir.ExternDirect) else "void *"
         params.append(f"{ty} a{i}")
@@ -628,7 +692,8 @@ def host_signature(ext: mir.ExternFunc) -> str:
         if ref_result
         else "void"
     )
-    return prototype(result, link_name(ext.link_name), params)
+    name = link_name(ext.link_name.removeprefix(vocab.CALLBACK_PREFIX))
+    return prototype("void" if callback else result, name, params)
 
 
 def host_scalar(abi: mir.ExternDirect) -> str:
@@ -637,6 +702,10 @@ def host_scalar(abi: mir.ExternDirect) -> str:
 
 def drop_result_signature(name: str) -> str:
     return f"void {name}_drop_result({name}_result *result)"
+
+
+def ref_store_signature(name: str) -> str:
+    return f"void {name}_store(void *destination, VoluteHostRef r)"
 
 
 def link_name(name: str) -> str:

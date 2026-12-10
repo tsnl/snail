@@ -29,6 +29,7 @@ __all__ = [
     "BoxArc",
     "Break",
     "Call",
+    "CallOwners",
     "CloneMem",
     "ConstAddr",
     "ConstScalar",
@@ -66,6 +67,7 @@ __all__ = [
     "align_up",
     "lower",
     "verify",
+    "verify_function",
 ]
 
 
@@ -1470,6 +1472,15 @@ class FnLowerer:
             case tir.IntrinsicLink(link_name=link_name):
                 self._lower_intrinsic(link_name, method_args, node, dst)
                 return
+            case tir.ExternLink(link_name=name) if (
+                name.startswith(vocab.CALLBACK_PREFIX)
+                and self.lowerer.program.backend != "c"
+            ):
+                raise UserError(
+                    node.loc,
+                    "extern-signature",
+                    "callback-backed externs require the C backend",
+                )
             case _:
                 pass
 
@@ -1604,16 +1615,27 @@ class FnLowerer:
 #
 
 
+@dataclass(frozen=True)
+class CallOwners:
+    before: frozenset[int]
+    parked: frozenset[int]
+    returned: frozenset[int]
+
+
 def verify_function(
     fn: Function,
     borrow_callees: frozenset[str],
     never_callees: frozenset[str],
-) -> None:
-    """Verify every path balances ARC retains, moves, and drops with zero leaks."""
+    checkpoints: frozenset[str] = frozenset(),
+) -> dict[int, CallOwners]:
+    """Verify ownership and record it at the requested call occurrences."""
+    calls: dict[int, CallOwners] = {}
 
     def is_owning(lid: int) -> bool:
         decl = fn.locals[lid]
-        return decl.storage == "arc" or (decl.storage == "slot" and decl.layout.has_arc)
+        return decl.storage == "arc" or (
+            (decl.storage == "slot" or lid == fn.ret_slot) and decl.layout.has_arc
+        )
 
     def check_id(lid: int) -> None:
         if not (0 <= lid < len(fn.locals)):
@@ -1726,16 +1748,20 @@ def verify_function(
                 case Drop(local=local):
                     consume(owned, local, "Drop")
                 case Call(dst=dst, callee=callee, args=args):
+                    before = frozenset(owned) if callee in checkpoints else None
                     if callee in borrow_callees:
                         for a in args:
                             require_live(owned, a, "Call(extern)")
                     else:
                         for a in args:
                             consume(owned, a, "Call")
-                    if callee in never_callees:
-                        return True, owned
+                    parked = frozenset(owned) if before is not None else None
                     if dst is not None:
                         own(owned, dst, "Call")
+                    if before is not None and parked is not None:
+                        calls[id(stmt)] = CallOwners(before, parked, frozenset(owned))
+                    if callee in never_callees:
+                        return True, owned
                 case If(cond=cond, then=then, otherwise=otherwise):
                     check_id(cond)
                     t_div, t_owned = walk(then, set(owned), loop_entry, broke)
@@ -1784,6 +1810,8 @@ def verify_function(
                 case Return(value=value):
                     if value is not None:
                         check_id(value)
+                    if fn.ret_slot is not None:
+                        consume(owned, fn.ret_slot, "Return aggregate")
                     if owned:
                         raise InternalError(
                             f"MIR verify ({fn.name}): leaked owned locals on return:"
@@ -1801,6 +1829,8 @@ def verify_function(
             f"MIR verify ({fn.name}): leaked owned locals at end of function:"
             f" {remaining}"
         )
+
+    return calls
 
 
 #

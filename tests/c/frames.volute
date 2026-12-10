@@ -1,0 +1,23 @@
+struct extern Buffer
+  extern def acquire() -> Buffer from "callback:get_buffer"
+
+  extern def map(self) noa -> UInt32 from "callback:map_buffer"
+
+  def open() -> Buffer = Buffer::acquire()
+
+struct Pixel { value: UInt32 }
+  def read(*self, buffer: Buffer, depth: UInt32) noa -> UInt32 =
+    if depth == 0 then
+    ( self.value <- buffer.map();
+      self.value )
+    else
+      self.read(buffer, depth - 1)
+
+struct Main
+  def add(x: UInt32, y: UInt32) noa -> UInt32 = x + y
+
+  def main() -> UInt32 =
+    var pixel = Pixel { value = 0 };
+    var buffer = Buffer::open();
+    var x = pixel.read(buffer, 4);
+    Main::add(x, pixel.value)

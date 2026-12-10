@@ -11,6 +11,7 @@ __all__ = [
     "BACKENDS",
     "BINARY_TRAITS",
     "BUILTIN_TYPE_NAMES",
+    "CALLBACK_PREFIX",
     "DEFAULT_CONFIG",
     "FLOATS",
     "INTEGERS",
@@ -108,6 +109,7 @@ class BuildConfig:
 
 
 DEFAULT_CONFIG = BuildConfig()
+CALLBACK_PREFIX = "callback:"
 
 
 SIGNED: tuple[PrimitiveType, ...] = ("Int8", "Int16", "Int32", "Int64")

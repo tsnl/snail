@@ -113,6 +113,7 @@ def elaborate(
     return Program(
         entry=main,
         arch=arch,
+        backend=program.config.backend,
         impls_by_trait={tr: tuple(xs) for tr, xs in el.impls_by_trait.items()},
         arc_impl=el.arc_impl(),
     )
@@ -124,6 +125,7 @@ class Program:
 
     entry: MethodDecl
     arch: vocab.Arch
+    backend: vocab.Backend
     impls_by_trait: Mapping[TraitDecl, tuple[ImplDecl, ...]]
     arc_impl: ImplDecl
 
@@ -652,6 +654,7 @@ class Call:
     receiver: Expr | None
     arguments: tuple[Expr, ...]
     type: Type
+    loc: Loc
 
 
 @dataclass(frozen=True)
@@ -663,6 +666,7 @@ class TraitCall:
     receiver: Expr | None
     arguments: tuple[Expr, ...]
     type: Type
+    loc: Loc
 
 
 type Expr = (
@@ -2199,7 +2203,7 @@ class BodyElaborator:
             loc,
             method.name,
         )
-        return call_hit(hit, owner, m_args, receiver, checked, res_type)
+        return call_hit(hit, owner, m_args, receiver, checked, res_type, loc)
 
     def _finish_checked_call(
         self,
@@ -2213,7 +2217,7 @@ class BodyElaborator:
         self.check_noa_call(hit.method, loc)
         view, env = self._signature_view(hit, owner)
         res_type = substitute(view.result, env)
-        return call_hit(hit, owner, method_args, receiver, arguments, res_type)
+        return call_hit(hit, owner, method_args, receiver, arguments, res_type, loc)
 
     def instantiate(
         self,
@@ -2716,6 +2720,7 @@ def call_hit(
     receiver: Expr | None,
     arguments: tuple[Expr, ...],
     res_type: Type,
+    loc: Loc,
 ) -> Call | TraitCall:
     if isinstance(hit, ResolvedCall):
         return Call(
@@ -2726,9 +2731,17 @@ def call_hit(
             receiver,
             arguments,
             res_type,
+            loc,
         )
     return TraitCall(
-        hit.trait, hit.method.name, owner, method_args, receiver, arguments, res_type
+        hit.trait,
+        hit.method.name,
+        owner,
+        method_args,
+        receiver,
+        arguments,
+        res_type,
+        loc,
     )
 
 

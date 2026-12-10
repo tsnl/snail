@@ -18,8 +18,7 @@ child and sets the caller's next PC. Recursive calls use the same trampoline.
 
 Addressed locals live in their final location from entry. In particular, a
 raw `*self` may point into a caller's frame while a child waits. Popping the
-child first preserves this borrow. The initial layout can give every MIR local
-its own frame field. A later liveness pass can remove or reuse fields whose
+child first preserves this borrow. The initial layout gives every MIR local its own frame field. A later liveness pass can remove or reuse fields whose
 values and addresses die before the next suspension.
 
 The host reserves a fixed-capacity task stack up front.
@@ -70,7 +69,8 @@ task reaches a terminal status, including cancellation.
   exactly once. `value` is a word or a pointer to an owned payload. The callback
   can run during registration, later on the same thread, or on a foreign
   thread. It publishes to the scheduler's completion queue with C11 atomics.
-  Only the scheduler thread touches frames, task status and Volute ARC.
+  All tasks in a linked program share an owner thread for frames, task
+  status and Volute ARC.
 - On success the scheduler calls `accept(destination, value)` to move the
   payload into the result. Unit can omit the function. Failure or cancellation
   calls `dispose(value)` when supplied. These functions own cleanup of their
@@ -101,3 +101,60 @@ using process-events callbacks pump the WebGPU instance; browser hosts yield
 while the browser delivers completions. The generated resume code and C
 scheduler are shared across both environments.
 [WebGPU asynchronous operations](https://webgpu-native.github.io/webgpu-headers/Asynchronous-Operations.html)
+
+
+## Writing an adapter
+
+A callback-backed declaration has the form
+`extern def read_pixel() -> UInt32 from "callback:read_pixel"`. The generated
+program header declares `void read_pixel(VoluteTicket *ticket)`. Other input
+parameters follow the usual C host ABI, including borrowed handles. The
+adapter calls the registration function and returns immediately. A suitable
+C callback for a word-sized result is:
+
+```c
+static void store_pixel(void *destination, uintptr_t value) {
+    *(uint32_t *)destination = (uint32_t)value;
+}
+
+static void pixel_ready(VoluteTicket *ticket, bool ok, uint32_t value) {
+    volute_complete(ticket, ok, value, store_pixel, NULL);
+}
+```
+
+A scalar result uses its MIR register width. Aggregates use the target's
+Volute memory layout. An adapter may place a wider value or an owned message
+in a separately allocated payload and publish its address. It releases that
+payload in both its accept and dispose functions. For a callback-backed
+extern returning an opaque host handle, the generated header supplies
+`<link-name>_store(destination, VoluteHostRef)`. Call it in the scheduler's
+accept function to transfer the reference into the program. Dispose releases
+an undelivered handle directly.
+
+For library builds a resumable export provides `<name>_start(task, scheduler,
+stack, capacity, result, ...args)`. A Volute entry is named `volute_main_start`.
+The caller can supply result storage or pass `NULL` to discard the result.
+An aggregate export supplies the aligned `<name>_result` storage type. When
+the result contains ARC owners the header also declares
+`<name>_drop_result`, which releases a successfully transferred result.
+The root takes ownership of arguments after its frame fits in the task stack.
+Starting two invocations with independent stacks schedules two cooperative
+tasks. If the first waits, the second can run. Task creation and cancellation
+are host operations in this version. Volute code uses ordinary functions and
+method calls.
+
+The executable driver reserves a 1 MiB stack and one ticket for its single
+entry task. Native wakeups use a condition variable and a remembered signal.
+Emscripten schedules bounded turns at 60 Hz. A library host chooses its own
+capacity, pool size and event integration. Each Volute step runs cooperatively
+until a potentially suspending call or a return. Long-running synchronous
+code must finish before another ready task can run.
+
+The browser example copies a GPU buffer, awaits a real map operation in its
+Emscripten host adapter, and prints the value 42 from the resumed program.
+From the repository root, run:
+
+```sh
+volute run examples/async-readback/main.volute Main --backend c --target browser \
+  --link examples/async-readback/browser.c
+```
