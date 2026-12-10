@@ -13,7 +13,7 @@
     "noFallthroughCasesInSwitch": true,
     "declaration": true,
     "rootDir": "src",
-    "outDir": "../snail/runtime"
+    "outDir": "../volute/runtime"
   },
   "include": ["src/**/*.ts"]
 }

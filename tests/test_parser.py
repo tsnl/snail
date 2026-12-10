@@ -8,10 +8,10 @@ from hashlib import sha256
 from pathlib import Path
 
 import tree_sitter
-import tree_sitter_snail
+import tree_sitter_volute
 
-from snail import ast, source
-from snail.parser import ParseError, Parser
+from volute import ast, source
+from volute.parser import ParseError, Parser
 
 __all__ = ["ParserTests"]
 
@@ -25,13 +25,13 @@ class ParserTests(unittest.TestCase):
     def test_parser_reuses_instance_and_keeps_sources_separate(self) -> None:
         reusable = Parser()
         engine = reusable.tree_sitter_parser
-        first_source = source.File(Path("first.snail"), "struct First")
-        second_source = source.File(Path("second.snail"), "struct Second")
+        first_source = source.File(Path("first.volute"), "struct First")
+        second_source = source.File(Path("second.volute"), "struct Second")
         first = reusable.parse(first_source)
         with self.assertRaises(ParseError) as raised:
             reusable.parse(
                 source.File(
-                    Path("broken.snail"),
+                    Path("broken.volute"),
                     "struct A impl A = def f() = [",
                 )
             )
@@ -41,7 +41,7 @@ class ParserTests(unittest.TestCase):
         self.assertIs(second.loc.source, second_source)
         self.assertEqual(expect(first.definitions[0], ast.Struct).name, "First")
         self.assertEqual(expect(second.definitions[0], ast.Struct).name, "Second")
-        self.assertEqual(raised.exception.loc.source.path, Path("broken.snail"))
+        self.assertEqual(raised.exception.loc.source.path, Path("broken.volute"))
 
     def test_bare_fields_docs_and_definition_boundaries(self) -> None:
         file = parse_text(
@@ -104,8 +104,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(len(format_.arguments), 2)
         self.assertTrue(format_.trailing_comma)
         # Every escape a string has.
-        escaped = expression(r'"\n\r\t\0\\\"\u{e9}\u{1F40C}"', ast.StringExpr)
-        self.assertEqual(escaped.value, '\n\r\t\0\\"é🐌')
+        escaped = expression(r'"\n\r\t\0\\\"\u{e9}\u{1F41A}"', ast.StringExpr)
+        self.assertEqual(escaped.value, '\n\r\t\0\\"é🐚')
 
     def test_types_and_declarations(self) -> None:
         file = parse_text(
@@ -292,7 +292,7 @@ class ParserTests(unittest.TestCase):
                 parse_text(text)
 
     def test_parser_uses_text_without_reading_path(self) -> None:
-        file = source.File(Path("/nonexistent/snail-input.snail"), "struct A")
+        file = source.File(Path("/nonexistent/volute-input.volute"), "struct A")
         parsed = parser.parse(file)
         self.assertIs(parsed.loc.source, file)
         self.assertEqual(expect(parsed.definitions[0], ast.Struct).name, "A")
@@ -561,8 +561,8 @@ class ParserTests(unittest.TestCase):
     def test_zed_highlights_name_what_the_grammar_has(self) -> None:
         # Zed drops a whole query that names a node the grammar does not have.
         root = Path(__file__).resolve().parents[1]
-        text = (root / "editors/zed/languages/snail/highlights.scm").read_text()
-        language = tree_sitter.Language(tree_sitter_snail.language())
+        text = (root / "editors/zed/languages/volute/highlights.scm").read_text()
+        language = tree_sitter.Language(tree_sitter_volute.language())
         query = tree_sitter.Query(language, text)
         tree = tree_sitter.Parser(language).parse(
             b"struct A impl A = def f(n: Int32) -> Never = # spin\n loop (n <- n + 1; break)"
@@ -633,7 +633,7 @@ class ParserTests(unittest.TestCase):
         ]:
             with self.subTest(text=text), self.assertRaises(ParseError) as raised:
                 parse_text(text)
-            self.assertEqual(raised.exception.loc.source.path, Path("test.snail"))
+            self.assertEqual(raised.exception.loc.source.path, Path("test.volute"))
             self.assertEqual(raised.exception.id, "invalid-syntax")
         # The innermost error is reported: the line of the mistake, not the
         # def the parser gave up on, and a token it skipped by name.
@@ -659,7 +659,7 @@ class ParserTests(unittest.TestCase):
 
     def test_file_reading_preserves_crlf_and_supplied_text(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "input.snail"
+            path = Path(directory) / "input.volute"
             path.write_bytes(b"impl A =\r\ndef f() = 1\r\n")
             file = parser.parse(source.File(path, path.read_bytes().decode("utf-8")))
             value = expect(file.definitions[0], ast.Impl).def_list[0].body
@@ -670,8 +670,8 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(parser.parse(source.File(path, "")).definitions, ())
 
     def test_cli_requires_entry_and_writes_all_stages(self) -> None:
-        path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
-        command = [sys.executable, "-m", "snail.cli", "build", str(path)]
+        path = Path(__file__).resolve().parents[1] / "examples/fibonacci.volute"
+        command = [sys.executable, "-m", "volute.cli", "build", str(path)]
         missing = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(missing.returncode, 2)
         self.assertIn("entry", missing.stderr)
@@ -694,7 +694,7 @@ class ParserTests(unittest.TestCase):
         )
         self.assertEqual(removed_runtime.returncode, 2)
         no_command = subprocess.run(
-            [sys.executable, "-m", "snail.cli", str(path), "Fibonacci"],
+            [sys.executable, "-m", "volute.cli", str(path), "Fibonacci"],
             capture_output=True,
             text=True,
         )
@@ -728,7 +728,7 @@ class ParserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for parent in ("one", "two"):
-                path = root / parent / "example.part.snail"
+                path = root / parent / "example.part.volute"
                 path.parent.mkdir()
                 path.write_text(
                     "struct Main def main() = () struct Other def main() = ()"
@@ -738,7 +738,7 @@ class ParserTests(unittest.TestCase):
                     command = [
                         sys.executable,
                         "-m",
-                        "snail.cli",
+                        "volute.cli",
                         "build",
                         str(path),
                         entry,
@@ -747,7 +747,7 @@ class ParserTests(unittest.TestCase):
                         command, cwd=root, capture_output=True, text=True
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    out_dir = Path("build/snail") / f"example.part-{digest}-{entry}"
+                    out_dir = Path("build/volute") / f"example.part-{digest}-{entry}"
                     self.assertEqual(result.stdout.strip(), str(out_dir / "main.mjs"))
                     for suffix in (".ast", ".wasm"):
                         self.assertTrue((root / out_dir / f"{entry}{suffix}").is_file())
@@ -764,18 +764,25 @@ class ParserTests(unittest.TestCase):
             root = Path(directory)
             (root / "src/math").mkdir(parents=True)
             (root / "app").mkdir()
-            (root / "src/math/add.snail").write_text(
+            (root / "src/math/add.volute").write_text(
                 "export { Add } struct Add def one(x: Int32) -> Int32 = x + 1\n"
             )
-            (root / "src/math.snail").write_text(
+            (root / "src/math.volute").write_text(
                 "export { Add } import { math.add { Add } }\n"
             )
-            entry = root / "app/math.snail"
+            entry = root / "app/math.volute"
             entry.write_text(
                 "import { math { Add } } struct Main def main() -> Int32 = Add.one(41)\n"
             )
             result = subprocess.run(
-                [sys.executable, "-m", "snail.cli", "build", "app/math.snail", "Main"],
+                [
+                    sys.executable,
+                    "-m",
+                    "volute.cli",
+                    "build",
+                    "app/math.volute",
+                    "Main",
+                ],
                 cwd=root,
                 capture_output=True,
                 text=True,
@@ -784,7 +791,7 @@ class ParserTests(unittest.TestCase):
             self.assertTrue((root / result.stdout.strip()).is_file())
 
     def test_example_and_cli(self) -> None:
-        path = Path(__file__).resolve().parents[1] / "examples/fibonacci.snail"
+        path = Path(__file__).resolve().parents[1] / "examples/fibonacci.volute"
         self.assertEqual(
             len(
                 parser.parse(
@@ -797,7 +804,7 @@ class ParserTests(unittest.TestCase):
             [
                 sys.executable,
                 "-m",
-                "snail.cli",
+                "volute.cli",
                 "build",
                 str(path),
                 "Fibonacci",
@@ -809,13 +816,13 @@ class ParserTests(unittest.TestCase):
         entry_path = Path(result.stdout.strip())
         self.assertIn("File(", entry_path.with_name("Fibonacci.ast").read_text())
         with tempfile.TemporaryDirectory() as directory:
-            bad = Path(directory) / "bad.snail"
+            bad = Path(directory) / "bad.volute"
             bad.write_text("struct A impl A = def f() = [")
             result = subprocess.run(
                 [
                     sys.executable,
                     "-m",
-                    "snail.cli",
+                    "volute.cli",
                     "build",
                     str(bad),
                     "A",
@@ -883,7 +890,7 @@ def expression[T: ast.Expr](text: str, cls: type[T]) -> T:
 
 
 def parse_text(text: str) -> ast.File:
-    return parser.parse(source.File(Path("test.snail"), text))
+    return parser.parse(source.File(Path("test.volute"), text))
 
 
 def expect[T](value: object, cls: type[T]) -> T:

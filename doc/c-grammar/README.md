@@ -3,7 +3,7 @@
 A copy of the C11 grammar for Yacc (`c.y`) and its Lex specification (`c.l`),
 kept as a model of how a clean grammar reads: one rule per precedence level,
 each named for what it parses, and no precedence declarations.
-`tree-sitter-snail/grammar.js` follows its style. Nothing here is built.
+`tree-sitter-volute/grammar.js` follows its style. Nothing here is built.
 
 ## Where it comes from
 

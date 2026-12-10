@@ -1,6 +1,6 @@
-# Snail generated
+# Volute generated
 build/
-snail/runtime/
+volute/runtime/
 
 # Tree-sitter generated
 *.so

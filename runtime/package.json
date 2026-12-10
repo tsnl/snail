@@ -1,5 +1,5 @@
 {
-  "name": "snail-runtime",
+  "name": "volute-runtime",
   "private": true,
   "type": "module",
   "scripts": {

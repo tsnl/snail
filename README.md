@@ -1,4 +1,4 @@
-# `snail`
+# `volute`
 
 A tiny, portable, and versatile object-oriented programming language.
 
@@ -22,12 +22,12 @@ required. The compiler takes a source file and the struct containing a
 zero-argument static `main` method:
 
 ```sh
-uv run snail build examples/hello_world.snail HelloWorld
-uv run snail run examples/hello_world.snail HelloWorld
-uv run snail build examples/hello_world.snail HelloWorld --target browser
+uv run volute build examples/hello_world.volute HelloWorld
+uv run volute run examples/hello_world.volute HelloWorld
+uv run volute build examples/hello_world.volute HelloWorld --target browser
 ```
 
-Outputs are written under `build/snail/` (`.ast`, `.wasm`, the runtime
+Outputs are written under `build/volute/` (`.ast`, `.wasm`, the runtime
 modules, and the entry point). `build` prints the generated entry point. `run`
 builds and executes NodeJS bundles, or serves browser bundles over localhost and
 opens the browser (Ctrl-C to stop). Targets are `nodejs` (the default) and
@@ -38,15 +38,15 @@ Binaryen's `wasm-opt` on `PATH`).
 ## The language
 
 Each file is a module. Library modules live under `src/` relative to the current
-working directory, named by their path without `.snail`: `src/geo/points.snail`
-is `geo.points`, and `src/geo.snail` is `geo` (with any submodules under
+working directory, named by their path without `.volute`: `src/geo/points.volute`
+is `geo.points`, and `src/geo.volute` is `geo` (with any submodules under
 `src/geo/`). Entry-point scripts (for example under `app/` or `examples/`) are
-passed by file path to `snail build` or `snail run` and cannot be imported. A
+passed by file path to `volute build` or `volute run` and cannot be imported. A
 file starts with what it exports (including re-exports of imported symbols),
 then what it imports, then its definitions. A file that exports or imports
 nothing leaves that clause out.
 
-```snail
+```volute
 export { Point, Area }
 import {
   geo.shapes { Circle }
@@ -60,8 +60,8 @@ methods are under the type. A call finds methods only among the impls in scope
 where it is written. An impl must be in the module that declares its type or its
 trait, so every module sees the same impls of a trait. Compiler standard library
 modules (`prelude`, `std`, and their submodules) are reserved namespaces loaded
-from `snail/lib/`. The prelude (`snail/lib/prelude.snail` and
-`snail/lib/prelude/`) is imported whole by every module using the same module
+from `volute/lib/`. The prelude (`volute/lib/prelude.volute` and
+`volute/lib/prelude/`) is imported whole by every module using the same module
 loader as user code.
 
 A struct is its fields, written in braces like a record type, `struct Vec2 {
@@ -144,7 +144,7 @@ and `e;` runs `e` and drops what it answers, whatever its type, as in
 parentheses; anywhere else, such as a branch, an argument or the value a `var`
 binds, a block is written in parentheses:
 
-```snail
+```volute
 var big_value =
 ( var x = 42;
   var y = 44;
@@ -173,7 +173,7 @@ the address or span of a local promotes it to an ARC heap allocation. `.` and
 receives `*Self` by taking the address of any place without ARC heap promotion
 (and cannot be aliased into `&Self`), while `def f(&self, ...)` receives `&Self`
 and requires a local or ARC-backed place. The coalescing free-list heap
-allocator lives in `snail/lib/prelude/heap.snail` (`Heap`), supports
+allocator lives in `volute/lib/prelude/heap.volute` (`Heap`), supports
 power-of-two alignments, and is checked statically via `noa`; the runtime
 reports any leaked allocations after `main` returns. A `def` (or trait/`extern`
 method signature) annotated `noa`, e.g.
@@ -210,9 +210,9 @@ dropping the bits that do not fit.
 before each round, and `loop body` runs its body until a `break`. `break` leaves
 the innermost loop and `continue` starts its next round, so a `while` tests its
 condition again. A loop's body is one closed expression, as a rule a block in
-parentheses, as `sum` in `examples/arrays_records.snail` writes it:
+parentheses, as `sum` in `examples/arrays_records.volute` writes it:
 
-```snail
+```volute
 while index < values.len() do
 ( total <- total + values[index];
   index <- index + 1 );
@@ -230,9 +230,9 @@ A method the runtime supplies is an `extern def` under a struct (or in an
 method, `Print.print(fmt("n = {}\n", n))`, and it can be the method a trait
 requires.
 
-```snail
+```volute
 struct Print
-  extern def print(text: Text) from "snail_runtime__print_utf8"
+  extern def print(text: Text) from "volute_runtime__print_utf8"
 ```
 
 An extern def has the signature of any def, `self` included, but no type
@@ -251,19 +251,19 @@ constructed directly, and passes its underlying `externref` directly across
 same array, and traps unless they are all within `s`. Indexing a span checks
 its count. Both have `len()`; spans compare with `==`.
 
-`Text` is an immutable UTF-8 struct defined in `snail/lib/prelude/text.snail`
+`Text` is an immutable UTF-8 struct defined in `volute/lib/prelude/text.volute`
 wrapping `[]UInt8`,
 whose literals live in static data with zero heap allocation (`ctrl = 0`);
 `text.len()` and `text.byte(i)` inspect its bytes without copying, and
 `text.utf8()` returns a fresh mutable `[]UInt8` copy. A string literal's escapes are
-`\n`, `\r`, `\t`, `\0`, `\\`, `\"`, and `\u{1F40C}` for the Unicode scalar value
+`\n`, `\r`, `\t`, `\0`, `\\`, `\"`, and `\u{1F41A}` for the Unicode scalar value
 in the braces; any other is an error. The JS runtime reads and writes UTF-8
 directly over exported linear memory.
 
 ## Compiler passes
 
-- `parser.py` parses a module graph (including `snail/lib/prelude.snail` and
-  `snail/lib/prelude/`) into the immutable `ast.Program` of `ast.py` from
+- `parser.py` parses a module graph (including `volute/lib/prelude.volute` and
+  `volute/lib/prelude/`) into the immutable `ast.Program` of `ast.py` from
   Tree-sitter's parse trees.
 - `tir.py` defines the typed IR and `elaborate()`s `ast.Program -> tir.Program`,
   resolving every module, declaration, bound, impl, `noa` constraint, escape
@@ -279,9 +279,9 @@ Node on `PATH`; otherwise those integration tests are skipped.
 
 ## Runtime
 
-The runtime is written in TypeScript under `runtime/src/` (`snail_runtime.ts`,
-`snail_runtime_nodejs.ts`, `snail_runtime_browser.ts`) and compiled by `make`
-into `snail/runtime/` (`.js` + `.d.ts`, including `snail_runtime.d.ts`).
+The runtime is written in TypeScript under `runtime/src/` (`volute_runtime.ts`,
+`volute_runtime_nodejs.ts`, `volute_runtime_browser.ts`) and compiled by `make`
+into `volute/runtime/` (`.js` + `.d.ts`, including `volute_runtime.d.ts`).
 `ProgramImports` covers core linear-memory helpers and WebGPU bindings on both
 NodeJS (via `webgpu`/Dawn) and browsers, using `Function.prototype.call.bind`
 for hot-path WebIDL calls and JSPI (`WebAssembly.Suspending` /

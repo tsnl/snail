@@ -1,12 +1,12 @@
-id = "snail"
-name = "Snail"
+id = "volute"
+name = "Volute"
 version = "0.1.0"
 schema_version = 1
-description = "Syntax highlighting for Snail"
+description = "Syntax highlighting for Volute"
 
 # A commit on main whose generated parser has every node the queries name:
 # `./pin-grammar.sh` moves it on to the last one that changed the parser.
-[grammars.snail]
-repository = "https://github.com/tsnl/snail"
+[grammars.volute]
+repository = "https://github.com/tsnl/volute"
 rev = "9bc478a20d648b442f7b059f6429ae3049230f0d"
-path = "tree-sitter-snail"
+path = "tree-sitter-volute"

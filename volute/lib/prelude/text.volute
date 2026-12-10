@@ -1,0 +1,156 @@
+#! Immutable UTF-8 text, Display trait, and decimal formatting.
+
+export { Text, Display }
+
+import {
+  prelude.core { Any, PartialEq, Eq }
+  prelude.heap { Mem, Ptr }
+  prelude.arc { Arc }
+}
+
+## Immutable UTF-8 text.
+struct Text { bytes: []UInt8 }
+  def len(self) noa -> USize = self.bytes.len()
+
+  def byte(self, index: USize) noa -> UInt8 = self.bytes[index]
+
+  def utf8(self) -> []UInt8 =
+    var n = self.bytes.len();
+    var ctrl = Arc.alloc(n, 8, 0, Arc.bytes_type_id());
+    var dst = ctrl + 16;
+    Mem.copy(dst, self.bytes.raw().addr(), n);
+    Arc.make_span<UInt8>(dst, n, ctrl)
+
+  def concat(self, other: Text) -> Text =
+    var a = self.bytes.len();
+    var b = other.bytes.len();
+    if a == 0 then
+      other
+    else if b == 0 then
+      self
+    else
+    ( var ctrl = Arc.alloc(a + b, 8, 0, Arc.bytes_type_id());
+      var dst = ctrl + 16;
+      Mem.copy(dst, self.bytes.raw().addr(), a);
+      Mem.copy(dst + a, other.bytes.raw().addr(), b);
+      Text { bytes = Arc.make_span<UInt8>(dst, a + b, ctrl) } )
+
+  def join(parts: []Text) -> Text =
+    var total: USize = 0;
+    var i: USize = 0;
+    while i < parts.len() do
+    ( total <- total + parts[i].len();
+      i <- i + 1 );
+    if total == 0 then
+      ""
+    else
+    ( var ctrl = Arc.alloc(total, 8, 0, Arc.bytes_type_id());
+      var dst = ctrl + 16;
+      var cur = dst;
+      i <- 0;
+      while i < parts.len() do
+      ( var p = parts[i];
+        var n = p.len();
+        Mem.copy(cur, p.bytes.raw().addr(), n);
+        cur <- cur + n;
+        i <- i + 1 );
+      Text { bytes = Arc.make_span<UInt8>(dst, total, ctrl) } )
+
+impl Text: PartialEq =
+  def eq(self, other: Text) noa -> Bool =
+    var same = self.len() == other.len();
+    var i: USize = 0;
+    while same and i < self.len() do
+    ( same <- self.byte(i) == other.byte(i);
+      i <- i + 1 );
+    same
+
+impl Text: Eq
+
+## What `fmt` can hold: `fmt("n = {}\n", n)` puts `n.display()` where the `{}`
+## is. A type displays itself through its parts:
+## `def display(self) -> Text = fmt("({}, {})", x, y)`.
+trait Display =
+  ## This value as text.
+  def display(self) -> Text
+
+impl Text: Display =
+  def display(self) noa -> Text = self
+
+impl Bool: Display =
+  def display(self) noa -> Text = if self then "true" else "false"
+
+impl Int8: Display =
+  def display(self) -> Text = Digits.int64(Int64(self))
+
+impl Int16: Display =
+  def display(self) -> Text = Digits.int64(Int64(self))
+
+impl Int32: Display =
+  def display(self) -> Text = Digits.int64(Int64(self))
+
+impl Int64: Display =
+  def display(self) -> Text = Digits.int64(self)
+
+impl UInt8: Display =
+  def display(self) -> Text = Digits.uint64(UInt64(self))
+
+impl UInt16: Display =
+  def display(self) -> Text = Digits.uint64(UInt64(self))
+
+impl UInt32: Display =
+  def display(self) -> Text = Digits.uint64(UInt64(self))
+
+impl UInt64: Display =
+  def display(self) -> Text = Digits.uint64(self)
+
+impl USize: Display =
+  def display(self) -> Text = Digits.uint64(UInt64(self))
+
+impl Float32: Display =
+  def display(self) -> Text = Digits.float32(self)
+
+impl Float64: Display =
+  def display(self) -> Text = Digits.float64(self)
+
+for<T: Display>
+impl &T: Display =
+  def display(self) -> Text = (*self).display()
+
+## A number's decimal digits. Integers format in pure Volute; floats call the
+## runtime for shortest-round-trip decimal output.
+struct Digits
+  extern def float32(value: Float32) -> Text from "volute_runtime__format_float32"
+  extern def float64(value: Float64) -> Text from "volute_runtime__format_float64"
+
+  def uint64(value: UInt64) -> Text =
+    if value == 0 then "0" else Digits.format_unsigned(value, false)
+
+  def int64(value: Int64) -> Text =
+    if value == 0 then
+      "0"
+    else if value > 0 then
+      Digits.format_unsigned(UInt64(value), false)
+    else
+      Digits.format_unsigned(0 - UInt64(value), true)
+
+  def format_unsigned(value: UInt64, negative: Bool) -> Text =
+    var buf: [21]UInt8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var pos: USize = 21;
+    var v = value;
+    while v > 0 do
+    ( pos <- pos - 1;
+      buf[pos] <- UInt8(48 + (v % 10));
+      v <- v / 10 );
+    if negative then
+    ( pos <- pos - 1;
+      buf[pos] <- 45 )
+    else ();
+    var n = 21 - pos;
+    var ctrl = Arc.alloc(n, 8, 0, Arc.bytes_type_id());
+    var dst = ctrl + 16;
+    var i: USize = 0;
+    while i < n do
+    ( *(Ptr.from_addr<UInt8>(dst + i)) <- buf[pos + i];
+      i <- i + 1 );
+    Text { bytes = Arc.make_span<UInt8>(dst, n, ctrl) }

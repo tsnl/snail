@@ -1,17 +1,17 @@
 .DEFAULT_GOAL := default
 
-.PHONY: default sync tree-sitter-snail runtime check format wheel
+.PHONY: default sync tree-sitter-volute runtime check format wheel
 
 default: sync check
 
 # Builds
 #
 
-sync: tree-sitter-snail runtime
-	uv sync --all-extras --reinstall-package tree-sitter-snail
+sync: tree-sitter-volute runtime
+	uv sync --all-extras --reinstall-package tree-sitter-volute
 
-tree-sitter-snail:
-	cd tree-sitter-snail && tree-sitter generate
+tree-sitter-volute:
+	cd tree-sitter-volute && tree-sitter generate
 
 runtime:
 	@test -d runtime/node_modules || npm ci --prefix runtime

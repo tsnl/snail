@@ -1,0 +1,4 @@
+name = "Volute"
+grammar = "volute"
+path_suffixes = ["volute"]
+line_comments = ["# "]
