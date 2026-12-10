@@ -33,7 +33,7 @@ def emit(program: tir.Program) -> bytes:
 #
 
 
-type ValType = Literal["i32", "i64", "f32", "f64"]
+type ValType = Literal["i32", "i64", "f32", "f64", "externref"]
 
 
 @dataclass(frozen=True)
@@ -181,6 +181,8 @@ class CodeBuf:
             case "f64":
                 self.code.append(0x44)
                 self.code.extend(struct.pack("<d", float(value)))
+            case "externref":
+                raise InternalError("externref has no constant value")
 
     def block(self, result: ValType | None = None) -> None:
         self.code.append(0x02)
@@ -217,6 +219,26 @@ class CodeBuf:
 
     def mem_copy(self) -> None:
         self.code.extend(b"\xfc\x0a\x00\x00")
+
+    def table_get(self, idx: int) -> None:
+        self.code.append(0x25)
+        self.code.extend(uleb(idx))
+
+    def table_set(self, idx: int) -> None:
+        self.code.append(0x26)
+        self.code.extend(uleb(idx))
+
+    def table_grow(self, idx: int) -> None:
+        self.code.extend(b"\xfc\x0f" + uleb(idx))
+
+    def table_size(self, idx: int) -> None:
+        self.code.extend(b"\xfc\x10" + uleb(idx))
+
+    def ref_null_extern(self) -> None:
+        self.code.extend(b"\xd0\x6f")
+
+    def ref_is_null(self) -> None:
+        self.code.append(0xD1)
 
     def load_word(self, base: int, offset: int = 0) -> None:
         self.local_get(base)
@@ -291,6 +313,8 @@ class Compiler:
     arc_helpers: dict[tuple[tir.Type, bool], str] = field(default_factory=dict)
     drop_fns: dict[tir.Type, int] = field(default_factory=dict)
     drop_table: list[str] = field(default_factory=list)
+    extern_drop_idx: int | None = None
+    has_extern_box: bool = False
     imports: list[CompiledFunc] = field(default_factory=list)
     defined: list[CompiledFunc] = field(default_factory=list)
     started: set[str] = field(default_factory=set)
@@ -391,6 +415,8 @@ class Compiler:
                     lay = Layout(length * elem.stride, elem.align, None, elem.has_arc)
             case tir.RecordType(fields=fields):
                 lay = self._struct_layout(tuple(f.type for f in fields))
+            case tir.StructType(decl=decl) if decl.is_extern:
+                lay = Layout(4, 4, None, True)
             case tir.StructType(decl=decl) | tir.EnumType(decl=decl):
                 if type_ in self.visiting:
                     raise TypeCheckError(
@@ -548,14 +574,24 @@ class Compiler:
                     )
                 )
             else:
-                self.imports.append(
-                    CompiledFunc(
-                        spec.name,
-                        tuple(params),
-                        res_lay.scalar,
-                        link_name=method.link_name,
+                res_ty = tir.substitute(method.result, env)
+                if (
+                    any(tir.is_extern_struct(p) for p in param_types)
+                    or tir.is_extern_struct(res_ty)
+                    or tir.extern_option_inner(res_ty) is not None
+                ):
+                    self._emit_extern_thunk(
+                        spec, param_entries, tuple(params), res_ty, res_lay
                     )
-                )
+                else:
+                    self.imports.append(
+                        CompiledFunc(
+                            spec.name,
+                            tuple(params),
+                            res_lay.scalar,
+                            link_name=method.link_name,
+                        )
+                    )
             return
 
         em = FnEmitter(
@@ -575,6 +611,192 @@ class Compiler:
                 tuple(em.extra_locals),
                 parts,
                 export=export,
+            )
+        )
+
+    def _ensure_extern_box(self) -> str:
+        if self.has_extern_box:
+            return FN_EXTERN_BOX
+        self.has_extern_box = True
+        drop_idx = len(self.drop_table) + 1
+        self.extern_drop_idx = drop_idx
+        self.drop_table.append(FN_EXTERN_DROP)
+
+        d = CodeBuf()
+        d.local_get(0)
+        d.load_i32(0)
+        d.local_tee(1)
+        d.ref_null_extern()
+        d.table_set(TABLE_EXTERN)
+        d.local_get(1)
+        d.global_set(GLOBAL_EXTERN_HINT)
+        d.end()
+        self.defined.append(
+            CompiledFunc(FN_EXTERN_DROP, ("i32",), None, ("i32",), d.finish())
+        )
+
+        # (ref: externref, type_id: i32) -> ctrl: i32
+        # locals: 0=ref, 1=type_id, 2=slot, 3=size, 4=ctrl
+        b = CodeBuf()
+        b.table_size(TABLE_EXTERN)
+        b.local_set(3)
+        b.block()  # $found
+        b.global_get(GLOBAL_EXTERN_HINT)
+        b.local_tee(2)
+        b.i32_const(0)
+        b.op(OP_I32_GT_U)
+        b.if_()
+        b.local_get(2)
+        b.local_get(3)
+        b.op(OP_I32_LT_U)
+        b.if_()
+        b.local_get(2)
+        b.table_get(TABLE_EXTERN)
+        b.ref_is_null()
+        b.if_()
+        b.local_get(2)
+        b.local_get(0)
+        b.table_set(TABLE_EXTERN)
+        b.br(3)
+        b.end()
+        b.end()
+        b.end()
+
+        b.i32_const(1)
+        b.local_set(2)
+        b.block()  # $scan_done
+        b.loop()  # $scan
+        b.local_get(2)
+        b.local_get(3)
+        b.op(OP_I32_GE_U)
+        b.br_if(1)
+        b.local_get(2)
+        b.table_get(TABLE_EXTERN)
+        b.ref_is_null()
+        b.if_()
+        b.local_get(2)
+        b.local_get(0)
+        b.table_set(TABLE_EXTERN)
+        b.br(3)
+        b.end()
+        b.add_const(2, 2, 1)
+        b.br(0)
+        b.end()
+        b.end()
+
+        b.local_get(0)
+        b.i32_const(1)
+        b.table_grow(TABLE_EXTERN)
+        b.local_tee(2)
+        b.i32_const(-1)
+        b.op(OP_I32_EQ)
+        b.trap_if()
+        b.end()  # $found
+
+        b.local_get(2)
+        b.i32_const(1)
+        b.op(OP_I32_ADD)
+        b.global_set(GLOBAL_EXTERN_HINT)
+
+        b.i32_const(4)
+        b.i32_const(4)
+        b.i32_const(drop_idx)
+        b.local_get(1)
+        b.call(FN_ARC_ALLOC)
+        b.local_tee(4)
+        b.local_get(2)
+        b.store_i32(ARC_HEADER_SIZE)
+        b.local_get(4)
+        b.end()
+        self.defined.append(
+            CompiledFunc(
+                FN_EXTERN_BOX,
+                ("externref", "i32"),
+                "i32",
+                ("i32", "i32", "i32"),
+                b.finish(),
+            )
+        )
+        return FN_EXTERN_BOX
+
+    def _emit_extern_thunk(
+        self,
+        spec: Spec,
+        param_entries: list[tuple[int, tir.Type, int | None]],
+        params: tuple[ValType, ...],
+        res_ty: tir.Type,
+        res_lay: Layout,
+    ) -> None:
+        opt_inner = tir.extern_option_inner(res_ty)
+        returns_ref = tir.is_extern_struct(res_ty) or opt_inner is not None
+        pass_ret_ptr = res_lay.is_aggregate and not returns_ref
+        raw_params: list[ValType] = ["i32"] if pass_ret_ptr else []
+        for _, p_ty, idx in param_entries:
+            if idx is not None:
+                raw_params.append(
+                    "externref"
+                    if tir.is_extern_struct(p_ty)
+                    else (self.layout_of(p_ty).scalar or "i32")
+                )
+        raw_result: ValType | None = "externref" if returns_ref else res_lay.scalar
+        raw_name = f"__extern_import.{spec.name}"
+        self.imports.append(
+            CompiledFunc(
+                raw_name,
+                tuple(raw_params),
+                raw_result,
+                link_name=spec.method.link_name,
+            )
+        )
+
+        b = CodeBuf()
+        extra_locals: list[ValType] = []
+        if pass_ret_ptr:
+            b.local_get(0)
+        for _, p_ty, idx in param_entries:
+            if idx is None:
+                continue
+            if tir.is_extern_struct(p_ty):
+                b.local_get(idx)
+                b.load_i32(0)
+                b.load_i32(ARC_HEADER_SIZE)
+                b.table_get(TABLE_EXTERN)
+            else:
+                b.local_get(idx)
+        b.call(raw_name)
+        if returns_ref:
+            box_fn = self._ensure_extern_box()
+            ref_loc = len(params)
+            extra_locals.append("externref")
+            b.local_tee(ref_loc)
+            b.ref_is_null()
+            if opt_inner is not None:
+                val_off = res_lay.case_offsets[1][0]
+                b.if_()
+                b.store_const(0, 0, 0)
+                b.else_()
+                b.store_const(0, 1, 0)
+                b.local_get(0)
+                b.local_get(ref_loc)
+                b.i32_const(self.type_id(tir.describe(opt_inner, qualified=True)))
+                b.call(box_fn)
+                b.store_i32(val_off)
+                b.end()
+            else:
+                b.trap_if()
+                b.local_get(0)
+                b.local_get(ref_loc)
+                b.i32_const(self.type_id(tir.describe(res_ty, qualified=True)))
+                b.call(box_fn)
+                b.store_i32(0)
+        b.end()
+        self.defined.append(
+            CompiledFunc(
+                spec.name,
+                params,
+                res_lay.scalar,
+                tuple(extra_locals),
+                b.finish(),
             )
         )
 
@@ -638,7 +860,11 @@ class Compiler:
             section(3, vec([uleb(func_type_index[f.name]) for f in self.defined]))
         )
         table_size = len(self.drop_table) + 1
-        out.extend(section(4, vec([b"\x70\x01" + uleb(table_size) + uleb(table_size)])))
+        tables = [
+            b"\x70\x01" + uleb(table_size) + uleb(table_size),
+            b"\x6f\x00" + uleb(1),
+        ]
+        out.extend(section(4, vec(tables)))
         out.extend(section(5, vec([b"\x00" + uleb(initial_pages)])))
         globals_list = (
             (True, heap_base),  # 0: $sp
@@ -647,6 +873,7 @@ class Compiler:
             (False, stack_base),  # 3: $stack_base
             (False, heap_base),  # 4: $heap_base
             (False, type_names_addr),  # 5: $type_names
+            (True, 1),  # 6: $extern_hint
         )
         out.extend(
             section(
@@ -804,6 +1031,8 @@ class FnEmitter:
         match concrete:
             case tir.PtrType() | tir.SpanType():
                 self._emit_arc_op(concrete, addr_loc, retain=retain)
+            case tir.StructType(decl=decl) if decl.is_extern:
+                self._emit_arc_op(concrete, addr_loc, retain=retain)
             case tir.StructType() | tir.RecordType():
                 self._walk_fields_arc(
                     addr_loc,
@@ -901,6 +1130,9 @@ class FnEmitter:
                 self.buf.call(weak_fn)
             case tir.SpanType():
                 self.buf.load_word(addr_loc, 8)
+                self.buf.call(strong_fn)
+            case tir.StructType(decl=decl) if decl.is_extern:
+                self.buf.load_word(addr_loc, 0)
                 self.buf.call(strong_fn)
             case _:
                 self.buf.call_local(
@@ -1735,6 +1967,7 @@ PTR_SIZE = 8
 SPAN_SIZE = 12
 
 DROP_SIG_INDEX = 0
+TABLE_EXTERN = 1
 
 GLOBAL_SP = 0
 GLOBAL_HEAP_END = 1
@@ -1742,12 +1975,15 @@ GLOBAL_FREE_HEAD = 2
 GLOBAL_STACK_BASE = 3
 GLOBAL_HEAP_BASE = 4
 GLOBAL_TYPE_NAMES = 5
+GLOBAL_EXTERN_HINT = 6
 
 FN_ARC_ALLOC = "prelude.arc.Arc.alloc"
 FN_ARC_RETAIN_STRONG = "prelude.arc.Arc.retain_strong"
 FN_ARC_RETAIN_WEAK = "prelude.arc.Arc.retain_weak"
 FN_ARC_RELEASE_WEAK = "prelude.arc.Arc.release_weak"
 FN_ARC_RELEASE_STRONG = "prelude.arc.Arc.release_strong"
+FN_EXTERN_BOX = "__extern_box"
+FN_EXTERN_DROP = "__extern_drop"
 
 # (prelude_struct, method_name, wasm_export)
 RUNTIME_FUNCS: tuple[tuple[str, str, str | None], ...] = (
@@ -1766,6 +2002,7 @@ OP_DROP = 0x1A
 OP_I32_EQZ = 0x45
 OP_I32_EQ = 0x46
 OP_I32_LT_U = 0x49
+OP_I32_GT_U = 0x4B
 OP_I32_GE_U = 0x4F
 OP_I32_ADD = 0x6A
 OP_I32_SUB = 0x6B
@@ -1817,6 +2054,7 @@ SCALAR_BYTES: Mapping[ValType, bytes] = {
     "i64": b"\x7e",
     "f32": b"\x7d",
     "f64": b"\x7c",
+    "externref": b"\x6f",
 }
 
 INT_OPS: Mapping[
@@ -1918,6 +2156,7 @@ def binary_opcode(op: vocab.BinaryOperator, v: ValType, signed: bool) -> int:
     if v in ("i32", "i64"):
         entry = INT_OPS[v][op]
         return entry if isinstance(entry, int) else entry[0 if signed else 1]
+    assert v in ("f32", "f64")
     return FLOAT_OPS[v][op]
 
 

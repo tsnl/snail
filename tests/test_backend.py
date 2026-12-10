@@ -1318,6 +1318,7 @@ class BackendTests(unittest.TestCase):
                     binary = wasm.emit(tir.elaborate(parsed, entry))
                     output = Path(directory) / path.stem
                     bundle = dist.build(binary, output, "nodejs")
+                    dist.ensure_node_modules(bundle.entry.parent)
                     result = subprocess.run(
                         (NODE, str(bundle.entry)),
                         capture_output=True,
@@ -1336,18 +1337,42 @@ class BackendTests(unittest.TestCase):
             for target in targets:
                 bundle = dist.build(binary, Path(directory) / target, target)
                 command = (NODE, str(bundle.entry))
+                if target == "nodejs":
+                    dist.ensure_node_modules(bundle.entry.parent)
+                    pkg = bundle.entry.with_name("package.json").read_text()
+                    self.assertIn('"webgpu"', pkg)
+                    self.assertIn('"sea"', pkg)
+                    self.assertTrue(bundle.entry.with_name("build-sea.mjs").is_file())
+                    self.assertTrue(
+                        bundle.entry.with_name("snail_runtime.d.ts").is_file()
+                    )
                 if target == "browser":
-                    runtime = bundle.entry.with_name("snail_runtime_browser.mjs")
+                    runtime = bundle.entry.with_name("snail_runtime_browser.js")
                     harness = (
                         'const {readFile} = await import("node:fs/promises");'
                         "globalThis.fetch = async url => new Response(await readFile(url));"
-                        "globalThis.document = {getElementById: () => ({append: text => process.stdout.write(text)}), createTextNode: text => text};"
-                        f"const {{instantiate}} = await import({str(runtime)!r});"
-                        f"(await instantiate({str(bundle.wasm)!r})).exports.main();"
+                        "globalThis.Node = class { appendChild(c) { return c; } insertBefore(c) { return c; } removeChild(c) { return c; } replaceChild(c) { return c; } };"
+                        "globalThis.Element = class extends globalThis.Node { remove() {} };"
+                        "globalThis.GPUDevice = class { destroy() {} createCommandEncoder() {} };"
+                        "globalThis.GPURenderPipeline = class { getBindGroupLayout() {} };"
+                        "globalThis.GPUComputePipeline = class { getBindGroupLayout() {} };"
+                        "globalThis.GPUBuffer = class { unmap() {} destroy() {} };"
+                        "globalThis.GPUTexture = class { createView() {} destroy() {} };"
+                        "globalThis.GPUCommandEncoder = class { beginComputePass() {} copyBufferToBuffer() {} clearBuffer() {} resolveQuerySet() {} popDebugGroup() {} finish() {} };"
+                        "globalThis.GPURenderPassEncoder = class { setPipeline() {} setBindGroup() {} setVertexBuffer() {} draw() {} drawIndexed() {} drawIndirect() {} drawIndexedIndirect() {} setViewport() {} setScissorRect() {} setStencilReference() {} beginOcclusionQuery() {} endOcclusionQuery() {} popDebugGroup() {} end() {} };"
+                        "globalThis.GPUComputePassEncoder = class { setPipeline() {} setBindGroup() {} dispatchWorkgroups() {} dispatchWorkgroupsIndirect() {} popDebugGroup() {} end() {} };"
+                        "globalThis.GPURenderBundleEncoder = class { setPipeline() {} setBindGroup() {} setVertexBuffer() {} draw() {} drawIndexed() {} finish() {} };"
+                        "globalThis.GPUQuerySet = class { destroy() {} };"
+                        "globalThis.GPUCanvasContext = class { unconfigure() {} getCurrentTexture() {} };"
+                        "Object.defineProperty(globalThis, 'navigator', { value: { gpu: { requestAdapter: async () => null, getPreferredCanvasFormat: () => 'bgra8unorm' } }, configurable: true });"
+                        "globalThis.document = { body: {}, getElementById: () => ({append: text => process.stdout.write(text)}), createTextNode: text => text, createElement: tag => ({ tag }) };"
+                        f"const {{instantiate, runProgram}} = await import({str(runtime)!r});"
+                        f"const exports = await instantiate({str(bundle.wasm)!r});"
+                        "await runProgram(exports);"
                     )
                     command = (NODE, "--input-type=module", "-e", harness)
                     self.assertIn(
-                        'from "./snail_runtime_browser.mjs"', bundle.entry.read_text()
+                        'from "./snail_runtime_browser.js"', bundle.entry.read_text()
                     )
                 result = subprocess.run(
                     command, capture_output=True, text=True, check=True
@@ -1706,6 +1731,187 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program("()", decl))
             self.assertEqual(raised.exception.id, id_)
 
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_extern_structs_and_jspi(self) -> None:
+        # Diagnostics: extern structs cannot be constructed, derived, destructured,
+        # or returned from `noa` extern methods.
+        base = "struct extern Handle\n"
+        failures = {
+            "struct Main def main() = Handle {}": "extern-struct-construction",
+            "derive(PartialEq) struct extern Bad struct Main def main() = ()": "not-derivable",
+            'struct extern H\n  extern def make() -> H from "h_make"\nstruct Main def main() = var H {} = H.make(); ()': "pattern-mismatch",
+            'struct extern H\n  extern def make() noa -> H from "h_make"\nstruct Main def main() = ()': "noa-violation",
+            'struct extern H\n  extern def maybe() noa -> Option<H> from "h_maybe"\nstruct Main def main() = ()': "noa-violation",
+        }
+        for source_text, expected_id in failures.items():
+            full = base + source_text if "struct Main" in source_text else source_text
+            with (
+                self.subTest(source=source_text),
+                self.assertRaises(UserError) as raised,
+            ):
+                compile_text(full)
+            self.assertEqual(raised.exception.id, expected_id)
+
+        # End-to-end execution: prototype-bound methods, Option<ExternStruct>,
+        # storage inside structs/arrays/generics, slot recycling over a loop,
+        # JSPI async creation, and zero leaks.
+        program = textwrap.dedent("""\
+            struct extern Counter
+              extern def create(initial: Int32) -> Counter from "counter__create"
+              extern def create_async(initial: Int32) -> Counter from "counter__create_async"
+              extern def maybe(flag: Bool, initial: Int32) -> Option<Counter> from "counter__maybe"
+              extern def add(self, delta: Int32) noa from "counter__add"
+              extern def value(self) noa -> Int32 from "counter__value"
+              def add_twice(self, delta: Int32) noa =
+                self.add(delta);
+                self.add(delta)
+
+            struct Pair { first: Counter, second: Counter }
+
+            struct Util
+              def id<T: Any>(x: T) -> T = x
+
+            struct Main
+              def main() -> Int32 =
+                var c = Counter.create_async(10);
+                c.add_twice(5);
+                var c2 = Util.id<Counter>(c);
+                var p = Pair { first = c2, second = Counter.create(7) };
+                p.second.add(3);
+                var from_some = match Counter.maybe(true, 100) with
+                  | Option.Some { value } -> value.value()
+                  | Option.None -> -1;
+                var from_none = match Counter.maybe(false, 999) with
+                  | Option.Some { value } -> value.value()
+                  | Option.None -> 4;
+                var i = 0;
+                var sum = 0;
+                while i < 64 do
+                ( var tmp = Counter.create(i);
+                  tmp.add(1);
+                  sum <- sum + tmp.value();
+                  i <- i + 1 );
+                p.first.value() + p.second.value() + from_some + from_none + sum
+            """)
+        binary = compile_text(program)
+        assert NODE is not None
+        runtime = (
+            Path(__file__).resolve().parents[1] / "src/snail/runtime/snail_runtime.js"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            wasm_path = Path(directory) / "extern.wasm"
+            wasm_path.write_bytes(binary)
+            harness = textwrap.dedent(
+                f"""\
+                import {{ readFile }} from "node:fs/promises";
+                import {{ bindMethod, reportLeaks, runProgram }} from {runtime.as_uri()!r};
+
+                class Counter {{
+                    constructor(n) {{ this.n = n; }}
+                    add(d) {{ this.n += d; }}
+                    value() {{ return this.n; }}
+                }}
+
+                const imports = {{
+                    snail_runtime: {{
+                        counter__create: (n) => new Counter(n),
+                        counter__create_async: new WebAssembly.Suspending(
+                            async (n) => new Counter(n),
+                        ),
+                        counter__maybe: (flag, n) => (flag ? new Counter(n) : null),
+                        counter__add: bindMethod(Counter.prototype, "add"),
+                        counter__value: bindMethod(Counter.prototype, "value"),
+                    }},
+                }};
+                const {{ instance }} = await WebAssembly.instantiate(
+                    await readFile({str(wasm_path)!r}),
+                    imports,
+                );
+                const out = await runProgram(instance.exports);
+                const leaks = reportLeaks(instance.exports, (m) => process.stderr.write(m));
+                if (leaks !== 0) process.exit(2);
+                console.log(out);
+                """
+            )
+            result = subprocess.run(
+                (NODE, "--input-type=module", "-e", harness),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            # 20 + 10 + 100 + 4 + sum(1..64 = 2080) = 2214
+            self.assertEqual(result.stdout.strip(), "2214")
+            self.assertEqual(result.stderr, "")
+
+        # Leaked extern struct inside a cyclic ARC node is reported by its type name.
+        leaked = textwrap.dedent("""\
+            struct extern Counter
+              extern def create(initial: Int32) -> Counter from "counter__create"
+            struct Node { item: Counter, next: Option<&Node> }
+            struct Main
+              def main() =
+                var n = &Node { item = Counter.create(1), next = Option.None };
+                n.next <- Option.Some { value = n };
+                ()
+            """)
+        leaked_binary = compile_text(leaked)
+        with tempfile.TemporaryDirectory() as directory:
+            wasm_path = Path(directory) / "leak.wasm"
+            wasm_path.write_bytes(leaked_binary)
+            harness = textwrap.dedent(
+                f"""\
+                import {{ readFile }} from "node:fs/promises";
+                import {{ reportLeaks, runProgram }} from {runtime.as_uri()!r};
+                const {{ instance }} = await WebAssembly.instantiate(
+                    await readFile({str(wasm_path)!r}),
+                    {{ snail_runtime: {{ counter__create: (n) => ({{ n }}) }} }},
+                );
+                await runProgram(instance.exports);
+                reportLeaks(instance.exports, (m) => process.stderr.write(m));
+                """
+            )
+            result = subprocess.run(
+                (NODE, "--input-type=module", "-e", harness),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("main.Node", result.stderr)
+            self.assertIn("main.Counter", result.stderr)
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_nodejs_sea_bundle(self) -> None:
+        text = 'struct Main def main() = Print.print("sea ok\\n") struct Print extern def print(text: Text) noa from "snail_runtime__print_utf8"'
+        binary = compile_text(text)
+        assert NODE is not None
+        with (
+            tempfile.TemporaryDirectory() as build_dir,
+            tempfile.TemporaryDirectory() as run_dir,
+        ):
+            bundle = dist.build(binary, Path(build_dir) / "SeaDemo", "nodejs")
+            dist.ensure_node_modules(bundle.entry.parent)
+            subprocess.run(
+                (NODE, str(bundle.entry.with_name("build-sea.mjs"))),
+                cwd=build_dir,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            built_bin = Path(build_dir) / (
+                "SeaDemo.exe" if sys.platform == "win32" else "SeaDemo"
+            )
+            standalone = Path(run_dir) / built_bin.name
+            shutil.copy2(built_bin, standalone)
+            result = subprocess.run(
+                (str(standalone),),
+                cwd=run_dir,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(result.stdout, "sea ok\n")
+            self.assertEqual(result.stderr, "")
+
 
 #
 # Test helpers
@@ -1714,7 +1920,7 @@ class BackendTests(unittest.TestCase):
 
 def execute(binary: bytes) -> str:
     assert NODE is not None
-    runtime = Path(__file__).resolve().parents[1] / "src/snail/snail_runtime_common.mjs"
+    runtime = Path(__file__).resolve().parents[1] / "src/snail/runtime/snail_runtime.js"
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "input.wasm"
         path.write_bytes(binary)
@@ -1723,7 +1929,7 @@ def execute(binary: bytes) -> str:
             f"const {{ reportLeaks }} = await import({runtime.as_uri()!r});"
             f"const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(path)!r}), {{snail_runtime: {{snail_runtime__print_utf8() {{}}}}}});"
             "const out = instance.exports.main();"
-            "const leaks = reportLeaks(instance, (msg) => process.stderr.write(msg));"
+            "const leaks = reportLeaks(instance.exports, (msg) => process.stderr.write(msg));"
             "if (leaks !== 0) { process.exit(2); }"
             "console.log(out);"
         )
@@ -1742,6 +1948,7 @@ def run_both(text: str) -> tuple[str, str]:
     binary = compile_text(text)
     with tempfile.TemporaryDirectory() as directory:
         bundle = dist.build(binary, Path(directory) / "main", "nodejs")
+        dist.ensure_node_modules(bundle.entry.parent)
         result = subprocess.run(
             (NODE, str(bundle.entry)), capture_output=True, text=True, check=True
         )
