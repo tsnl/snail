@@ -54,7 +54,7 @@ archived at `tsnl/bitwise`). `main-v1` of `tsnl/esker` is a good example of the 
 
 ## Code Style and Organization
 
-All advice applies to both Python and Snail unless explicitly specified or inapplicable..
+All advice applies to both Python and Volute unless explicitly specified or inapplicable..
 
 -   Always organize source files in "reverse dependency order":
     -   Public API definitions at the top of the file, ideally in its own section "Public API" or something like that.
@@ -92,10 +92,10 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
         per-line.
     -   (Python) Use `make format` to enforce formatting.
 
--   (Snail) Indent by two spaces. A block in parentheses opens with `( ` where its line starts, puts each
+-   (Volute) Indent by two spaces. A block in parentheses opens with `( ` where its line starts, puts each
     statement on a line of its own after it, and closes with ` )` after its value:
 
-    ```snail
+    ```volute
     var big_value =
     ( var x = 42;
       var y = 44;
@@ -103,10 +103,10 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
     big_value
     ```
 
--   (Snail) Write inherent methods directly under `struct` or `enum` (no `=`), indented by two spaces, and indent
+-   (Volute) Write inherent methods directly under `struct` or `enum` (no `=`), indented by two spaces, and indent
     `|` arms by two spaces under both `enum` and `match`:
 
-    ```snail
+    ```volute
     enum Shape
       | Circle { radius: Float64 }
       | Rect { width: Float64, height: Float64 }
@@ -117,18 +117,18 @@ All advice applies to both Python and Snail unless explicitly specified or inapp
           | Shape.Rect { width, height } -> width * height
     ```
 
--   (Snail) Put an impl's `for<...>` clause on its own line, just before the `impl` line:
+-   (Volute) Put an impl's `for<...>` clause on its own line, just before the `impl` line:
 
-    ```snail
+    ```volute
     for<T: Named>
     impl T: Shout =
       def shout(self) -> Text = self.greeting()
     ```
 
--   (Snail) Write a struct on one line when it fits: `struct Vec3f { x: Float32, y: Float32, z: Float32 }`,
+-   (Volute) Write a struct on one line when it fits: `struct Vec3f { x: Float32, y: Float32, z: Float32 }`,
     and `struct Marker` with no fields. When it does not fit, put one field per line, commas first:
 
-    ```snail
+    ```volute
     struct Vec3f
     { x: Float32
     , y: Float32

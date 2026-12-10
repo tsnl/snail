@@ -2,5 +2,5 @@
 
 set -euo pipefail
 cd "$(dirname "$0")"
-rev=$(git log -1 --format=%H origin/main -- ../../tree-sitter-snail/src)
-toml set extension.toml grammars.snail.rev "$rev" | sponge extension.toml
+rev=$(git log -1 --format=%H origin/main -- ../../tree-sitter-volute/src)
+toml set extension.toml grammars.volute.rev "$rev" | sponge extension.toml

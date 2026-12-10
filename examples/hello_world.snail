@@ -1,7 +1,0 @@
-#! The smallest program: one line of output.
-
-struct HelloWorld
-  def main() = Print.print("Hello, world!\n")
-
-struct Print
-  extern def print(text: Text) noa from "snail_runtime__print_utf8"

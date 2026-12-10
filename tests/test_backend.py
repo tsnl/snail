@@ -9,9 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from snail import ast, dist, parser, source, tir, vocab, wasm
-from snail.excepts import UserError
-from snail.parser import ParseError
+from volute import ast, dist, parser, source, tir, vocab, wasm
+from volute.excepts import UserError
+from volute.parser import ParseError
 
 __all__ = ["BackendTests"]
 
@@ -127,10 +127,10 @@ class BackendTests(unittest.TestCase):
               def line(self, text: Text) = self.write(fmt("{}\\n", text))
             struct Console { tag: Int32 }
             impl Console: Sink =
-              extern def write(self, text: Text) from "snail_runtime__write_to"
+              extern def write(self, text: Text) from "volute_runtime__write_to"
             struct Null
             impl Null: Sink =
-              extern def write(self, text: Text) from "snail_runtime__print_utf8"
+              extern def write(self, text: Text) from "volute_runtime__print_utf8"
             struct G
               def twice<S: Sink>(sink: S, text: Text) = sink.line(text); sink.line(text)
             """)
@@ -141,7 +141,7 @@ class BackendTests(unittest.TestCase):
             main_program('Console { tag = 1 }.line("x")', declarations)
         )
         self.assertTrue(binary.startswith(b"\x00asm"))
-        self.assertIn(b"snail_runtime__write_to", binary)
+        self.assertIn(b"volute_runtime__write_to", binary)
         self.assertIn(b"main.Console as main.Sink.write", binary)
         self.assertIn(b"main.Console", binary)
         failures = {
@@ -884,7 +884,7 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_modules(self) -> None:
         files = {
-            "src/geo/points.snail": """\
+            "src/geo/points.volute": """\
                 export { Point, Area }
                 struct Point { x: Int32, y: Int32 }
                   def sum(self) -> Int32 = x + y
@@ -894,7 +894,7 @@ class BackendTests(unittest.TestCase):
                 impl Point: Area =
                   def area(self) -> Int32 = x * y
                 """,
-            "src/other.snail": """\
+            "src/other.volute": """\
                 export { Point, Maker }
                 ## Another Point, which must not collide with geo.points'.
                 struct Point { z: Int64 }
@@ -902,7 +902,7 @@ class BackendTests(unittest.TestCase):
                   def make() -> Point = Point { z = 7 }
                   def z(p: Point) -> Int32 = Int32(p.z)
                 """,
-            "app/main.snail": """\
+            "app/main.volute": """\
                 import {
                   geo.points { Point, Area }
                   other { Maker }
@@ -915,39 +915,39 @@ class BackendTests(unittest.TestCase):
                 """,
         }
         self.assertEqual(execute(load_program(files)), "5067")
-        # A module `pkg.snail` sits beside its sibling `pkg/` directory and can re-export symbols;
-        # entry scripts outside `src/` may share its stem (`app/pkg.snail`) without colliding.
+        # A module `pkg.volute` sits beside its sibling `pkg/` directory and can re-export symbols;
+        # entry scripts outside `src/` may share its stem (`app/pkg.volute`) without colliding.
         pkg_files = {
-            "src/pkg/inner.snail": """\
+            "src/pkg/inner.volute": """\
                 export { Value }
                 struct Value { n: Int32 }
                   def doubled(self) -> Int32 = n * 2
                 """,
-            "src/pkg.snail": """\
+            "src/pkg.volute": """\
                 export { Value }
                 import { pkg.inner { Value } }
                 """,
-            "app/pkg.snail": """\
+            "app/pkg.volute": """\
                 import { pkg { Value } }
                 struct Main
                   def main() -> Int32 = Value { n = 21 }.doubled()
                 """,
         }
-        self.assertEqual(execute(load_program(pkg_files, entry="app/pkg.snail")), "42")
-        # `__lib__.snail` is not resolved as a directory module, and entry scripts under `app/` cannot be imported.
+        self.assertEqual(execute(load_program(pkg_files, entry="app/pkg.volute")), "42")
+        # `__lib__.volute` is not resolved as a directory module, and entry scripts under `app/` cannot be imported.
         with self.assertRaises(UserError) as raised:
             load_program(
                 {
-                    "src/legacy/__lib__.snail": "export { Value } struct Value",
-                    "app/main.snail": "import { legacy { Value } } struct Main",
+                    "src/legacy/__lib__.volute": "export { Value } struct Value",
+                    "app/main.volute": "import { legacy { Value } } struct Main",
                 }
             )
         self.assertEqual(raised.exception.id, "missing-module")
         with self.assertRaises(UserError) as raised:
             load_program(
                 {
-                    "app/helper.snail": "export { Helper } struct Helper",
-                    "app/main.snail": "import { helper { Helper } } struct Main",
+                    "app/helper.volute": "export { Helper } struct Helper",
+                    "app/main.volute": "import { helper { Helper } } struct Main",
                 }
             )
         self.assertEqual(raised.exception.id, "missing-module")
@@ -956,7 +956,7 @@ class BackendTests(unittest.TestCase):
             execute(
                 load_program(
                     {
-                        "app/main.snail": """\
+                        "app/main.volute": """\
                             import { prelude.heap { Heap } }
                             struct Main
                               def main() -> Int32 =
@@ -982,12 +982,12 @@ class BackendTests(unittest.TestCase):
         }
         for main, id_ in failures.items():
             with self.subTest(main=main), self.assertRaises(UserError) as raised:
-                load_program({**files, "app/main.snail": main})
+                load_program({**files, "app/main.volute": main})
             self.assertEqual(raised.exception.id, id_)
         # A generic method's parameter types mean what they do where they
         # are written: `Hidden` and `Self` are not the caller's.
         hints = {
-            "src/lib.snail": """\
+            "src/lib.volute": """\
                 export { Lib }
                 struct Hidden { n: Int64 }
                 struct Lib { n: Int64 }
@@ -995,7 +995,7 @@ class BackendTests(unittest.TestCase):
                   def sum<U: Any>(self, h: Hidden, other: Self, keep: U) -> Int64 =
                     n + h.n + other.n
                 """,
-            "app/main.snail": """\
+            "app/main.volute": """\
                 import { lib { Lib } }
                 struct Main
                   def main() -> Int32 =
@@ -1008,12 +1008,12 @@ class BackendTests(unittest.TestCase):
         with self.assertRaises(UserError) as raised:
             load_program(
                 {
-                    "app/main.snail": "import { prelude { Thing } } struct Main",
-                    "src/prelude.snail": "export { Thing } struct Thing",
+                    "app/main.volute": "import { prelude { Thing } } struct Main",
+                    "src/prelude.volute": "export { Thing } struct Thing",
                 }
             )
         self.assertEqual(raised.exception.id, "missing-symbol")
-        for reserved in ("src/prelude.snail", "src/std/webgpu.snail"):
+        for reserved in ("src/prelude.volute", "src/std/webgpu.volute"):
             with (
                 self.subTest(reserved=reserved),
                 self.assertRaises(UserError) as raised,
@@ -1051,7 +1051,7 @@ class BackendTests(unittest.TestCase):
             impl P: Display =
               def display(self) -> Text = fmt("({}, {})", x, y)
             struct Print
-              extern def print(text: Text) from "snail_runtime__print_utf8"
+              extern def print(text: Text) from "volute_runtime__print_utf8"
             struct Main
               def main() =
                 var small: UInt8 = 255;
@@ -1145,8 +1145,8 @@ class BackendTests(unittest.TestCase):
         text = main_program(f'Print.print("{long}\\n"); Print.print("{long}\\n")')
         self.assertEqual(run(text), (long + "\n") * 2)
         self.assertEqual(compile_text(text).count(long.encode()), 1)
-        escapes = r'Print.print("\t|\\|\"|\u{e9}|\u{1F40C}|\0|\n")'
-        self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐌|\0|\n')
+        escapes = r'Print.print("\t|\\|\"|\u{e9}|\u{1F41A}|\0|\n")'
+        self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐚|\0|\n')
         for literal in (
             r'"\q"',
             r'"\x41"',
@@ -1362,7 +1362,7 @@ class BackendTests(unittest.TestCase):
         }
         assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
-            for path in sorted(examples.glob("*.snail")):
+            for path in sorted(examples.glob("*.volute")):
                 with self.subTest(path=path.name):
                     entry, expected = entries[path.stem]
                     parsed = parser.Parser().parse_program(path)
@@ -1380,7 +1380,7 @@ class BackendTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
-        text = 'struct Main def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print extern def print_utf8(text: []UInt8) from "snail_runtime__print_utf8"'
+        text = 'struct Main def main() = Print.print_utf8("héllo 🌍\\n".utf8()); Print.print_utf8("done".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
         binary = compile_text(text)
         assert NODE is not None
         with tempfile.TemporaryDirectory() as directory:
@@ -1395,10 +1395,10 @@ class BackendTests(unittest.TestCase):
                     self.assertIn('"sea"', pkg)
                     self.assertTrue(bundle.entry.with_name("build-sea.mjs").is_file())
                     self.assertTrue(
-                        bundle.entry.with_name("snail_runtime.d.ts").is_file()
+                        bundle.entry.with_name("volute_runtime.d.ts").is_file()
                     )
                 if target == "browser":
-                    runtime = bundle.entry.with_name("snail_runtime_browser.js")
+                    runtime = bundle.entry.with_name("volute_runtime_browser.js")
                     harness = (
                         'const {readFile} = await import("node:fs/promises");'
                         "globalThis.fetch = async url => new Response(await readFile(url));"
@@ -1423,19 +1423,19 @@ class BackendTests(unittest.TestCase):
                     )
                     command = (NODE, "--input-type=module", "-e", harness)
                     self.assertIn(
-                        'from "./snail_runtime_browser.js"', bundle.entry.read_text()
+                        'from "./volute_runtime_browser.js"', bundle.entry.read_text()
                     )
                 result = subprocess.run(
                     command, capture_output=True, text=True, check=True
                 )
                 self.assertEqual(result.stdout, "héllo 🌍\ndone")
-            path = Path(directory) / "hello.snail"
+            path = Path(directory) / "hello.volute"
             path.write_text(text)
             result = subprocess.run(
                 (
                     sys.executable,
                     "-m",
-                    "snail.cli",
+                    "volute.cli",
                     "build",
                     str(path),
                     "Main",
@@ -1453,11 +1453,11 @@ class BackendTests(unittest.TestCase):
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_run_command(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "hello.snail"
+            path = Path(directory) / "hello.volute"
             path.write_text(
-                'struct Main def main() = Print.print_utf8("hello".utf8()) struct Print extern def print_utf8(text: []UInt8) from "snail_runtime__print_utf8"'
+                'struct Main def main() = Print.print_utf8("hello".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
             )
-            command = [sys.executable, "-m", "snail.cli", "run", str(path), "Main"]
+            command = [sys.executable, "-m", "volute.cli", "run", str(path), "Main"]
             result = subprocess.run(
                 command, cwd=directory, capture_output=True, text=True
             )
@@ -1846,7 +1846,9 @@ class BackendTests(unittest.TestCase):
             """)
         binary = compile_text(program)
         assert NODE is not None
-        runtime = Path(__file__).resolve().parents[1] / "snail/runtime/snail_runtime.js"
+        runtime = (
+            Path(__file__).resolve().parents[1] / "volute/runtime/volute_runtime.js"
+        )
         with tempfile.TemporaryDirectory() as directory:
             wasm_path = Path(directory) / "extern.wasm"
             wasm_path.write_bytes(binary)
@@ -1862,7 +1864,7 @@ class BackendTests(unittest.TestCase):
                 }}
 
                 const imports = {{
-                    snail_runtime: {{
+                    volute_runtime: {{
                         counter__create: (n) => new Counter(n),
                         counter__create_async: new WebAssembly.Suspending(
                             async (n) => new Counter(n),
@@ -1913,7 +1915,7 @@ class BackendTests(unittest.TestCase):
                 import {{ reportLeaks, runProgram }} from {runtime.as_uri()!r};
                 const {{ instance }} = await WebAssembly.instantiate(
                     await readFile({str(wasm_path)!r}),
-                    {{ snail_runtime: {{ counter__create: (n) => ({{ n }}) }} }},
+                    {{ volute_runtime: {{ counter__create: (n) => ({{ n }}) }} }},
                 );
                 await runProgram(instance.exports);
                 reportLeaks(instance.exports, (m) => process.stderr.write(m));
@@ -1930,7 +1932,7 @@ class BackendTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
     def test_nodejs_sea_bundle(self) -> None:
-        text = 'struct Main def main() = Print.print("sea ok\\n") struct Print extern def print(text: Text) noa from "snail_runtime__print_utf8"'
+        text = 'struct Main def main() = Print.print("sea ok\\n") struct Print extern def print(text: Text) noa from "volute_runtime__print_utf8"'
         binary = compile_text(text)
         assert NODE is not None
         with (
@@ -1969,14 +1971,14 @@ class BackendTests(unittest.TestCase):
 
 def execute(binary: bytes) -> str:
     assert NODE is not None
-    runtime = Path(__file__).resolve().parents[1] / "snail/runtime/snail_runtime.js"
+    runtime = Path(__file__).resolve().parents[1] / "volute/runtime/volute_runtime.js"
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "input.wasm"
         path.write_bytes(binary)
         script = (
             'const fs = await import("node:fs/promises");'
             f"const {{ reportLeaks }} = await import({runtime.as_uri()!r});"
-            f"const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(path)!r}), {{snail_runtime: {{snail_runtime__print_utf8() {{}}}}}});"
+            f"const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(path)!r}), {{volute_runtime: {{volute_runtime__print_utf8() {{}}}}}});"
             "const out = instance.exports.main();"
             "const leaks = reportLeaks(instance.exports, (msg) => process.stderr.write(msg));"
             "if (leaks !== 0) { process.exit(2); }"
@@ -2016,7 +2018,7 @@ def main_program(body: str, declarations: str = "") -> str:
     return "\n".join(
         (
             declarations,
-            'struct Print extern def print(text: Text) from "snail_runtime__print_utf8"',
+            'struct Print extern def print(text: Text) from "volute_runtime__print_utf8"',
             "struct Main",
             '  def show<T: Display>(value: T) = Print.print(fmt("{}\\n", value))',
             "  def main() =",
@@ -2030,7 +2032,7 @@ def compile_text(text: str) -> bytes:
     return wasm.emit(tir.elaborate(parsed, "Main"))
 
 
-def load_program(files: dict[str, str], entry: str = "app/main.snail") -> bytes:
+def load_program(files: dict[str, str], entry: str = "app/main.volute") -> bytes:
     """Write the files to a workspace (`src/` + entry), then emit Wasm."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2042,7 +2044,7 @@ def load_program(files: dict[str, str], entry: str = "app/main.snail") -> bytes:
 
 
 def parse(text: str) -> ast.File:
-    return parser.Parser().parse(source.File(Path("backend.snail"), text))
+    return parser.Parser().parse(source.File(Path("backend.volute"), text))
 
 
 if __name__ == "__main__":
