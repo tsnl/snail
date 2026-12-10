@@ -3,7 +3,7 @@
 export { Text, Display }
 
 import {
-  prelude.core { Any, PartialEq, Eq }
+  prelude.core { PartialEq, Eq }
   prelude.heap { Mem, Ptr }
   prelude.arc { Arc }
   prelude.shortest { Decimal, Shortest }

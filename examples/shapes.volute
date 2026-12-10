@@ -12,7 +12,7 @@ struct ShapeDemo
       | List::Nil -> sum
       | List::Cons { head, tail } -> ShapeDemo::total(*tail, sum + head.area())
 
-enum List<T: Any>
+enum List<T>
   | Nil
   | Cons { head: T, tail: &List<T> }
 

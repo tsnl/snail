@@ -9,7 +9,6 @@ __all__ = [
     "CompilerError",
     "DiagnosticId",
     "InternalError",
-    "TypeCheckError",
     "UserError",
 ]
 
@@ -23,7 +22,7 @@ class CompilerError(Exception):
     """Base exception for all Volute compiler errors."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class UserError(CompilerError):
     """A located error, identified by a stable ID that tests and tools match on."""
 
@@ -32,16 +31,12 @@ class UserError(CompilerError):
     message: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class InternalError(CompilerError):
     """An internal compiler invariant violation (bug in the compiler)."""
 
     message: str
     loc: Loc | None = None
-
-
-class TypeCheckError(UserError):
-    pass
 
 
 #
@@ -75,7 +70,6 @@ type DiagnosticId = Literal[
     "missing-method",
     "missing-module",
     "missing-symbol",
-    "missing-trait",
     "noa-violation",
     "non-exhaustive-match",
     "not-a-struct",
@@ -98,7 +92,6 @@ type DiagnosticId = Literal[
     "trait-as-type",
     "type-argument-count",
     "type-mismatch",
-    "unbounded-type-parameter",
     "unconstrained-type-parameter",
     "undefined-operator",
     "unreachable-arm",

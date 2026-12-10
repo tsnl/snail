@@ -275,44 +275,11 @@ export default grammar({
         ...tier("additive", choice("+", "-"), "multiplicative"),
         ...tier("multiplicative", choice("*", "/", "%"), "unary"),
 
+        // A unary operator (`-`, `!`, `~`, `&`, `*`).
         _unary_expr: $ => choice($._closed_expr, $.unary_expr),
         unary_expr: $ => seq(
-            field("operator", choice("+", "-", "!", "~", "&", "^", "*")),
+            field("operator", choice("-", "!", "~", "&", "*")),
             field("operand", $._unary_expr),
-        ),
-
-        // A match arm's body: no bare bar, since a bar starts the next arm
-        // (write `(a | b)` for bitwise or), and no match outside parentheses,
-        // since its arms would take the rest.
-        ...tier("arm_or", "or", "arm_and"),
-        ...tier("arm_and", "and", "arm_equality"),
-        ...tier("arm_equality", choice("==", "!="), "arm_relational"),
-        ...tier("arm_relational", choice("<", "<=", ">", ">="), "bit_xor"),
-
-        _arm_expr: $ => choice(
-            $._arm_assign_expr,
-            alias($._arm_assign_then_open, $.assign_expr),
-            $._arm_open_expr,
-        ),
-
-        _arm_assign_expr: $ => choice(
-            $._arm_or_expr,
-            alias($._arm_assign_operation, $.assign_expr),
-        ),
-        _arm_assign_operation: $ => seq(
-            field("target", $._arm_assign_expr),
-            "<-",
-            field("value", $._arm_or_expr),
-        ),
-        _arm_assign_then_open: $ => seq(
-            field("target", $._arm_assign_expr),
-            "<-",
-            field("value", $._arm_open_expr),
-        ),
-
-        _arm_open_expr: $ => choice(
-            alias($._arm_if, $.if_expr),
-            $._loop,
         ),
 
         if_expr: $ => seq(
@@ -324,15 +291,6 @@ export default grammar({
             field("alternative", $._value_expr),
         ),
 
-        _arm_if: $ => seq(
-            "if",
-            field("condition", $._value_expr),
-            "then",
-            field("consequence", $._value_expr),
-            "else",
-            field("alternative", $._arm_expr),
-        ),
-
         // What a postfix operator applies to: every form but the open ones,
         // which need parentheses here.
         _closed_expr: $ => choice(
@@ -340,7 +298,6 @@ export default grammar({
             $.float_expr,
             $.string_expr,
             $.bool_expr,
-            $.record_expr,
             $.array_expr,
             $.lid_expr,
             $.paren_expr,
@@ -355,8 +312,8 @@ export default grammar({
             $.dot_expr,
         ),
 
-        // A match in an arm is written in parentheses, or its arms would take
-        // the arms after it.
+        // A match arm's body stops above `|` (and open forms) so `|` always
+        // starts the next arm without duplicating precedence tiers.
         match_expr: $ => seq(
             "match",
             field("value", $._value_expr),
@@ -368,7 +325,7 @@ export default grammar({
         match_arm: $ => seq(
             field("pattern", $.pattern),
             "->",
-            field("body", $._arm_expr),
+            field("body", choice($._bit_xor_expr, $._loop)),
         ),
 
         // A case is always written with its enum: `List::Cons { head, tail }`.
@@ -379,7 +336,6 @@ export default grammar({
             $.literal_pattern,
             $.case_pattern,
             $.struct_pattern,
-            $.record_pattern,
         ),
 
         literal_pattern: $ => choice(
@@ -405,9 +361,6 @@ export default grammar({
             "}",
         ),
 
-        // `{ a, b = 0 }` matches a record's fields.
-        record_pattern: $ => seq("{", comma(field("field", $.field_pattern)), "}"),
-
         field_pattern: $ => seq(
             field("name", $.lid),
             optional(seq("=", field("pattern", $.pattern))),
@@ -417,7 +370,6 @@ export default grammar({
 
         array_expr: $ => seq("[", comma(field("element", $._value_expr)), "]"),
 
-        record_expr: $ => seq("{", comma($.record_field), "}"),
         record_field: $ => seq(
             field("name", $.lid),
             "=",
@@ -497,7 +449,7 @@ export default grammar({
             field("receiver", $.id_type),
             "::",
             field("method", $.lid),
-            optional(field("type_arguments", $.type_argument_list)),
+            optional(seq(optional("::"), field("type_arguments", $.type_argument_list))),
             field("arguments", $.argument_list),
         ),
 
@@ -512,7 +464,7 @@ export default grammar({
         //
 
         type: $ => choice(
-            $.id_type, $.primitive_type, $.record_type, $.array_type, $.ptr_type,
+            $.id_type, $.primitive_type, $.array_type, $.ptr_type,
         ),
 
         // Pointer types: `&T` (strong ARC), `^T` (weak), `*T` (raw C pointer).
@@ -521,7 +473,6 @@ export default grammar({
             field("target", $.type),
         ),
 
-        record_type: $ => seq("{", comma($.param), "}"),
         id_type: $ => seq(
             field("name", $.tid),
             optional(field("arguments", $.type_argument_list)),

@@ -1,9 +1,9 @@
 # What every module sees without importing it.
 
-export { Any, Option, Span, Text, PartialEq, Eq, PartialOrd, Ord, Display, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
+export { Option, Span, Text, PartialEq, Eq, PartialOrd, Ord, Display, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
 
 import {
-  prelude.core { Any, Option, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
+  prelude.core { Option, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
   prelude.heap { Heap, Mem, Ptr }
   prelude.arc { Arc, Span }
   prelude.text { Text, Display }

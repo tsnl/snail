@@ -14,7 +14,7 @@ A reference for Volute's syntax, type system, memory model, and toolchain.
 
 ## Values, structs, and enums
 
-Structs, records, enums, and fixed arrays are densely packed value types in
+Structs, enums, and fixed arrays are densely packed value types in
 linear memory (`wasm32` by default, or `wasm64` via `--arch wasm64`). Copying a
 value copies its data (`var q = p; q.x <- 0`
 leaves `p.x` unchanged), and a type that contains itself directly has infinite
@@ -23,7 +23,8 @@ zero-sized elements—are erased from storage and ABI signatures, though
 expressions that produce them still run.
 
 A `struct` declares named fields in braces, optionally followed directly by its
-inherent `def` and `extern def` methods. Empty declarations omit the braces:
+inherent `def` and `extern def` methods (or in a separate `impl T = ...` block
+in the same module). Empty declarations omit the braces:
 
 ```volute
 struct Marker
@@ -34,8 +35,7 @@ struct Vec2 { x: Float32, y: Float32 }
 ```
 
 Construct structs by field name (`Vec2 { x = 1.0, y = 2.0 }`, `Marker {}`).
-Anonymous records use the same brace syntax (`{ first: Int32, total: Int32 }`,
-constructed as `{ first = 10, total = 60 }`). There are no tuples.
+There are no tuples or anonymous records.
 
 An `enum` lists its cases with `|` (each optionally carrying named fields) and
 may define inherent methods directly underneath:
@@ -60,8 +60,8 @@ Cases are always qualified by their enum name (`Shape::Circle { radius = 2.0 }`,
 
 ### `match` and `var` patterns
 
-`match` tests literals, enum cases (`List::Cons { head, tail }`), struct fields
-(`Point { x, y = 0 }`), and record fields (`{ x, y = 0 }`). Any field omitted
+`match` tests literals, enum cases (`List::Cons { head, tail }`), and struct
+fields (`Point { x, y = 0 }`). Any field omitted
 from a pattern is ignored, so `List::Cons` matches any `Cons`. Types named in
 patterns must be in scope. Matches must be exhaustive, and any arm made
 unreachable by earlier arms is an error.
@@ -70,7 +70,6 @@ unreachable by earlier arms is an error.
 
 ```volute
 var Point { x, y } = p;
-var { first, total } = ArrayMath::summarize(xs);
 var count: USize = 0;
 ```
 
@@ -126,7 +125,7 @@ iteration.
 | Type | Kind | Construction / operations |
 | --- | --- | --- |
 | `&T` | Strong ARC fat pointer `(data, ctrl)` | `&x`, `&p.x`, `&a[i]` (interior pointers retain the root allocation); auto-dereferenced by `.` and `[]`; `*p` dereferences |
-| `^T` | Weak ARC pointer | `^p`; `.upgrade()` returns `Option<&T>` |
+| `^T` | Weak ARC pointer | `p.downgrade()`; `.upgrade()` returns `Option<&T>` |
 | `*T` | Raw uncounted pointer | `p.raw()`, `s.raw()`, `.offset(n)`, `.addr()`, `*r`; auto-dereferenced by `.` and `[]` |
 
 Taking `&` or `.span()` of a local promotes it to an ARC heap allocation.
@@ -157,8 +156,8 @@ read and written through `self` (`self.x`, `self.x <- 0`), never by bare name.
 - `def f(self, ...)` receives `Self` by value.
 - `def f(*self, ...)` receives `*Self` by taking the address of any place
   without ARC heap promotion (and cannot alias into `&Self`).
-- `def f(&self, ...)` receives `&Self` and requires a local (promoted to ARC) or
-  an ARC-backed place.
+- `def f(&self, ...)` receives `&Self`, accepting any non-raw expression
+  (promoting locals or boxing rvalues onto ARC as needed).
 
 ### Static no-allocation (`noa`)
 
@@ -191,29 +190,32 @@ impl T: Shout =
   def shout(self) -> Text = self.greeting()
 ```
 
-Empty traits and impls omit `=` (`trait Any`, `impl Int8: Eq`). Every `impl`
-names a trait (except prelude built-in pointer/span impls).
+Empty traits and impls omit `=` (`trait Marker`, `impl Int8: Eq`). An `impl`
+without a trait (`impl MyType = ...`) defines inherent methods on any type in
+its defining module, equivalent to writing `def` directly beneath `struct` or
+`enum`.
 
 ### Generics and static dispatch
 
-Every type parameter requires a bound (`T: Any` asks for nothing, since every
-type implements `Any`). Generic code can use only methods granted by its
-bounds, so every declaration—including struct/enum bounds in fields, cases,
-signatures, and impl headers—is type-checked once at declaration time with rigid
-type parameters. Cyclic bound proofs and overlapping impls are rejected where
-declared.
+Type parameters need no bound (`struct Box<T> { value: T }`) and may list one
+or more trait bounds (`<T: Display + Eq>`). Generic code can use only methods
+granted by its bounds, so every declaration—including struct/enum bounds in
+fields, cases, signatures, and impl headers—is type-checked once at declaration
+time with rigid type parameters. Cyclic bound proofs and overlapping impls are
+rejected where declared.
 
 There are no trait objects: every generic call is monomorphized at
 specialization time. Method lookup checks inherent methods first, then in-scope
 trait impls; two matching candidates in the same tier are an ambiguity error.
-Disambiguate with `Trait::method(value, ...)`. Explicit type arguments follow
-`::` on method calls (`x.f::<Int32>(y)`, since `x.f < y` compares) and `<...>`
-on static calls (`T::f<U>()`).
+Inherent and trait methods can also be called with uniform function call syntax
+(`Type::method(value, ...)` or `Trait::method(value, ...)`). Explicit type
+arguments follow `::` on method calls (`x.f::<Int32>(y)`, since `x.f < y`
+compares) and `<...>` or `::<...>` on static calls (`T::f<U>()`, `T::f::<U>()`).
 
 ### Operator overloading, equality, and `derive`
 
-Operators dispatch to prelude traits whenever their operands are not primitives
-(primitives lower directly to single instructions):
+All value operators desugar directly to prelude trait calls (primitive impls
+are synthesized by the compiler and inlined to single instructions in MIR):
 
 - `==` / `!=` call `PartialEq::eq` / `PartialEq::ne`; `Eq: PartialEq` adds
   reflexivity (floats implement `PartialEq` only). Nothing compares by identity.
@@ -288,22 +290,24 @@ left-associative:
 | Tier | Operators | Notes |
 | --- | --- | --- |
 | 1 (tightest) | `.`, `::`, `[]`, `()`, `::<T>` | Qualification, postfix access, and calls |
-| 2 | `+`, `-`, `!`, `~`, `&`, `^`, `*` | Unary prefix |
+| 2 | `-`, `!`, `~`, `&`, `*` | Unary prefix |
 | 3 | `*`, `/`, `%` | Multiplicative |
 | 4 | `+`, `-` | Additive |
 | 5 | `<<`, `>>` | Bitwise shift |
 | 6 | `&` | Bitwise AND (tighter than comparison: `x & 1 == 0`) |
 | 7 | `^` | Bitwise XOR |
-| 8 | `\|` | Bitwise OR (`a \| b == c`; excluded bare from match arms: write `\| A -> (x \| y)`) |
+| 8 | `\|` | Bitwise OR (`a \| b == c`) |
 | 9 | `<`, `<=`, `>`, `>=` | Relational |
 | 10 | `==`, `!=` | Equality |
 | 11 | `and` | Short-circuiting logical AND |
 | 12 | `or` | Short-circuiting logical OR |
 | 13 (loosest) | `<-` | Place assignment (one token; `n < -1` with space compares) |
 
-`if` and `match` extend as far right as possible (until `;` or `)`), so use
-parentheses when placing either as an operator operand, receiver, or nested
-inside a `match` arm.
+A `match` arm body accepts expressions up to bitwise XOR (`^`) and loops
+directly; wrap looser forms (`|`, comparisons, `and`, `or`, `<-`, `if`, nested
+`match`, or blocks) in parentheses. `if` and `match` extend as far right as
+possible (until `;` or `)`), so use parentheses when placing either as an
+operator operand or receiver.
 
 ## Externs and host interop
 
@@ -324,13 +328,14 @@ type parameters and binds to built-in Wasm lowering rather than a host import:
 
 ```volute
 struct Mem
-  intrinsic def size_of<T: Any>() noa -> USize from "size_of"
+  intrinsic def size_of<T>() noa -> USize from "size_of"
 ```
 
 Opaque host handles—backed by a Wasm `externref` table slot with ARC lifetime
 tracking—are declared as `struct extern GpuBuffer`. They have no fields or type
 parameters, cannot be constructed directly in Volute, and pass their underlying
-`externref` directly across `extern def` calls.
+`externref` directly across `extern def` calls (`Option<GpuBuffer>` bridges
+symmetrically to nullable `externref` in both parameters and return types).
 
 ## Modules, exports, and imports
 
@@ -345,7 +350,7 @@ Each `.volute` file is a module:
 - **Standard library namespaces** (`prelude`, `std`, and their submodules) are
   reserved and loaded from `volute/lib/`. The prelude
   (`volute/lib/prelude.volute`) is imported automatically by every module and
-  exports `Any`, `Option`, `Span`, `Text`, `Display`, `PartialEq`, `Eq`,
+  exports `Option`, `Span`, `Text`, `Display`, `PartialEq`, `Eq`,
   `PartialOrd`, `Ord`, and the operator traits (`Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `BitNot`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`).
 
@@ -373,17 +378,21 @@ consider impls in scope at the call site.
 ### Compiler pipeline
 
 - `volute/parser.py` — parses a module graph (including the prelude) from
-  Tree-sitter parse trees into the immutable `ast.Program` (`volute/ast.py`).
-- `volute/tir.py` — elaborates `ast.Program -> tir.Program`, resolving modules,
-  bounds, impls, places, `noa` constraints, escape sets, and pattern decision
-  trees once.
+  Tree-sitter parse trees and desugars surface syntax (`while`, `if`, `and`,
+  `or`, `;`, operators, `fmt`, `include_str`, inline `def`s, `derive`) into
+  the minimal core `ast.Program` (`volute/ast.py`).
+- `volute/formatter.py` — formats `.volute` source directly from Tree-sitter
+  CSTs, preserving comments and magic trailing commas without polluting `ast.py`.
+- `volute/tir.py` — elaborates `ast.Program -> tir.Program`, synthesizing
+  primitive operator impls and resolving modules, bounds, impls, places, `noa`
+  constraints, escape sets, and pattern decision trees once.
 - `volute/mir.py` — monomorphizes `tir.Program`, computes packed linear-memory
-  layouts, lowers function bodies to ANF structured MIR with explicit ARC
-  ownership operations (`mir.Program`), and statically verifies balanced ARC
-  ownership on every path (`mir.verify`).
-- `volute/wasm.py` — encodes `mir.Program` directly to a Wasm32 or Wasm64
-  linear-memory `.wasm` binary with a shadow stack, ARC retain/release/drop
-  glue, and leak exports.
+  layouts, structural `ArcPlan`s, and resolved extern ABIs, lowers function
+  bodies to ANF structured MIR with explicit ARC ownership (`mir.Program`), and
+  statically verifies balanced ARC ownership on every path (`mir.verify`).
+- `volute/wasm.py` — encodes `mir.Program` (without importing `tir`) directly
+  to a Wasm32 or Wasm64 linear-memory `.wasm` binary with liveness-colored
+  shadow stack frames, ARC glue, externref thunks, and leak exports.
 - `volute/dist.py` — emits runnable NodeJS and browser bundles and drives
   `volute build` / `volute run`.
 

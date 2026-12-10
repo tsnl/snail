@@ -3,7 +3,7 @@
 export { Arc, Span }
 
 import {
-  prelude.core { Any, Option, PartialEq, Eq }
+  prelude.core { Option, PartialEq, Eq }
   prelude.heap { Heap, Mem, Ptr }
 }
 
@@ -13,21 +13,21 @@ struct Arc
 
   intrinsic def bytes_type_id() noa -> UInt32 from "bytes_type_id"
 
-  intrinsic def span_drop_fn<T: Any>() noa -> UInt32 from "span_drop_fn"
+  intrinsic def span_drop_fn<T>() noa -> UInt32 from "span_drop_fn"
 
-  intrinsic def span_type_id<T: Any>() noa -> UInt32 from "span_type_id"
+  intrinsic def span_type_id<T>() noa -> UInt32 from "span_type_id"
 
-  intrinsic def word0<T: Any>(value: T) noa -> USize from "word0"
+  intrinsic def word0<T>(value: T) noa -> USize from "word0"
 
-  intrinsic def word1<T: Any>(value: T) noa -> USize from "word1"
+  intrinsic def word1<T>(value: T) noa -> USize from "word1"
 
-  intrinsic def word2<T: Any>(value: T) noa -> USize from "word2"
+  intrinsic def word2<T>(value: T) noa -> USize from "word2"
 
-  intrinsic def make_ptr<T: Any>(data: USize, ctrl: USize) noa -> &T from "store2"
+  intrinsic def make_ptr<T>(data: USize, ctrl: USize) noa -> &T from "store2"
 
-  intrinsic def make_weak<T: Any>(data: USize, ctrl: USize) noa -> ^T from "store2"
+  intrinsic def make_weak<T>(data: USize, ctrl: USize) noa -> ^T from "store2"
 
-  intrinsic def make_span<T: Any>(data: USize, length: USize, ctrl: USize) noa -> []T from "store3"
+  intrinsic def make_span<T>(data: USize, length: USize, ctrl: USize) noa -> []T from "store3"
 
   def alloc(payload_size: USize, align: USize, drop_fn: UInt32, type_id: UInt32) -> USize =
     var header: USize = if align > 16 then align else 16;
@@ -78,11 +78,6 @@ struct Arc
     else
       ()
 
-  def downgrade<T: Any>(ptr: &T) noa -> ^T =
-    var ctrl = Arc::word1<&T>(ptr);
-    Arc::retain_weak(ctrl);
-    Arc::make_weak<T>(Arc::word0<&T>(ptr), ctrl)
-
   def bytes_new(ret_ptr: USize, length: USize) -> USize =
     var ctrl = Arc::alloc(length, 8, 0, Arc::bytes_type_id());
     var data = ctrl + 16;
@@ -94,7 +89,7 @@ struct Arc
 
 # Heap-allocated runtime-sized spans backed by ARC.
 struct Span
-  def alloc<T: Any>(count: USize, fill: T) -> []T =
+  def alloc<T>(count: USize, fill: T) -> []T =
     var stride = Mem::size_of<T>();
     if count == 0 or stride == 0 then
       Arc::make_span<T>(0, count, 0)
@@ -123,7 +118,7 @@ struct Span
         i <- i + 1 );
       Arc::make_span<T>(data, count, ctrl) )
 
-for<T: Any>
+for<T>
 impl []T =
   intrinsic def len(self) noa -> USize from "word1"
 
@@ -151,9 +146,14 @@ impl []T: PartialEq =
 for<T: Eq>
 impl []T: Eq
 
-for<T: Any>
+for<T>
 impl &T =
   intrinsic def raw(self) noa -> *T from "word0"
+
+  def downgrade(self) noa -> ^T =
+    var ctrl = Arc::word1<&T>(self);
+    Arc::retain_weak(ctrl);
+    Arc::make_weak<T>(Arc::word0<&T>(self), ctrl)
 
 for<T: PartialEq>
 impl &T: PartialEq =
@@ -162,7 +162,7 @@ impl &T: PartialEq =
 for<T: Eq>
 impl &T: Eq
 
-for<T: Any>
+for<T>
 impl ^T =
   def upgrade(self) noa -> Option<&T> =
     var ctrl = Arc::word1<^T>(self);

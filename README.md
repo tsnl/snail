@@ -25,7 +25,7 @@ impl Shape: Area =
       | Shape::Circle { radius } -> 3.14159 * radius * radius
       | Shape::Rect { size } -> size.x * size.y
 
-enum List<T: Any>
+enum List<T>
   | Nil
   | Cons { head: T, tail: &List<T> }
 
@@ -46,11 +46,10 @@ struct Print
   extern def print(text: Text) noa from "volute_runtime__print_utf8"
 ```
 
-- **Value types & explicit indirection**: `struct`, `enum`, records, and fixed
-  arrays pack densely in linear memory. `*self` mutates a place with `<-`
-  without heap promotion; `&T` and `^T` provide reference-counted strong/weak
-  pointers (including interior pointers) with a self-hosted allocator and leak
-  reporting.
+- **Value types & explicit indirection**: `struct`, `enum`, and fixed arrays
+  pack densely in linear memory. `*self` mutates a place with `<-` without heap
+  promotion; `&T` and `^T` provide reference-counted strong/weak pointers
+  (including interior pointers) with a self-hosted allocator and leak reporting.
 - **Static guarantees**: `noa` statically verifies a function never
   heap-allocates; traits and bounded generics check once at declaration and
   monomorphize; `match` is exhaustive; the grammar is conflict-free LR(1).

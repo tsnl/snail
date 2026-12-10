@@ -1,77 +1,62 @@
-"""Immutable syntax nodes for Volute.
+"""Minimal desugared core syntax nodes for Volute.
 
-Grammar list wrappers become tuples, identifiers become strings, and literal
-values are decoded. Parentheses are retained; an empty pair represents unit.
-All nodes carry their own source location. No parsing or type checking lives here.
+Surface sugar (inline struct/enum methods, derives, `while`, `if`, `and`/`or`,
+`;`, `fmt`, `include_str`, parentheses, and unary/binary value operators) is
+desugared during CST -> AST construction in `parser.py`. Formatting works
+directly from the Tree-sitter CST (`formatter.py`), so nothing here carries
+comments or formatting metadata.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 from . import vocab
 from .source import Loc
 
 __all__ = [
+    "AddrOfExpr",
     "ArrayExpr",
     "ArrayType",
     "AssignExpr",
-    "BaseNode",
-    "BinaryExpr",
     "BindPattern",
-    "BoolExpr",
-    "BreakExpr",
-    "CaseExpr",
-    "CasePattern",
-    "Const",
-    "ConstructionExpr",
-    "ContinueExpr",
+    "BuildExpr",
     "ConversionExpr",
+    "Data",
+    "DataCase",
     "Def",
     "Definition",
+    "DerefExpr",
     "DotExpr",
-    "Enum",
-    "EnumCase",
     "Export",
-    "Expr",
     "ExprNode",
-    "Field",
+    "FieldInit",
     "FieldPattern",
     "File",
-    "FloatExpr",
-    "FmtExpr",
     "Formal",
     "IdType",
-    "IfExpr",
     "Impl",
     "Import",
-    "IncludeStrExpr",
     "IndexExpr",
-    "IntExpr",
+    "JumpExpr",
     "LidExpr",
+    "LiteralExpr",
     "LiteralPattern",
+    "LiteralValue",
     "LoopExpr",
     "MatchArm",
     "MatchExpr",
     "MethodCallExpr",
+    "NominalPattern",
     "Param",
-    "ParenExpr",
-    "Pattern",
     "PatternNode",
     "PrimitiveType",
     "Program",
     "PtrType",
-    "RecordExpr",
-    "RecordField",
-    "RecordType",
-    "SequenceExpr",
+    "SpanType",
     "StaticMethodCallExpr",
-    "StringExpr",
-    "Struct",
-    "StructPattern",
     "Trait",
-    "Type",
     "TypeNode",
-    "UnaryExpr",
     "VarExpr",
     "WildcardPattern",
 ]
@@ -90,38 +75,30 @@ class Program:
     modules: Mapping[str, File]
 
 
-@dataclass(frozen=True, kw_only=True)
-class BaseNode:
-    loc: Loc
-
-
 #
 # Source file
 #
 
 
 @dataclass(frozen=True, kw_only=True)
-class File(BaseNode):
-    comments: tuple[str, ...] = ()
-    import_comments: tuple[str, ...] = ()
-    definitions: tuple[Definition, ...] = ()
-    exports: tuple[Export, ...] = ()
+class File:
+    loc: Loc
+    export: Export | None = None
     imports: tuple[Import, ...] = ()
+    definitions: tuple[Definition, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class Export(BaseNode):
-    comments: tuple[str, ...] = ()
+class Export:
+    loc: Loc
     names: tuple[str, ...] = ()
-    trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
-class Import(BaseNode):
-    comments: tuple[str, ...] = ()
+class Import:
+    loc: Loc
     module: str
     names: tuple[str, ...] = ()
-    trailing_comma: bool = False
 
 
 #
@@ -130,86 +107,73 @@ class Import(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Struct(BaseNode):
+class Data:
+    """Unified struct / enum / extern-struct declaration.
+
+    A struct has a single unnamed `DataCase(name=None, fields=...)`; an extern
+    struct has `is_extern=True` and no cases; an enum has named cases.
+    """
+
+    loc: Loc
+    name: str
+    formals: tuple[Formal, ...] = ()
     is_extern: bool = False
-    formals: tuple[Formal, ...] = ()
-    formals_trailing_comma: bool = False
-    comments: tuple[str, ...] = ()
-    derives: tuple[IdType, ...] = ()
-    derives_trailing_comma: bool = False
-    name: str
-    field_list: tuple[Field, ...] = ()
-    field_list_trailing_comma: bool = False
-    def_list: tuple[Def, ...] = ()
+    cases: tuple[DataCase, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class Enum(BaseNode):
-    formals: tuple[Formal, ...] = ()
-    formals_trailing_comma: bool = False
-    comments: tuple[str, ...] = ()
-    derives: tuple[IdType, ...] = ()
-    derives_trailing_comma: bool = False
-    name: str
-    cases: tuple[EnumCase, ...]
-    def_list: tuple[Def, ...] = ()
+class DataCase:
+    loc: Loc
+    name: str | None = None
+    fields: tuple[Param, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class EnumCase(BaseNode):
-    comments: tuple[str, ...] = ()
-    name: str
-    fields: tuple[Field, ...] = ()
-    trailing_comma: bool = False
-
-
-@dataclass(frozen=True, kw_only=True)
-class Trait(BaseNode):
-    comments: tuple[str, ...] = ()
+class Trait:
+    loc: Loc
     name: str
     supers: tuple[TypeNode, ...] = ()
     body: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class Impl(BaseNode):
+class Impl:
+    loc: Loc
     formals: tuple[Formal, ...] = ()
-    formals_trailing_comma: bool = False
-    comments: tuple[str, ...] = ()
-    trait: TypeNode | None = None
     type: TypeNode
-    def_list: tuple[Def, ...] = ()
+    trait: TypeNode | None = None
+    defs: tuple[Def, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class Formal(BaseNode):
+class Formal:
+    loc: Loc
     name: str
     bounds: tuple[TypeNode, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class Field(BaseNode):
-    comments: tuple[str, ...] = ()
-    declaration: Param
+class Param:
+    loc: Loc
+    name: str
+    type: TypeNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class Def(BaseNode):
-    is_intrinsic: bool = False
-    link_name: str | None = None
-    self_kind: vocab.SelfKind | None = None
-    noa: bool = False
-    formals: tuple[Formal, ...] = ()
-    formals_trailing_comma: bool = False
-    params_trailing_comma: bool = False
-    comments: tuple[str, ...] = ()
+class Def:
+    loc: Loc
     name: str
+    formals: tuple[Formal, ...] = ()
+    self_kind: vocab.SelfKind | None = None
     params: tuple[Param, ...] = ()
     return_type: TypeNode | None = None
+    noa: bool = False
     body: ExprNode | None = None
+    link_name: str | None = None
+    is_intrinsic: bool = False
 
 
-type Definition = Struct | Enum | Trait | Impl
+type Definition = Data | Trait | Impl
 
 
 #
@@ -217,62 +181,24 @@ type Definition = Struct | Enum | Trait | Impl
 #
 
 
-@dataclass(frozen=True, kw_only=True)
-class Expr(BaseNode):
-    comments: tuple[str, ...] = ()
+type LiteralValue = bool | int | float | str | None
 
 
 @dataclass(frozen=True, kw_only=True)
-class BoolExpr(Expr):
-    value: bool
+class LiteralExpr:
+    loc: Loc
+    value: LiteralValue
 
 
 @dataclass(frozen=True, kw_only=True)
-class IntExpr(Expr):
-    value: int
-
-
-@dataclass(frozen=True, kw_only=True)
-class FloatExpr(Expr):
-    value: float
-
-
-@dataclass(frozen=True, kw_only=True)
-class StringExpr(Expr):
-    value: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class LidExpr(Expr):
+class LidExpr:
+    loc: Loc
     name: str
 
 
 @dataclass(frozen=True, kw_only=True)
-class ParenExpr(Expr):
-    value: ExprNode | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class ArrayExpr(Expr):
-    trailing_comma: bool = False
-    elements: tuple[ExprNode, ...] = ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class RecordExpr(Expr):
-    trailing_comma: bool = False
-    fields: tuple[RecordField, ...] = ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class RecordField(BaseNode):
-    comments: tuple[str, ...] = ()
-    name: str
-    value: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class VarExpr(Expr):
+class VarExpr:
+    loc: Loc
     pattern: PatternNode
     type: TypeNode | None = None
     init: ExprNode
@@ -280,159 +206,129 @@ class VarExpr(Expr):
 
 
 @dataclass(frozen=True, kw_only=True)
-class SequenceExpr(Expr):
-    first: ExprNode
-    rest: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class AssignExpr(Expr):
-    target: ExprNode
-    value: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class LoopExpr(Expr):
-    body: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class BreakExpr(Expr):
-    pass
-
-
-@dataclass(frozen=True, kw_only=True)
-class ContinueExpr(Expr):
-    pass
-
-
-@dataclass(frozen=True, kw_only=True)
-class IfExpr(Expr):
-    condition: ExprNode
-    consequence: ExprNode
-    alternative: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class MatchExpr(Expr):
+class MatchExpr:
+    loc: Loc
     value: ExprNode
     arms: tuple[MatchArm, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
-class MatchArm(BaseNode):
-    comments: tuple[str, ...] = ()
+class MatchArm:
+    loc: Loc
     pattern: PatternNode
     body: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class CaseExpr(Expr):
-    type: IdType
-    case: str
-    fields: tuple[RecordField, ...] = ()
-    trailing_comma: bool = False
+class LoopExpr:
+    loc: Loc
+    body: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class ConversionExpr(Expr):
-    type: PrimitiveType
+class JumpExpr:
+    loc: Loc
+    kind: Literal["break", "continue"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class AssignExpr:
+    loc: Loc
+    target: ExprNode
     value: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class FmtExpr(Expr):
-    pieces: tuple[str, ...]
-    arguments: tuple[ExprNode, ...] = ()
-    trailing_comma: bool = False
+class AddrOfExpr:
+    loc: Loc
+    operand: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class IncludeStrExpr(Expr):
-    path: str
-    trailing_comma: bool = False
+class DerefExpr:
+    loc: Loc
+    operand: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class ConstructionExpr(Expr):
-    type: IdType
-    fields: tuple[RecordField, ...] = ()
-    trailing_comma: bool = False
-
-
-@dataclass(frozen=True, kw_only=True)
-class IndexExpr(Expr):
-    receiver: ExprNode
-    index: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class MethodCallExpr(Expr):
-    type_arguments: tuple[TypeNode, ...] = ()
-    type_arguments_trailing_comma: bool = False
-    arguments_trailing_comma: bool = False
-    receiver: ExprNode
-    method: str
-    arguments: tuple[ExprNode, ...] = ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class StaticMethodCallExpr(Expr):
-    type_arguments: tuple[TypeNode, ...] = ()
-    type_arguments_trailing_comma: bool = False
-    arguments_trailing_comma: bool = False
-    receiver: IdType
-    method: str
-    arguments: tuple[ExprNode, ...] = ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class DotExpr(Expr):
+class DotExpr:
+    loc: Loc
     receiver: ExprNode
     member: str
 
 
 @dataclass(frozen=True, kw_only=True)
-class UnaryExpr(Expr):
-    operator: vocab.UnaryOperator
-    operand: ExprNode
+class IndexExpr:
+    loc: Loc
+    receiver: ExprNode
+    index: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
-class BinaryExpr(Expr):
-    left: ExprNode
-    operator: vocab.BinaryOperator
-    right: ExprNode
+class ArrayExpr:
+    loc: Loc
+    elements: tuple[ExprNode, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class BuildExpr:
+    """Construct a struct (`case=None`) or enum case (`case=<name>`)."""
+
+    loc: Loc
+    type: IdType
+    case: str | None = None
+    fields: tuple[FieldInit, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class FieldInit:
+    loc: Loc
+    name: str
+    value: ExprNode
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConversionExpr:
+    loc: Loc
+    type: PrimitiveType
+    value: ExprNode
+
+
+@dataclass(frozen=True, kw_only=True)
+class MethodCallExpr:
+    loc: Loc
+    receiver: ExprNode
+    method: str
+    type_arguments: tuple[TypeNode, ...] = ()
+    arguments: tuple[ExprNode, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class StaticMethodCallExpr:
+    loc: Loc
+    receiver: IdType
+    method: str
+    type_arguments: tuple[TypeNode, ...] = ()
+    arguments: tuple[ExprNode, ...] = ()
 
 
 type ExprNode = (
-    BoolExpr
-    | IntExpr
-    | FloatExpr
-    | StringExpr
+    LiteralExpr
     | LidExpr
-    | ParenExpr
-    | ArrayExpr
-    | RecordExpr
     | VarExpr
-    | SequenceExpr
-    | AssignExpr
-    | LoopExpr
-    | BreakExpr
-    | ContinueExpr
-    | IfExpr
     | MatchExpr
-    | CaseExpr
-    | ConversionExpr
-    | FmtExpr
-    | IncludeStrExpr
-    | ConstructionExpr
+    | LoopExpr
+    | JumpExpr
+    | AssignExpr
+    | AddrOfExpr
+    | DerefExpr
+    | DotExpr
     | IndexExpr
+    | ArrayExpr
+    | BuildExpr
+    | ConversionExpr
     | MethodCallExpr
     | StaticMethodCallExpr
-    | DotExpr
-    | UnaryExpr
-    | BinaryExpr
 )
 
 
@@ -442,52 +338,39 @@ type ExprNode = (
 
 
 @dataclass(frozen=True, kw_only=True)
-class Type(BaseNode):
-    pass
-
-
-@dataclass(frozen=True, kw_only=True)
-class RecordType(Type):
-    trailing_comma: bool = False
-    fields: tuple[Param, ...] = ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class IdType(Type):
-    name: str
-    arguments: tuple[TypeNode, ...] = ()
-    arguments_trailing_comma: bool = False
-
-
-@dataclass(frozen=True, kw_only=True)
-class PrimitiveType(Type):
+class PrimitiveType:
+    loc: Loc
     name: vocab.PrimitiveType
 
 
 @dataclass(frozen=True, kw_only=True)
-class ArrayType(Type):
-    element: TypeNode
-    length: Const | None = None
+class IdType:
+    loc: Loc
+    name: str
+    arguments: tuple[TypeNode, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class PtrType(Type):
+class ArrayType:
+    loc: Loc
+    element: TypeNode
+    length: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpanType:
+    loc: Loc
+    element: TypeNode
+
+
+@dataclass(frozen=True, kw_only=True)
+class PtrType:
+    loc: Loc
     kind: vocab.PtrKind
     target: TypeNode
 
 
-@dataclass(frozen=True, kw_only=True)
-class Const(BaseNode):
-    value: int
-
-
-type TypeNode = RecordType | IdType | PrimitiveType | ArrayType | PtrType
-
-
-@dataclass(frozen=True, kw_only=True)
-class Param(BaseNode):
-    name: str
-    type: TypeNode
+type TypeNode = PrimitiveType | IdType | ArrayType | SpanType | PtrType
 
 
 #
@@ -496,46 +379,37 @@ class Param(BaseNode):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Pattern(BaseNode):
-    pass
+class WildcardPattern:
+    loc: Loc
 
 
 @dataclass(frozen=True, kw_only=True)
-class WildcardPattern(Pattern):
-    pass
-
-
-@dataclass(frozen=True, kw_only=True)
-class BindPattern(Pattern):
+class BindPattern:
+    loc: Loc
     name: str
 
 
 @dataclass(frozen=True, kw_only=True)
-class LiteralPattern(Pattern):
-    value: ExprNode
+class LiteralPattern:
+    loc: Loc
+    value: LiteralValue
 
 
 @dataclass(frozen=True, kw_only=True)
-class CasePattern(Pattern):
+class NominalPattern:
+    """Match a struct (`case=None`) or enum case (`case=<name>`)."""
+
+    loc: Loc
     type: str
-    case: str
+    case: str | None = None
     fields: tuple[FieldPattern, ...] = ()
-    trailing_comma: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
-class StructPattern(Pattern):
-    type: str | None
-    fields: tuple[FieldPattern, ...] = ()
-    trailing_comma: bool = False
-
-
-@dataclass(frozen=True, kw_only=True)
-class FieldPattern(BaseNode):
+class FieldPattern:
+    loc: Loc
     name: str
-    pattern: PatternNode | None = None
+    pattern: PatternNode
 
 
-type PatternNode = (
-    WildcardPattern | BindPattern | LiteralPattern | CasePattern | StructPattern
-)
+type PatternNode = WildcardPattern | BindPattern | LiteralPattern | NominalPattern

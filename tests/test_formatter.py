@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import cast
 
 from volute import ast, source
-from volute.formatter import format_file
+from volute.formatter import format_source
 from volute.parser import Parser
 
 __all__ = ["FormatterTests"]
@@ -36,10 +36,11 @@ class FormatterTests(unittest.TestCase):
     def test_formatting_preserves_ast_and_is_idempotent(self) -> None:
         for path in SOURCES:
             with self.subTest(path=str(path.relative_to(ROOT))):
-                parsed = parse(path.read_text(encoding="utf-8"))
-                formatted = format_file(parsed)
+                text = path.read_text(encoding="utf-8")
+                parsed = parse(text, path)
+                formatted = format_text(text)
                 self.assertEqual(
-                    without_locations(parse(formatted)), without_locations(parsed)
+                    without_locations(parse(formatted, path)), without_locations(parsed)
                 )
                 self.assertEqual(format_text(formatted), formatted)
 
@@ -47,26 +48,25 @@ class FormatterTests(unittest.TestCase):
         self.assert_formats(
             """
             export { Pair, Flat, }
-            import { prelude.core { Any, Eq, } prelude.text { Text } }
+            import { prelude.core { Eq, Ord, } prelude.text { Text } }
             derive(Eq,)
-            struct Pair<T: Any,> { first: T, second: T, }
-            struct Flat<T: Any> {
+            struct Pair<T,> { first: T, second: T, }
+            struct Flat<T> {
               first: T,
               second: T
             }
-            enum Shape<T: Any,>
+            enum Shape<T,>
               | Dot
               | Box { width: T, height: T, }
-            for<T: Any,>
+            for<T,>
             impl Pair<T,> =
               def sum(&self,) -> Int32 = a.f::<Int32,>(first, second,) + [1, 2,][0]
-              def take(*self, r: { x: Int32, y: Int32, },) -> Int32 =
-                var { x, y, } = r;
-                var p = Pair<Int32,> { first = x, second = y, };
-                var c = Shape<Int32>::Box { width = x, height = y, };
-                var rec = { a = 1, b = 2, };
-                var msg = fmt("{} {}", x, y,);
-                Pair::make<Int32,>(x, y,)
+              def take(*self, r: Pair<Int32>,) -> Int32 =
+                var Pair { first, second, } = r;
+                var p = Pair<Int32,> { first = first, second = second, };
+                var c = Shape<Int32>::Box { width = first, height = second, };
+                var msg = fmt("{} {}", first, second,);
+                Pair::make<Int32,>(first, second,)
             """,
             """
             export {
@@ -76,8 +76,8 @@ class FormatterTests(unittest.TestCase):
 
             import {
               prelude.core {
-                Any,
                 Eq,
+                Ord,
               }
               prelude.text { Text }
             }
@@ -86,16 +86,16 @@ class FormatterTests(unittest.TestCase):
               Eq,
             )
             struct Pair<
-              T: Any,
+              T,
             > {
               first: T,
               second: T,
             }
 
-            struct Flat<T: Any> { first: T, second: T }
+            struct Flat<T> { first: T, second: T }
 
             enum Shape<
-              T: Any,
+              T,
             >
               | Dot
               | Box {
@@ -104,7 +104,7 @@ class FormatterTests(unittest.TestCase):
                 }
 
             for<
-              T: Any,
+              T,
             >
             impl Pair<
               T,
@@ -124,39 +124,32 @@ class FormatterTests(unittest.TestCase):
 
               def take(
                 *self,
-                r: {
-                  x: Int32,
-                  y: Int32,
-                },
+                r: Pair<Int32>,
               ) -> Int32 =
-                var {
-                  x,
-                  y,
+                var Pair {
+                  first,
+                  second,
                 } = r;
                 var p = Pair<
                   Int32,
                 > {
-                  first = x,
-                  second = y,
+                  first = first,
+                  second = second,
                 };
                 var c = Shape<Int32>::Box {
-                  width = x,
-                  height = y,
-                };
-                var rec = {
-                  a = 1,
-                  b = 2,
+                  width = first,
+                  height = second,
                 };
                 var msg = fmt(
                   "{} {}",
-                  x,
-                  y,
+                  first,
+                  second,
                 );
                 Pair::make<
                   Int32,
                 >(
-                  x,
-                  y,
+                  first,
+                  second,
                 )
             """,
         )
@@ -166,10 +159,10 @@ class FormatterTests(unittest.TestCase):
             """
             struct extern GpuBuffer
             struct Marker
-            trait Any
-            trait Eq: PartialEq + Any
-            impl Marker: Any
-            struct Box<T: Any> { value: T }
+            trait Tag
+            trait Eq: PartialEq + Tag
+            impl Marker: Tag
+            struct Box<T> { value: T }
               def get(self) noa -> T = self.value
               extern def raw(self) noa -> *T from "raw_ptr"
               intrinsic def size() noa -> USize from "size_of"
@@ -183,13 +176,13 @@ class FormatterTests(unittest.TestCase):
 
             struct Marker
 
-            trait Any
+            trait Tag
 
-            trait Eq: PartialEq + Any
+            trait Eq: PartialEq + Tag
 
-            impl Marker: Any
+            impl Marker: Tag
 
-            struct Box<T: Any> { value: T }
+            struct Box<T> { value: T }
               def get(self) noa -> T = self.value
 
               extern def raw(self) noa -> *T from "raw_ptr"
@@ -276,7 +269,7 @@ class FormatterTests(unittest.TestCase):
             # Required modules.
             import {
               # Core types.
-              prelude.core { Any }
+              prelude.core { Eq }
             }
 
             # A's comment.
@@ -314,15 +307,15 @@ class FormatterTests(unittest.TestCase):
                   # Second element.
                   2,
                 ];
-                var r = {
-                  # Field a.
-                  a = 1,
+                var r = A {
+                  # Field n.
+                  n = 1,
                 };
                 match xs[0] with
                   # Arm one.
                   | 1 ->
                     # Arm body.
-                    r.a
+                    r.n
                   | _ -> 0
             # Trailing comment at EOF.
             """,
@@ -337,7 +330,7 @@ class FormatterTests(unittest.TestCase):
             # Required modules.
             import {
               # Core types.
-              prelude.core { Any }
+              prelude.core { Eq }
             }
 
             # A's comment.
@@ -377,15 +370,15 @@ class FormatterTests(unittest.TestCase):
                   # Second element.
                   2,
                 ];
-                var r = {
-                  # Field a.
-                  a = 1,
+                var r = A {
+                  # Field n.
+                  n = 1,
                 };
                 match xs[0] with
                   # Arm one.
                   | 1 ->
                     # Arm body.
-                    r.a
+                    r.n
                   | _ -> 0
             """,
         )
@@ -400,17 +393,17 @@ class FormatterTests(unittest.TestCase):
     def test_literals_and_escapes(self) -> None:
         self.assert_formats(
             r"""
-            struct S
-              def f() = fmt("{{a}} {}\n\"q\" \u{e9}\t\\", 2.5e2, 1e-7, 007, "\0")
-              def g(p: { a: Int32 }) -> Int32 = match p with | { a = -1 } -> -1 | _ -> 0
+            struct Box { a: Int32 }
+              def f() = fmt("{{a}} {} {} {} {}\n\"q\" \u{e9}\t\\", 2.5e2, 1e-7, 007, "\0")
+              def g(p: Box) -> Int32 = match p with | Box { a = -1 } -> -1 | _ -> 0
             """,
             r"""
-            struct S
-              def f() = fmt("{{a}} {}\n\"q\" é\t\\", 250.0, 1e-07, 7, "\0")
+            struct Box { a: Int32 }
+              def f() = fmt("{{a}} {} {} {} {}\n\"q\" é\t\\", 250.0, 1e-07, 7, "\0")
 
-              def g(p: { a: Int32 }) -> Int32 =
+              def g(p: Box) -> Int32 =
                 match p with
-                  | { a = -1 } -> -1
+                  | Box { a = -1 } -> -1
                   | _ -> 0
             """,
         )
@@ -473,16 +466,20 @@ class FormatterTests(unittest.TestCase):
                   "frag.wgsl",
                 )
             """,
+            check_ast=False,
         )
 
-    def assert_formats(self, raw: str, expected: str) -> None:
+    def assert_formats(
+        self, raw: str, expected: str, *, check_ast: bool = True
+    ) -> None:
         expected = textwrap.dedent(expected).lstrip()
         actual = format_text(textwrap.dedent(raw).lstrip())
         self.assertEqual(actual, expected)
         self.assertEqual(format_text(expected), expected)
-        self.assertEqual(
-            without_locations(parse(actual)), without_locations(parse(expected))
-        )
+        if check_ast:
+            self.assertEqual(
+                without_locations(parse(actual)), without_locations(parse(expected))
+            )
 
 
 #
@@ -498,11 +495,13 @@ parser = Parser()
 
 
 def format_text(text: str) -> str:
-    return format_file(parse(text))
+    return format_source(
+        source.File(Path("test.volute"), text), parser.tree_sitter_parser
+    )
 
 
-def parse(text: str) -> ast.File:
-    return parser.parse(source.File(Path("test.volute"), text))
+def parse(text: str, path: Path = Path("test.volute")) -> ast.File:
+    return parser.parse(source.File(path, text))
 
 
 def run_cli(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -516,12 +515,10 @@ def run_cli(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def without_locations(value: object) -> object:
     """Compare ASTs ignoring source locations."""
-    match value:
-        case ast.BaseNode():
-            names = (f.name for f in dataclasses.fields(value) if f.name != "loc")
-            fields = (cast(object, getattr(value, name)) for name in names)
-            return (type(value).__name__, *map(without_locations, fields))
-        case tuple():
-            return tuple(map(without_locations, cast(tuple[object, ...], value)))
-        case _:
-            return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        names = (f.name for f in dataclasses.fields(value) if f.name != "loc")
+        fields = (cast(object, getattr(value, name)) for name in names)
+        return (type(value).__name__, *map(without_locations, fields))
+    if isinstance(value, tuple):
+        return tuple(map(without_locations, cast(tuple[object, ...], value)))
+    return value

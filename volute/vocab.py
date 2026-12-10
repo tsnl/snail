@@ -1,4 +1,4 @@
-"""Built-in type names, operators, and primitive type rules in Volute."""
+"""Built-in type names, operators, architectures, and primitive type rules."""
 
 import math
 import struct
@@ -6,11 +6,13 @@ from collections.abc import Mapping
 from typing import Literal
 
 __all__ = [
+    "BINARY_TRAITS",
     "BUILTIN_TYPE_NAMES",
     "FLOATS",
     "INTEGERS",
     "NUMBERS",
     "SIGNED",
+    "UNARY_TRAITS",
     "UNSIGNED",
     "WIDTHS",
     "Arch",
@@ -54,15 +56,13 @@ type PrimitiveType = Literal[
     "Never",
 ]
 
-type UnaryOperator = Literal["+", "-", "!", "~", "&", "^", "*"]
+type UnaryOperator = Literal["-", "!", "~"]
 
 type PtrKind = Literal["strong", "weak", "raw"]
 
 type SelfKind = Literal["value", "strong", "raw"]
 
 type BinaryOperator = Literal[
-    "or",
-    "and",
     "|",
     "^",
     "&",
@@ -104,11 +104,34 @@ WIDTHS: Mapping[PrimitiveType, int] = {
     "UInt16": 16,
 }
 
+UNARY_TRAITS: Mapping[UnaryOperator, tuple[str, str]] = {
+    "-": ("Neg", "neg"),
+    "!": ("Not", "not"),
+    "~": ("BitNot", "bit_not"),
+}
+
+BINARY_TRAITS: Mapping[BinaryOperator, tuple[str, str]] = {
+    "==": ("PartialEq", "eq"),
+    "!=": ("PartialEq", "ne"),
+    "<": ("PartialOrd", "lt"),
+    "<=": ("PartialOrd", "le"),
+    ">": ("PartialOrd", "gt"),
+    ">=": ("PartialOrd", "ge"),
+    "+": ("Add", "add"),
+    "-": ("Sub", "sub"),
+    "*": ("Mul", "mul"),
+    "/": ("Div", "div"),
+    "%": ("Rem", "rem"),
+    "&": ("BitAnd", "bit_and"),
+    "|": ("BitOr", "bit_or"),
+    "^": ("BitXor", "bit_xor"),
+    "<<": ("Shl", "shl"),
+    ">>": ("Shr", "shr"),
+}
+
 
 def unary_result(operator: UnaryOperator, name: PrimitiveType) -> PrimitiveType | None:
     match operator:
-        case "+" if name in NUMBERS:
-            return name
         case "-" if name in FLOATS or name in SIGNED:
             return name
         case "~" if name in INTEGERS:
@@ -122,7 +145,7 @@ def unary_result(operator: UnaryOperator, name: PrimitiveType) -> PrimitiveType 
 def binary_result(
     operator: BinaryOperator, name: PrimitiveType
 ) -> PrimitiveType | None:
-    """Result type of a primitive binary instruction, excluding `and`/`or`."""
+    """Result type of a primitive binary instruction."""
     if operator in ("==", "!=") and (name in NUMBERS or name == "Bool"):
         return "Bool"
     if operator in ("<", "<=", ">", ">=") and name in NUMBERS:

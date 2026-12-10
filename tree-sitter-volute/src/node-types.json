@@ -18,10 +18,6 @@
       {
         "type": "ptr_type",
         "named": true
-      },
-      {
-        "type": "record_type",
-        "named": true
       }
     ]
   },
@@ -178,10 +174,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -301,10 +293,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -436,10 +424,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -535,10 +519,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -653,10 +633,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -813,10 +789,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -1102,10 +1074,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -1215,10 +1183,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -1375,10 +1339,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -1789,10 +1749,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -2003,10 +1959,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -2113,10 +2065,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -2220,10 +2168,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -2471,10 +2415,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -2550,10 +2490,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -2781,10 +2717,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -2806,10 +2738,6 @@
         "types": [
           {
             "type": "array_expr",
-            "named": true
-          },
-          {
-            "type": "assign_expr",
             "named": true
           },
           {
@@ -2853,10 +2781,6 @@
             "named": true
           },
           {
-            "type": "if_expr",
-            "named": true
-          },
-          {
             "type": "include_str_expr",
             "named": true
           },
@@ -2882,10 +2806,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -3021,10 +2941,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -3126,10 +3042,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -3288,10 +3200,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "sequence_expr",
             "named": true
           },
@@ -3341,10 +3249,6 @@
         },
         {
           "type": "literal_pattern",
-          "named": true
-        },
-        {
-          "type": "record_pattern",
           "named": true
         },
         {
@@ -3417,32 +3321,6 @@
           }
         ]
       }
-    }
-  },
-  {
-    "type": "record_expr",
-    "named": true,
-    "fields": {
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "record_field",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -3548,10 +3426,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -3569,58 +3443,6 @@
           }
         ]
       }
-    }
-  },
-  {
-    "type": "record_pattern",
-    "named": true,
-    "fields": {
-      "field": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "field_pattern",
-            "named": true
-          }
-        ]
-      },
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    }
-  },
-  {
-    "type": "record_type",
-    "named": true,
-    "fields": {
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "param",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -3766,10 +3588,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -3873,10 +3691,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -4220,10 +4034,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -4254,15 +4064,7 @@
             "named": false
           },
           {
-            "type": "+",
-            "named": false
-          },
-          {
             "type": "-",
-            "named": false
-          },
-          {
-            "type": "^",
             "named": false
           },
           {
@@ -4363,10 +4165,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {
@@ -4486,10 +4284,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "sequence_expr",
             "named": true
           },
@@ -4592,10 +4386,6 @@
             "named": true
           },
           {
-            "type": "record_expr",
-            "named": true
-          },
-          {
             "type": "static_method_call_expr",
             "named": true
           },
@@ -4691,10 +4481,6 @@
           },
           {
             "type": "paren_expr",
-            "named": true
-          },
-          {
-            "type": "record_expr",
             "named": true
           },
           {

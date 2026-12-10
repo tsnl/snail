@@ -111,10 +111,6 @@
   declaration: (param
     name: (lid) @property))
 
-(record_type
-  (param
-    name: (lid) @property))
-
 (record_field
   name: (lid) @property)
 

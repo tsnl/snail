@@ -9,7 +9,7 @@ from typing import cast
 
 from . import dist, mir, source, tir, vocab, wasm
 from .excepts import InternalError, UserError
-from .formatter import format_file
+from .formatter import format_source
 from .parser import Parser
 
 __all__ = ["main"]
@@ -106,7 +106,9 @@ def format_files(
     changed: list[Path] = []
     for path in paths:
         original = path.read_bytes().decode("utf-8")
-        formatted = format_file(parser.parse(source.File(path, original)))
+        formatted = format_source(
+            source.File(path, original), parser.tree_sitter_parser
+        )
         if formatted != original:
             changed.append(path)
             if not check:

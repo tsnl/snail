@@ -1,43 +1,47 @@
 """ANF / structured MIR lowering and static ARC ownership verification (`tir.Program -> mir.Program`).
 
-Resolves monomorphization, memory layouts, zero-size erasure, place addressing,
-and explicit ARC retain/release/drop placement so that `wasm.py` only encodes
-Wasm bytecode. Every lowered function is verified statically for ARC balance
-across all normal exits, branches, and loop jumps.
+Resolves monomorphization, memory layouts, ARC plans, extern ABI, zero-size
+erasure, place addressing, and explicit ARC retain/release/drop placement so
+`wasm.py` never imports `tir`. Every lowered function is statically verified
+for ARC balance across all exits, branches, and loop jumps.
 """
 
 import struct
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Literal
 
 from . import tir, vocab
-from .excepts import InternalError, TypeCheckError
+from .excepts import InternalError, UserError
 
 __all__ = [
     "ARC_HEADER_SIZE",
-    "RUNTIME_FUNCS",
     "SPECIALIZATION_LIMIT",
-    "ArcPayloadAddr",
+    "ArcArray",
+    "ArcCases",
+    "ArcFields",
+    "ArcPlan",
+    "ArcWord",
     "Assemble",
     "Binary",
     "BoundsCheck",
-    "BoundsCheckDynamic",
     "BoxArc",
     "Break",
     "Call",
     "CloneMem",
     "ConstAddr",
-    "ConstBytes",
     "ConstScalar",
     "Continue",
     "Convert",
     "CopyScalar",
-    "DropCtrl",
-    "DropVal",
+    "Drop",
+    "ExternAbi",
+    "ExternDirect",
     "ExternFunc",
-    "ExtractPtr",
-    "ExtractSpanCtrl",
+    "ExternOptionRef",
+    "ExternRef",
+    "ExtractCtrl",
     "Function",
     "If",
     "IndexAddr",
@@ -45,20 +49,14 @@ __all__ = [
     "IntrinsicFunc",
     "Layout",
     "LoadScalar",
-    "LoadWord",
     "LocalDecl",
     "Loop",
-    "MakePtr",
-    "MakeSpan",
-    "MakeZeroSpan",
-    "MoveToRet",
+    "MakeFatPtr",
     "OffsetAddr",
     "OverwriteMem",
     "Program",
-    "ReadTag",
     "RetainCtrl",
     "Return",
-    "SlotAddr",
     "Stmt",
     "Storage",
     "StoreScalar",
@@ -67,7 +65,6 @@ __all__ = [
     "ValType",
     "align_up",
     "lower",
-    "prim_spec",
     "verify",
 ]
 
@@ -86,28 +83,66 @@ def lower(program: tir.Program) -> Program:
 
 def verify(program: Program) -> None:
     """Statically verify ARC ownership balance on every path of every MIR function."""
+    borrow_callees = frozenset(e.name for e in program.externs)
+    never_callees = frozenset(
+        f.name for f in program.functions if f.returns_never
+    ) | frozenset(e.name for e in program.externs if e.returns_never)
     for fn in program.functions:
-        verify_function(fn, program.layouts)
+        verify_function(fn, borrow_callees, never_callees)
 
 
 #
-# Layouts, locals, functions, and program records
+# Layouts, ARC plans, locals, extern ABI, functions, and program records
 #
 
 
 type ValType = Literal["i32", "i64", "f32", "f64", "externref"]
-type Storage = Literal["zero", "scalar", "slot", "arc", "addr"]
+type Storage = Literal["scalar", "slot", "arc", "addr"]
+
+
+@dataclass(frozen=True)
+class ArcWord:
+    """A single ARC control-block pointer at `offset` (`weak=True` for `^T`)."""
+
+    offset: int
+    weak: bool = False
+
+
+@dataclass(frozen=True)
+class ArcFields:
+    """ARC-bearing fields of a struct or flattened composite."""
+
+    fields: tuple[tuple[int, ArcPlan], ...]
+
+
+@dataclass(frozen=True)
+class ArcArray:
+    """Fixed-length array of ARC-bearing elements."""
+
+    length: int
+    stride: int
+    element: ArcPlan
+
+
+@dataclass(frozen=True)
+class ArcCases:
+    """Tagged enum whose listed `(tag, plan)` cases carry ARC references."""
+
+    cases: tuple[tuple[int, ArcPlan], ...]
+
+
+type ArcPlan = ArcWord | ArcFields | ArcArray | ArcCases
 
 
 @dataclass(frozen=True)
 class Layout:
-    """Memory layout of a concrete Volute type in linear memory."""
+    """Memory layout and structural ARC plan of a concrete Volute type."""
 
     size: int
     align: int
     scalar: ValType | None
-    has_arc: bool
-    field_offsets: tuple[int, ...] = ()
+    prim: vocab.PrimitiveType | None = None
+    arc: ArcPlan | None = None
     case_offsets: tuple[tuple[int, ...], ...] = ()
     tag_size: int = 0
 
@@ -120,6 +155,10 @@ class Layout:
         return self.size > 0 and self.scalar is None
 
     @property
+    def has_arc(self) -> bool:
+        return self.arc is not None
+
+    @property
     def stride(self) -> int:
         return align_up(self.size, self.align)
 
@@ -128,8 +167,8 @@ class Layout:
 class LocalDecl:
     id: int
     name: str
-    type: tir.Type
     storage: Storage
+    layout: Layout
 
 
 @dataclass(frozen=True)
@@ -138,26 +177,49 @@ class Function:
     locals: tuple[LocalDecl, ...]
     param_locals: tuple[int, ...]
     ret_slot: int | None
-    result_type: tir.Type
+    result_scalar: ValType | None
     body: tuple[Stmt, ...]
     export: str | None = None
+    returns_never: bool = False
 
 
 @dataclass(frozen=True)
 class IntrinsicFunc:
     name: str
     link_name: str
-    type_args: tuple[tir.Type, ...]
-    param_types: tuple[tir.Type, ...]
-    result_type: tir.Type
+    params: tuple[ValType, ...]
+    result: ValType | None
+    returns_aggregate: bool = False
+    span_drop: tuple[int, int, ArcPlan] | None = None
+
+
+@dataclass(frozen=True)
+class ExternDirect:
+    valtype: ValType
+
+
+@dataclass(frozen=True)
+class ExternRef:
+    type_id: int
+
+
+@dataclass(frozen=True)
+class ExternOptionRef:
+    type_id: int
+    val_offset: int
+
+
+type ExternAbi = ExternDirect | ExternRef | ExternOptionRef
 
 
 @dataclass(frozen=True)
 class ExternFunc:
     name: str
     link_name: str
-    param_types: tuple[tir.Type, ...]
-    result_type: tir.Type
+    params: tuple[ExternAbi, ...]
+    result: ExternAbi | None
+    returns_aggregate: bool = False
+    returns_never: bool = False
 
 
 @dataclass(frozen=True)
@@ -165,7 +227,7 @@ class Program:
     functions: tuple[Function, ...]
     intrinsics: tuple[IntrinsicFunc, ...]
     externs: tuple[ExternFunc, ...]
-    layouts: Mapping[tir.Type, Layout]
+    type_names: tuple[str, ...]
     arch: vocab.Arch = "wasm32"
 
 
@@ -178,13 +240,6 @@ class Program:
 class ConstScalar:
     dst: int
     value: int | float | bool
-    type: tir.PrimitiveType
-
-
-@dataclass(frozen=True)
-class ConstBytes:
-    dst: int
-    content: bytes
 
 
 @dataclass(frozen=True)
@@ -211,7 +266,6 @@ class CopyScalar:
 class Unary:
     dst: int
     op: vocab.UnaryOperator
-    prim: vocab.PrimitiveType
     operand: int
 
 
@@ -219,7 +273,6 @@ class Unary:
 class Binary:
     dst: int
     op: vocab.BinaryOperator
-    prim: vocab.PrimitiveType
     left: int
     right: int
 
@@ -227,21 +280,7 @@ class Binary:
 @dataclass(frozen=True)
 class Convert:
     dst: int
-    src_prim: vocab.PrimitiveType
-    dst_prim: vocab.PrimitiveType
     operand: int
-
-
-@dataclass(frozen=True)
-class SlotAddr:
-    dst: int
-    slot: int
-
-
-@dataclass(frozen=True)
-class ArcPayloadAddr:
-    dst: int
-    ctrl: int
 
 
 @dataclass(frozen=True)
@@ -262,57 +301,30 @@ class IndexAddr:
 @dataclass(frozen=True)
 class BoundsCheck:
     index: int
-    length: int
-
-
-@dataclass(frozen=True)
-class BoundsCheckDynamic:
-    index: int
-    span_slot: int
-
-
-@dataclass(frozen=True)
-class LoadWord:
-    dst: int
-    base: int
-    offset: int
+    limit: int
+    const_limit: bool = False
 
 
 @dataclass(frozen=True)
 class LoadScalar:
     dst: int
     addr: int
-    type: tir.Type
+    offset: int = 0
 
 
 @dataclass(frozen=True)
 class StoreScalar:
     addr: int
     src: int
-    type: tir.Type
-
-
-@dataclass(frozen=True)
-class ReadTag:
-    dst: int
-    addr: int
+    offset: int = 0
 
 
 @dataclass(frozen=True)
 class CloneMem:
-    """Copy bytes from `src` into `dst` and retain ARC refs if `type` has ARC."""
+    """Copy bytes from `src` into `dst` and retain ARC refs if `dst` has ARC."""
 
     dst: int
     src: int
-    type: tir.Type
-
-
-@dataclass(frozen=True)
-class MoveToRet:
-    """Move owned aggregate `src` into the function's `ret_slot`, consuming `src`."""
-
-    src: int
-    type: tir.Type
 
 
 @dataclass(frozen=True)
@@ -321,16 +333,15 @@ class OverwriteMem:
 
     dst_addr: int
     src: int
-    type: tir.Type
 
 
 @dataclass(frozen=True)
 class BoxArc:
-    """Allocate an ARC box for `type`, moving `src` (if any) into its payload."""
+    """Allocate an ARC box for `dst_ctrl.layout`, moving `src` (if any) into payload."""
 
     dst_ctrl: int
     src: int | None
-    type: tir.Type
+    type_id: int
 
 
 @dataclass(frozen=True)
@@ -342,71 +353,39 @@ class RetainCtrl:
 
 
 @dataclass(frozen=True)
-class ExtractPtr:
-    """Consume `&T` slot `src_ptr` into `(dst_data, dst_ctrl)` owning its strong ref."""
-
-    dst_data: int
-    dst_ctrl: int
-    src_ptr: int
-
-
-@dataclass(frozen=True)
-class ExtractSpanCtrl:
-    """Consume `[]T` slot `src_span` into `dst_ctrl` owning its strong ref."""
+class ExtractCtrl:
+    """Consume `&T` or `[]T` slot `src`, moving its ctrl at `offset` into `dst_ctrl`."""
 
     dst_ctrl: int
-    src_span: int
+    src: int
+    offset: int
+    dst_data: int | None = None
 
 
 @dataclass(frozen=True)
-class MakePtr:
-    """Consume `ctrl` into `&T` slot `dst` with `(data, ctrl)`."""
+class MakeFatPtr:
+    """Write `&T` `(data, ctrl)` or `[]T` `(data, length, ctrl)` into `dst`."""
 
     dst: int
-    data: int
-    ctrl: int
-
-
-@dataclass(frozen=True)
-class MakeSpan:
-    """Consume `ctrl` into `[]T` slot `dst` with `(data, length, ctrl)`."""
-
-    dst: int
-    data: int
-    length: int
-    ctrl: int
-
-
-@dataclass(frozen=True)
-class MakeZeroSpan:
-    """Write a zero-size `(0, length, 0)` span into `dst`."""
-
-    dst: int
-    length: int
+    data: int | None
+    ctrl: int | None
+    length: int | None = None
 
 
 @dataclass(frozen=True)
 class Assemble:
-    """Build struct/record/enum/array in `dst`, consuming all field/element locals."""
+    """Build struct/enum/array in `dst`, consuming all field/element locals."""
 
     dst: int
     tag: int | None
-    fields: tuple[tuple[int, int, tir.Type], ...]
+    fields: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True)
-class DropVal:
-    """Consume and release an owned aggregate ARC slot."""
+class Drop:
+    """Consume and release an owned ARC control block (`arc`) or aggregate (`slot`)."""
 
-    slot: int
-    type: tir.Type
-
-
-@dataclass(frozen=True)
-class DropCtrl:
-    """Consume and release an owned ARC control block (`ctrl`)."""
-
-    ctrl: int
+    local: int
 
 
 @dataclass(frozen=True)
@@ -414,8 +393,6 @@ class Call:
     dst: int | None
     callee: str
     args: tuple[int, ...]
-    is_extern: bool
-    result_type: tir.Type
 
 
 @dataclass(frozen=True)
@@ -453,36 +430,25 @@ class Unreachable:
 
 type Stmt = (
     ConstScalar
-    | ConstBytes
     | ConstAddr
     | InitBytes
     | CopyScalar
     | Unary
     | Binary
     | Convert
-    | SlotAddr
-    | ArcPayloadAddr
     | OffsetAddr
     | IndexAddr
     | BoundsCheck
-    | BoundsCheckDynamic
-    | LoadWord
     | LoadScalar
     | StoreScalar
-    | ReadTag
     | CloneMem
-    | MoveToRet
     | OverwriteMem
     | BoxArc
     | RetainCtrl
-    | ExtractPtr
-    | ExtractSpanCtrl
-    | MakePtr
-    | MakeSpan
-    | MakeZeroSpan
+    | ExtractCtrl
+    | MakeFatPtr
     | Assemble
-    | DropVal
-    | DropCtrl
+    | Drop
     | Call
     | If
     | Loop
@@ -523,94 +489,144 @@ class Lowerer:
     layouts: dict[tir.Type, Layout] = field(default_factory=dict)
     visiting: set[tir.Type] = field(default_factory=set)
     functions: list[Function] = field(default_factory=list)
-    intrinsics: list[IntrinsicFunc] = field(default_factory=list)
+    intrinsics: dict[object, IntrinsicFunc] = field(default_factory=dict)
     externs: list[ExternFunc] = field(default_factory=list)
+    type_ids: dict[str, int] = field(default_factory=dict)
+    type_names: list[str] = field(default_factory=list)
     started: set[str] = field(default_factory=set)
     method_counts: dict[tir.MethodDecl, int] = field(default_factory=dict)
     pending: list[Spec] = field(default_factory=list)
+
+    @property
+    def ptr_size(self) -> int:
+        return vocab.ptr_bytes(self.program.arch)
+
+    @property
+    def ptr_vt(self) -> ValType:
+        return "i64" if self.program.arch == "wasm64" else "i32"
 
     def lower(self) -> Program:
         main = self.program.entry
         assert isinstance(main.owner, tir.ImplDecl)
         root = Spec(main, main.owner, main.self_type, (), ())
-        impls = {
-            q: self._prelude_impl(q)
-            for q in dict.fromkeys(q for q, _, _ in RUNTIME_FUNCS)
+        bytes_new = self._arc_spec("bytes_new")
+        exports: dict[str, str] = {
+            root.name: "main",
+            bytes_new.name: "volute_bytes_new",
         }
-        exports: dict[str, str] = {root.name: "main"}
-        self.pending.append(root)
-        for qual, method_name, export in RUNTIME_FUNCS:
-            impl = impls[qual]
-            spec = Spec(impl.methods[method_name], impl, impl.target, (), ())
-            self.pending.append(spec)
-            if export is not None:
-                exports[spec.name] = export
+        self.pending.extend((root, bytes_new))
         while self.pending:
             spec = self.pending.pop()
             if spec.name not in self.started:
                 self._specialize(spec, export=exports.get(spec.name))
         return Program(
-            tuple(self.functions),
-            tuple(self.intrinsics),
-            tuple(self.externs),
-            self.layouts,
-            self.program.arch,
+            functions=tuple(self.functions),
+            intrinsics=tuple(self.intrinsics.values()),
+            externs=tuple(self.externs),
+            type_names=tuple(self.type_names),
+            arch=self.program.arch,
         )
 
-    def _prelude_impl(self, qualified: str) -> tir.ImplDecl:
-        for impl in self.program.impls:
-            if (
-                impl.trait is None
-                and isinstance(impl.target, tir.StructType)
-                and impl.target.decl.qualified == qualified
-            ):
-                return impl
-        raise InternalError(f"{qualified} impl is missing")
+    def _arc_spec(self, method_name: str) -> Spec:
+        arc = self.program.arc_impl
+        return Spec(arc.methods[method_name], arc, arc.target, (), ())
+
+    def need_arc(self, *methods: str) -> None:
+        for name in methods:
+            self.request(self._arc_spec(name))
+
+    def request_arc_ops(self, plan: ArcPlan | None) -> None:
+        if plan is None:
+            return
+        strong, weak = arc_plan_kinds(plan)
+        if strong:
+            self.need_arc("retain_strong", "release_strong")
+        if weak:
+            self.need_arc("retain_weak", "release_weak")
 
     def request(self, spec: Spec) -> str:
         if spec.name not in self.started:
             self.pending.append(spec)
         return spec.name
 
+    def intern_type_name(self, name: str) -> int:
+        if name not in self.type_ids:
+            self.type_ids[name] = len(self.type_names)
+            self.type_names.append(name)
+        return self.type_ids[name]
+
+    def intern_type(self, type_: tir.Type) -> int:
+        return self.intern_type_name(tir.describe(type_, qualified=True))
+
+    def request_intrinsic(
+        self,
+        key: object,
+        name: str,
+        link_name: str,
+        params: tuple[ValType, ...],
+        result: ValType | None,
+        *,
+        returns_aggregate: bool = False,
+        span_drop: tuple[int, int, ArcPlan] | None = None,
+    ) -> str:
+        if key not in self.intrinsics:
+            self.intrinsics[key] = IntrinsicFunc(
+                name=name,
+                link_name=link_name,
+                params=params,
+                result=result,
+                returns_aggregate=returns_aggregate,
+                span_drop=span_drop,
+            )
+            if span_drop is not None:
+                self.request_arc_ops(span_drop[2])
+        return self.intrinsics[key].name
+
     def layout_of(self, type_: tir.Type) -> Layout:
         if type_ in self.layouts:
             return self.layouts[type_]
         arch = self.program.arch
-        ptr_size = vocab.ptr_bytes(arch)
-        ptr_vt: ValType = "i64" if arch == "wasm64" else "i32"
+        ptr_size = self.ptr_size
         match type_:
             case tir.PrimitiveType(name="Unit" | "Never"):
-                lay = Layout(0, 1, None, False)
+                lay = Layout(0, 1, None)
             case tir.PrimitiveType(name=name):
-                vt, size, _, _ = prim_spec(name, arch)
-                lay = Layout(size, size, vt, False)
+                vt, size = prim_layout(name, arch)
+                lay = Layout(size, size, vt, prim=name)
             case tir.PtrType(kind="raw"):
-                lay = Layout(ptr_size, ptr_size, ptr_vt, False)
-            case tir.PtrType(kind="strong" | "weak"):
-                lay = Layout(ptr_size * 2, ptr_size, None, True)
+                lay = Layout(ptr_size, ptr_size, self.ptr_vt, prim="USize")
+            case tir.PtrType(kind="strong"):
+                lay = Layout(ptr_size * 2, ptr_size, None, arc=ArcWord(ptr_size))
+            case tir.PtrType(kind="weak"):
+                lay = Layout(
+                    ptr_size * 2, ptr_size, None, arc=ArcWord(ptr_size, weak=True)
+                )
             case tir.SpanType():
-                lay = Layout(ptr_size * 3, ptr_size, None, True)
+                lay = Layout(ptr_size * 3, ptr_size, None, arc=ArcWord(ptr_size * 2))
             case tir.ArrayType(element=element, length=length):
                 elem = self.layout_of(element) if length > 0 else None
                 if elem is None or elem.zero_size:
-                    lay = Layout(0, 1, None, False)
+                    lay = Layout(0, 1, None)
                 else:
                     total = length * elem.stride
                     bits = vocab.ptr_bits(arch)
                     if total >= 1 << (bits - 1):
-                        raise TypeCheckError(
+                        raise UserError(
                             self.program.entry.loc,
                             "array-too-long",
                             f"array {tir.describe(type_)} exceeds {bits}-bit size limit",
                         )
-                    lay = Layout(total, elem.align, None, elem.has_arc)
-            case tir.RecordType(fields=fields):
-                lay = self._struct_layout(tuple(f.type for f in fields))
-            case tir.StructType(decl=decl) if decl.is_extern:
-                lay = Layout(ptr_size, ptr_size, None, True)
-            case tir.StructType(decl=decl) | tir.EnumType(decl=decl):
+                    arc = (
+                        ArcArray(length, elem.stride, elem.arc)
+                        if elem.arc is not None
+                        else None
+                    )
+                    lay = Layout(total, elem.align, None, arc=arc)
+            case tir.DataType(decl=decl) if decl.is_extern:
+                lay = Layout(ptr_size, ptr_size, None, arc=ArcWord(0))
+            case tir.DataType(decl=decl):
                 if type_ in self.visiting:
-                    raise TypeCheckError(
+                    raise UserError(
                         decl.loc,
                         "infinite-size",
                         f"{tir.describe(type_)} has infinite size;"
@@ -618,66 +634,76 @@ class Lowerer:
                     )
                 self.visiting.add(type_)
                 try:
-                    lay = (
-                        self._struct_layout(tuple(f.type for f in tir.fields_of(type_)))
-                        if isinstance(type_, tir.StructType)
-                        else self._enum_layout(type_)
-                    )
+                    lay = self._data_layout(type_)
                 finally:
                     self.visiting.discard(type_)
             case _:
                 raise InternalError(f"cannot lay out {type_}")
         self.layouts[type_] = lay
+        self.request_arc_ops(lay.arc)
         return lay
 
     def _pack_fields(
         self, field_types: Iterable[tir.Type], *, start: int = 0
-    ) -> tuple[tuple[int, ...], int, int, bool]:
-        offset, max_align, has_arc = start, 1, False
+    ) -> tuple[tuple[int, ...], int, int, ArcPlan | None]:
+        offset, max_align = start, 1
         offsets: list[int] = []
+        arc_items: list[tuple[int, ArcPlan]] = []
         for ty in field_types:
             fl = self.layout_of(ty)
             offset = align_up(offset, fl.align)
             offsets.append(offset)
+            if fl.arc is not None:
+                append_arc_field(arc_items, offset, fl.arc)
             offset += fl.size
             max_align = max(max_align, fl.align)
-            has_arc = has_arc or fl.has_arc
-        return tuple(offsets), offset, max_align, has_arc
+        return tuple(offsets), offset, max_align, collapse_arc_fields(arc_items)
 
-    def _struct_layout(self, field_types: tuple[tir.Type, ...]) -> Layout:
-        offsets, end, max_align, has_arc = self._pack_fields(field_types)
-        size = align_up(end, max_align) if end > 0 else 0
-        return Layout(
-            size, max_align if size else 1, None, has_arc, field_offsets=offsets
-        )
-
-    def _enum_layout(self, type_: tir.EnumType) -> Layout:
+    def _data_layout(self, type_: tir.DataType) -> Layout:
         cases = tir.cases_of(type_)
         tag_size = 4 if len(cases) > 1 else 0
-        max_align, max_end, has_arc = (4 if tag_size else 1), tag_size, False
+        max_align, max_end = (4 if tag_size else 1), tag_size
         case_offsets: list[tuple[int, ...]] = []
-        for _, _, fields in cases:
+        arc_cases: list[tuple[int, ArcPlan]] = []
+        for _, tag, fields in cases:
             offsets, end, align, arc = self._pack_fields(
                 (f.type for f in fields), start=tag_size
             )
             case_offsets.append(offsets)
             max_align = max(max_align, align)
             max_end = max(max_end, end)
-            has_arc = has_arc or arc
+            if arc is not None:
+                arc_cases.append((tag, arc))
         size = align_up(max_end, max_align) if max_end > 0 else 0
+        if not arc_cases:
+            plan: ArcPlan | None = None
+        elif tag_size == 0:
+            plan = arc_cases[0][1]
+        else:
+            plan = ArcCases(tuple(arc_cases))
         return Layout(
-            size,
-            max_align if size else 1,
-            None,
-            has_arc,
+            size=size,
+            align=max_align if size else 1,
+            scalar=None,
+            arc=plan,
             case_offsets=tuple(case_offsets),
             tag_size=tag_size,
         )
 
+    def _extern_abi(self, ty: tir.Type) -> ExternAbi | None:
+        lay = self.layout_of(ty)
+        if lay.zero_size:
+            return None
+        if tir.is_extern_struct(ty):
+            return ExternRef(self.intern_type(ty))
+        if (inner := tir.extern_option_inner(ty)) is not None:
+            return ExternOptionRef(self.intern_type(inner), lay.case_offsets[1][0])
+        return ExternDirect(lay.scalar or self.ptr_vt)
+
     def _specialize(self, spec: Spec, export: str | None = None) -> None:
         count = self.method_counts.get(spec.method, 0)
         if count == SPECIALIZATION_LIMIT:
-            raise TypeCheckError(
+            raise UserError(
                 spec.method.loc,
                 "specialization-limit",
                 f"more than {SPECIALIZATION_LIMIT} specializations of"
@@ -700,7 +726,7 @@ class Lowerer:
             }
 
         res_ty = tir.substitute(method.result, env)
-        self.layout_of(res_ty)
+        res_lay = self.layout_of(res_ty)
         param_types: list[tir.Type] = []
         if method.self_kind is not None:
             param_types.append(tir.self_param_type(method.self_kind, spec.receiver))
@@ -708,38 +734,51 @@ class Lowerer:
         for p_ty in param_types:
             self.layout_of(p_ty)
 
-        if method.body is None:
-            link_name = method.link_name or ""
-            if method.is_intrinsic:
-                for a in spec.method_args:
-                    self.layout_of(a)
-                self.intrinsics.append(
-                    IntrinsicFunc(
-                        spec.name,
-                        link_name,
-                        spec.method_args,
-                        tuple(param_types),
-                        res_ty,
+        match method.body:
+            case tir.ExternLink(link_name=link_name):
+                params = tuple(
+                    abi
+                    for p_ty in param_types
+                    if (abi := self._extern_abi(p_ty)) is not None
+                )
+                result = self._extern_abi(res_ty)
+                if isinstance(result, ExternDirect) and res_lay.is_aggregate:
+                    result = None
+                self.externs.append(
+                    ExternFunc(
+                        name=spec.name,
+                        link_name=link_name,
+                        params=params,
+                        result=result,
+                        returns_aggregate=res_lay.is_aggregate,
+                        returns_never=res_ty == tir.NEVER,
                     )
                 )
-            else:
-                self.externs.append(
-                    ExternFunc(spec.name, link_name, tuple(param_types), res_ty)
-                )
-            return
-
-        fn = FnLowerer(
-            lowerer=self,
-            env=env,
-            escaped=method.escaped,
-            addressed=method.addressed,
-        ).lower_function(spec.name, tuple(param_types), res_ty, method.body, export)
-        self.functions.append(fn)
+            case (
+                None
+                | tir.IntrinsicLink()
+                | tir.PrimUnary()
+                | tir.PrimBinary()
+                | tir.PrimConst()
+            ):
+                raise InternalError(f"cannot specialize method body {method.body!r}")
+            case body:
+                fn = FnLowerer(
+                    lowerer=self,
+                    env=env,
+                    escaped=method.escaped,
+                    addressed=method.addressed,
+                ).lower_function(spec.name, tuple(param_types), res_ty, body, export)
+                self.functions.append(fn)
 
 
 #
 # Function-body lowering (`tir.Expr -> mir.Function`)
 #
+
+
+class Diverged(Exception):
+    """Unconditional control transfer inside `FnLowerer`."""
 
 
 @dataclass
@@ -749,11 +788,14 @@ class FnLowerer:
     escaped: frozenset[int]
     addressed: frozenset[int]
     locals: list[LocalDecl] = field(default_factory=list)
-    tir_locals: dict[int, int] = field(default_factory=dict)
+    tir_locals: dict[int, int | None] = field(default_factory=dict)
     stmts: list[Stmt] = field(default_factory=list)
     live: list[int] = field(default_factory=list)
     loop_depths: dict[int, int] = field(default_factory=dict)
-    diverged: bool = False
+
+    @property
+    def ptr_size(self) -> int:
+        return self.lowerer.ptr_size
 
     def sub(self, type_: tir.Type) -> tir.Type:
         return tir.substitute(type_, self.env)
@@ -761,45 +803,32 @@ class FnLowerer:
     def layout_of(self, type_: tir.Type) -> Layout:
         return self.lowerer.layout_of(type_)
 
-    def new_local(self, name: str, ty: tir.Type, storage: Storage) -> int:
-        self.layout_of(ty)
+    def new_local(self, name: str, layout: Layout, storage: Storage) -> int:
         lid = len(self.locals)
-        self.locals.append(LocalDecl(lid, name, ty, storage))
+        self.locals.append(LocalDecl(lid, name, storage, layout))
         return lid
 
     def new_value_local(self, name: str, ty: tir.Type) -> int:
         lay = self.layout_of(ty)
-        if lay.zero_size:
-            return self.new_local(name, ty, "zero")
-        if lay.scalar is not None:
-            return self.new_local(name, ty, "scalar")
-        return self.new_local(name, ty, "slot")
+        assert not lay.zero_size
+        return self.new_local(name, lay, "scalar" if lay.scalar is not None else "slot")
 
     def new_addr(self, name: str = "$addr") -> int:
-        return self.new_local(name, tir.USIZE, "addr")
+        return self.new_local(name, self.layout_of(tir.USIZE), "addr")
 
     def new_arc(self, ty: tir.Type, name: str = "$ctrl") -> int:
-        return self.new_local(name, ty, "arc")
+        return self.new_local(name, self.layout_of(ty), "arc")
 
     def is_owning(self, lid: int) -> bool:
         decl = self.locals[lid]
-        return decl.storage == "arc" or (
-            decl.storage == "slot" and self.layout_of(decl.type).has_arc
-        )
+        return decl.storage == "arc" or (decl.storage == "slot" and decl.layout.has_arc)
 
     def emit(self, stmt: Stmt) -> None:
         self.stmts.append(stmt)
 
-    def emit_drop_local(self, lid: int) -> None:
-        decl = self.locals[lid]
-        if decl.storage == "arc":
-            self.emit(DropCtrl(lid))
-        elif decl.storage == "slot" and self.layout_of(decl.type).has_arc:
-            self.emit(DropVal(lid, decl.type))
-
     def emit_drops_from(self, depth: int) -> None:
         for lid in reversed(self.live[depth:]):
-            self.emit_drop_local(lid)
+            self.emit(Drop(lid))
 
     def pop_drops(self, mark: int) -> None:
         if len(self.live) <= mark:
@@ -812,12 +841,95 @@ class FnLowerer:
             self.live.append(lid)
 
     def consume_from_live(self, lid: int) -> None:
-        if self.is_owning(lid):
-            for i in range(len(self.live) - 1, -1, -1):
-                if self.live[i] == lid:
-                    del self.live[i]
-                    return
-            raise InternalError(f"local {lid} not found in live drop stack")
+        if not self.is_owning(lid):
+            return
+        for i in range(len(self.live) - 1, -1, -1):
+            if self.live[i] == lid:
+                del self.live[i]
+                return
+        raise InternalError(f"local {lid} not found in live drop stack")
+
+    @contextmanager
+    def drop_scope(self) -> Generator[None]:
+        mark = len(self.live)
+        try:
+            yield
+        except Diverged:
+            del self.live[mark:]
+            raise
+        else:
+            self.pop_drops(mark)
+
+    def capture_block(self, fn: Callable[[], None]) -> tuple[tuple[Stmt, ...], bool]:
+        saved_stmts = self.stmts
+        saved_live = list(self.live)
+        self.stmts = []
+        self.live = list(saved_live)
+        try:
+            fn()
+            return tuple(self.stmts), False
+        except Diverged:
+            return tuple(self.stmts), True
+        finally:
+            self.stmts = saved_stmts
+            self.live = saved_live
+
+    def _as_addr(self, lid: int) -> int:
+        if self.locals[lid].storage == "addr":
+            return lid
+        out = self.new_addr()
+        self.emit(OffsetAddr(out, lid, 0))
+        return out
+
+    def _box_into_arc(self, name: str, ty: tir.Type, src: int | None) -> int:
+        self.lowerer.need_arc("retain_strong", "release_strong")
+        ctrl = self.new_arc(ty, name)
+        self.emit(BoxArc(ctrl, src, self.lowerer.intern_type(ty)))
+        return ctrl
+
+    def _eval_init(self, name: str, ty: tir.Type, init: int | tir.Expr | None) -> int:
+        if isinstance(init, int):
+            return init
+        assert init is not None
+        loc = self.new_value_local(name, ty)
+        self._lower_into(init, loc)
+        return loc
+
+    def _bind_local(
+        self,
+        tir_id: int,
+        name: str,
+        ty: tir.Type,
+        init: int | tir.Expr | None,
+    ) -> None:
+        """Bind parameter (`int | None`) or `var` (`tir.Expr`) into `self.tir_locals`."""
+        lay = self.layout_of(ty)
+        escaped = tir_id in self.escaped
+        if lay.zero_size:
+            if init is not None and not isinstance(init, int):
+                self._lower_dropped(init)
+            if escaped:
+                esc = self._box_into_arc(name, ty, None)
+                self.tir_locals[tir_id] = esc
+                self.live.append(esc)
+            else:
+                self.tir_locals[tir_id] = None
+            return
+        if escaped:
+            raw = self._eval_init(f"${name}_init", ty, init)
+            esc = self._box_into_arc(name, ty, raw)
+            self.tir_locals[tir_id] = esc
+            self.live.append(esc)
+            return
+        if lay.scalar is not None and tir_id in self.addressed:
+            raw = self._eval_init(f"${name}_init", ty, init)
+            slot = self.new_local(name, lay, "slot")
+            self.emit(StoreScalar(slot, raw))
+            self.tir_locals[tir_id] = slot
+            return
+        var_loc = self._eval_init(name, ty, init)
+        self.tir_locals[tir_id] = var_loc
+        self.track_if_owning(var_loc)
 
     def lower_function(
         self,
@@ -829,65 +941,46 @@ class FnLowerer:
     ) -> Function:
         res_lay = self.layout_of(res_ty)
         ret_slot = (
-            self.new_local("$ret", res_ty, "addr") if res_lay.is_aggregate else None
+            self.new_local("$ret", res_lay, "addr") if res_lay.is_aggregate else None
         )
         param_locals: list[int] = []
         for pid, p_ty in enumerate(param_types):
             p_lay = self.layout_of(p_ty)
             if p_lay.zero_size:
-                if pid in self.escaped:
-                    esc = self.new_arc(p_ty, f"$p{pid}_arc")
-                    self.emit(BoxArc(esc, None, p_ty))
-                    self.tir_locals[pid] = esc
-                    self.live.append(esc)
-                else:
-                    self.tir_locals[pid] = self.new_local(f"$p{pid}", p_ty, "zero")
+                self._bind_local(pid, f"$p{pid}", p_ty, None)
                 continue
-            raw_storage: Storage = "scalar" if p_lay.scalar is not None else "slot"
-            raw = self.new_local(f"$p{pid}", p_ty, raw_storage)
+            storage: Storage = "scalar" if p_lay.scalar is not None else "slot"
+            raw = self.new_local(f"$p{pid}", p_lay, storage)
             param_locals.append(raw)
-            if pid in self.escaped:
-                esc = self.new_arc(p_ty, f"$p{pid}_arc")
-                self.emit(BoxArc(esc, raw, p_ty))
-                self.tir_locals[pid] = esc
-                self.live.append(esc)
-            elif p_lay.scalar is not None and pid in self.addressed:
-                slot = self.new_local(f"$p{pid}_slot", p_ty, "slot")
-                addr = self.new_addr()
-                self.emit(SlotAddr(addr, slot))
-                self.emit(StoreScalar(addr, raw, p_ty))
-                self.tir_locals[pid] = slot
-            else:
-                self.tir_locals[pid] = raw
-                self.track_if_owning(raw)
+            self._bind_local(pid, f"$p{pid}", p_ty, raw)
 
-        if res_lay.zero_size:
-            self._lower_dropped(body)
-            if not self.diverged:
+        try:
+            if res_lay.zero_size:
+                self._lower_dropped(body)
                 self.pop_drops(0)
                 self.emit(Return(None))
-        elif res_lay.scalar is not None:
-            res_loc = self.new_local("$res", res_ty, "scalar")
-            self._lower_into(body, res_loc)
-            if not self.diverged:
+            elif res_lay.scalar is not None:
+                res_loc = self.new_local("$res", res_lay, "scalar")
+                self._lower_into(body, res_loc)
                 self.pop_drops(0)
                 self.emit(Return(res_loc))
-        else:
-            res_loc = self.new_local("$res", res_ty, "slot")
-            self._lower_into(body, res_loc)
-            if not self.diverged:
-                self.emit(MoveToRet(res_loc, res_ty))
+            else:
+                assert ret_slot is not None
+                self._lower_into(body, ret_slot)
                 self.pop_drops(0)
                 self.emit(Return(None))
+        except Diverged:
+            pass
 
         return Function(
             name=name,
             locals=tuple(self.locals),
             param_locals=tuple(param_locals),
             ret_slot=ret_slot,
-            result_type=res_ty,
+            result_scalar=res_lay.scalar,
             body=tuple(self.stmts),
             export=export,
+            returns_never=res_ty == tir.NEVER,
         )
 
     def _lower_dropped(self, node: tir.Expr) -> None:
@@ -898,34 +991,66 @@ class FnLowerer:
             return
         tmp = self.new_value_local("$drop", concrete)
         self._lower_into(node, tmp)
-        if not self.diverged and self.is_owning(tmp):
-            self.emit_drop_local(tmp)
+        if self.is_owning(tmp):
+            self.emit(Drop(tmp))
 
     def _lower_scalar(self, node: tir.Expr) -> int:
         concrete = self.sub(node.type)
-        loc = self.new_local("$s", concrete, "scalar")
+        loc = self.new_local("$s", self.layout_of(concrete), "scalar")
         self._lower_into(node, loc)
         return loc
 
+    def _emit_span(
+        self, dst: int, data: int | None, ctrl: int | None, count: int
+    ) -> None:
+        length = self.new_local("$len", self.layout_of(tir.USIZE), "scalar")
+        self.emit(ConstScalar(length, count))
+        self.emit(MakeFatPtr(dst, data, ctrl, length))
+
+    def _offset(self, base: int, off: int) -> int:
+        if off == 0:
+            return base
+        out = self.new_addr()
+        self.emit(OffsetAddr(out, base, off))
+        return out
+
+    def _index_array(self, base: int, arr_ty: tir.ArrayType, index: tir.Expr) -> int:
+        idx = self._lower_scalar(index)
+        self.emit(BoundsCheck(idx, arr_ty.length, const_limit=True))
+        stride = self.layout_of(arr_ty.element).stride
+        if stride == 0:
+            return base
+        out = self.new_addr()
+        self.emit(IndexAddr(out, base, idx, stride))
+        return out
+
     def _lower_into(self, node: tir.Expr, dst: int | None) -> None:
         match node:
-            case tir.Unit():
+            case tir.Const(value=None):
                 return
-            case tir.Const(value=value, type=ty):
-                if isinstance(value, bytes):
-                    assert dst is not None
-                    self.emit(ConstBytes(dst, value))
-                else:
-                    assert isinstance(ty, tir.PrimitiveType) and dst is not None
-                    self.emit(ConstScalar(dst, value, ty))
+            case tir.Const(value=bytes() as content):
+                assert dst is not None
+                data: int | None = None
+                if content:
+                    data = self.new_addr()
+                    self.emit(ConstAddr(data, content, 1))
+                self._emit_span(dst, data, None, len(content))
+            case tir.Const(value=value):
+                assert (
+                    dst is not None
+                    and value is not None
+                    and not isinstance(value, bytes)
+                )
+                self.emit(ConstScalar(dst, value))
             case tir.Local(id=local_id):
                 self._lower_local_read(local_id, self.sub(node.type), dst)
             case tir.Var(local=local, init=init, rest=rest):
-                self._lower_var(local, init, rest, dst)
+                with self.drop_scope():
+                    self._bind_local(local.id, local.name, self.sub(local.type), init)
+                    self._lower_into(rest, dst)
             case tir.Seq(first=first, rest=rest):
                 self._lower_dropped(first)
-                if not self.diverged:
-                    self._lower_into(rest, dst)
+                self._lower_into(rest, dst)
             case tir.If(condition=cond, then=then, otherwise=otherwise):
                 self._lower_if(cond, then, otherwise, dst)
             case tir.Loop(label=label, body=body):
@@ -933,71 +1058,45 @@ class FnLowerer:
             case tir.Jump(label=label, kind=kind):
                 self.emit_drops_from(self.loop_depths[label])
                 self.emit(Break(label) if kind == "break" else Continue(label))
-                self.diverged = True
+                raise Diverged
             case tir.Unreachable():
                 self.emit(Unreachable())
-                self.diverged = True
+                raise Diverged
             case tir.Set(target=target, value=value):
                 self._lower_set(target, value)
             case tir.AddrOf(operand=operand):
                 assert dst is not None
                 data, ctrl = self._lower_arc_place(operand)
-                if not self.diverged:
-                    self.consume_from_live(ctrl)
-                    self.emit(MakePtr(dst, data, ctrl))
+                self.consume_from_live(ctrl)
+                self.emit(MakeFatPtr(dst, data, ctrl))
             case tir.SpanOf(operand=operand):
                 assert dst is not None
                 recv_ty = self.sub(operand.type)
                 assert isinstance(recv_ty, tir.ArrayType)
                 if self.layout_of(recv_ty).zero_size:
                     self._lower_dropped(operand)
-                    if not self.diverged:
-                        self.emit(MakeZeroSpan(dst, recv_ty.length))
+                    self._emit_span(dst, None, None, recv_ty.length)
                 else:
                     data, ctrl = self._lower_arc_place(operand)
-                    if not self.diverged:
-                        len_loc = self.new_local("$len", tir.USIZE, "scalar")
-                        self.emit(ConstScalar(len_loc, recv_ty.length, tir.USIZE))
-                        self.consume_from_live(ctrl)
-                        self.emit(MakeSpan(dst, data, len_loc, ctrl))
+                    self.consume_from_live(ctrl)
+                    self._emit_span(dst, data, ctrl, recv_ty.length)
             case tir.RawAddrOf():
                 raise InternalError("RawAddrOf only appears as a call receiver")
-            case tir.Deref() | tir.PlaceField() | tir.PlaceIndex() | tir.SpanIndex():
-                mark = len(self.live)
-                addr = self._lower_place_addr(node)
-                if not self.diverged:
+            case tir.Deref() | tir.Field() | tir.Index():
+                with self.drop_scope():
+                    addr = self._lower_addr(node)
                     self._read_from_addr(self.sub(node.type), addr, dst)
-                    self.pop_drops(mark)
-            case tir.FieldExpr(receiver=receiver, index=index):
-                self._lower_field_read(receiver, index, self.sub(node.type), dst)
-            case tir.Index(receiver=receiver, index=index):
-                self._lower_index_read(receiver, index, self.sub(node.type), dst)
             case tir.Tag(subject=subject):
                 assert dst is not None
                 self._lower_tag(subject, dst)
-            case tir.CaseField(subject=subject, tag=tag, index=index):
-                self._lower_case_field(subject, tag, index, dst)
-            case tir.Unary(op=op, operand=operand):
-                assert isinstance(operand.type, tir.PrimitiveType) and dst is not None
-                val = self._lower_scalar(operand)
-                if not self.diverged:
-                    self.emit(Unary(dst, op, operand.type.name, val))
-            case tir.Binary(op=op, left=left, right=right):
-                assert isinstance(left.type, tir.PrimitiveType) and dst is not None
-                lhs = self._lower_scalar(left)
-                if not self.diverged:
-                    rhs = self._lower_scalar(right)
-                    if not self.diverged:
-                        self.emit(Binary(dst, op, left.type.name, lhs, rhs))
-            case tir.Convert(value=value, type=target):
-                assert isinstance(value.type, tir.PrimitiveType) and dst is not None
+            case tir.Convert(value=value):
+                assert dst is not None
                 val = self._lower_scalar(value)
-                if not self.diverged:
-                    self.emit(Convert(dst, value.type.name, target.name, val))
+                self.emit(Convert(dst, val))
             case tir.Array():
                 self._lower_array(node, self.sub(node.type), dst)
-            case tir.Build(fields=fields, tag=tag, type=ty):
-                self._lower_build(fields, tag, self.sub(ty), dst)
+            case tir.Build():
+                self._lower_build(node, self.sub(node.type), dst)
             case tir.Call() | tir.TraitCall():
                 self._lower_call(node, dst)
 
@@ -1005,24 +1104,14 @@ class FnLowerer:
         self, tir_id: int, concrete: tir.Type, dst: int | None
     ) -> None:
         lid = self.tir_locals[tir_id]
+        if lid is None:
+            return
         decl = self.locals[lid]
-        match decl.storage:
-            case "zero":
-                return
-            case "scalar":
-                assert dst is not None
-                self.emit(CopyScalar(dst, lid))
-            case "slot":
-                addr = self.new_addr()
-                self.emit(SlotAddr(addr, lid))
-                self._read_from_addr(concrete, addr, dst)
-            case "arc":
-                if not self.layout_of(concrete).zero_size:
-                    addr = self.new_addr()
-                    self.emit(ArcPayloadAddr(addr, lid))
-                    self._read_from_addr(concrete, addr, dst)
-            case "addr":
-                raise InternalError("unexpected addr storage for local")
+        if decl.storage == "scalar":
+            assert dst is not None
+            self.emit(CopyScalar(dst, lid))
+            return
+        self._read_from_addr(concrete, lid, dst)
 
     def _read_from_addr(self, concrete: tir.Type, addr: int, dst: int | None) -> None:
         lay = self.layout_of(concrete)
@@ -1030,233 +1119,124 @@ class FnLowerer:
             return
         assert dst is not None
         if lay.scalar is not None:
-            self.emit(LoadScalar(dst, addr, concrete))
+            self.emit(LoadScalar(dst, addr))
         else:
-            self.emit(CloneMem(dst, addr, concrete))
-
-    def _lower_var(
-        self,
-        local: tir.Local,
-        init: tir.Expr,
-        rest: tir.Expr,
-        dst: int | None,
-    ) -> None:
-        local_ty = self.sub(local.type)
-        lay = self.layout_of(local_ty)
-        mark = len(self.live)
-        escaped = local.id in self.escaped
-
-        if lay.zero_size:
-            self._lower_dropped(init)
-            if self.diverged:
-                return
-            if escaped:
-                esc = self.new_arc(local_ty, local.name)
-                self.emit(BoxArc(esc, None, local_ty))
-                self.tir_locals[local.id] = esc
-                self.live.append(esc)
-            else:
-                self.tir_locals[local.id] = self.new_local(local.name, local_ty, "zero")
-        elif escaped:
-            tmp = self.new_value_local(f"${local.name}_init", local_ty)
-            self._lower_into(init, tmp)
-            if self.diverged:
-                return
-            esc = self.new_arc(local_ty, local.name)
-            self.emit(BoxArc(esc, tmp, local_ty))
-            self.tir_locals[local.id] = esc
-            self.live.append(esc)
-        elif lay.scalar is not None and local.id in self.addressed:
-            tmp = self.new_local(f"${local.name}_init", local_ty, "scalar")
-            self._lower_into(init, tmp)
-            if self.diverged:
-                return
-            slot = self.new_local(local.name, local_ty, "slot")
-            addr = self.new_addr()
-            self.emit(SlotAddr(addr, slot))
-            self.emit(StoreScalar(addr, tmp, local_ty))
-            self.tir_locals[local.id] = slot
-        else:
-            var_loc = self.new_value_local(local.name, local_ty)
-            self._lower_into(init, var_loc)
-            if self.diverged:
-                return
-            self.tir_locals[local.id] = var_loc
-            self.track_if_owning(var_loc)
-
-        self._lower_into(rest, dst)
-        if self.diverged:
-            del self.live[mark:]
-        else:
-            self.pop_drops(mark)
+            self.emit(CloneMem(dst, addr))
 
     def _lower_if(
         self, cond: tir.Expr, then: tir.Expr, otherwise: tir.Expr, dst: int | None
     ) -> None:
         cond_loc = self._lower_scalar(cond)
-        if self.diverged:
-            return
-        saved_stmts = self.stmts
-        saved_live = list(self.live)
-
-        self.stmts = []
-        self.live = list(saved_live)
-        self.diverged = False
-        self._lower_into(then, dst)
-        then_stmts = tuple(self.stmts)
-        then_div = self.diverged
-
-        self.stmts = []
-        self.live = list(saved_live)
-        self.diverged = False
-        self._lower_into(otherwise, dst)
-        else_stmts = tuple(self.stmts)
-        else_div = self.diverged
-
-        self.stmts = saved_stmts
-        self.live = saved_live
+        then_stmts, then_div = self.capture_block(lambda: self._lower_into(then, dst))
+        else_stmts, else_div = self.capture_block(
+            lambda: self._lower_into(otherwise, dst)
+        )
         self.emit(If(cond_loc, then_stmts, else_stmts))
-        self.diverged = then_div and else_div
+        if then_div and else_div:
+            raise Diverged
 
     def _lower_loop(self, label: int, body: tir.Expr, diverges: bool) -> None:
-        saved_stmts = self.stmts
-        saved_live = list(self.live)
         self.loop_depths[label] = len(self.live)
-
-        self.stmts = []
-        self.diverged = False
-        self._lower_dropped(body)
-        body_stmts = tuple(self.stmts)
-
-        del self.loop_depths[label]
-        self.stmts = saved_stmts
-        self.live = saved_live
+        try:
+            body_stmts, _ = self.capture_block(lambda: self._lower_dropped(body))
+        finally:
+            del self.loop_depths[label]
         self.emit(Loop(label, body_stmts))
-        self.diverged = diverges
+        if diverges:
+            raise Diverged
 
-    def _lower_set(self, target: tir.Place, value: tir.Expr) -> None:
+    def _lower_set(self, target: tir.Expr, value: tir.Expr) -> None:
         target_ty = self.sub(target.type)
         lay = self.layout_of(target_ty)
         if isinstance(target, tir.Local):
             lid = self.tir_locals[target.id]
-            storage = self.locals[lid].storage
-            if storage == "zero":
+            if lid is None:
                 self._lower_dropped(value)
                 return
-            if storage == "scalar":
+            if self.locals[lid].storage == "scalar":
                 self._lower_into(value, lid)
                 return
-        mark = len(self.live)
-        addr = self._lower_place_addr(target)
-        if self.diverged:
-            del self.live[mark:]
-            return
-        if lay.zero_size:
-            self._lower_dropped(value)
-            if self.diverged:
-                del self.live[mark:]
+        with self.drop_scope():
+            addr = self._lower_addr(target)
+            if lay.zero_size:
+                self._lower_dropped(value)
+            elif lay.scalar is not None:
+                val = self._lower_scalar(value)
+                self.emit(StoreScalar(addr, val))
             else:
-                self.pop_drops(mark)
-            return
-        if lay.scalar is not None:
-            val = self._lower_scalar(value)
-            if self.diverged:
-                del self.live[mark:]
-                return
-            self.emit(StoreScalar(addr, val, target_ty))
-            self.pop_drops(mark)
-            return
-        val = self.new_local("$rhs", target_ty, "slot")
-        self._lower_into(value, val)
-        if self.diverged:
-            del self.live[mark:]
-            return
-        self.emit(OverwriteMem(addr, val, target_ty))
-        self.pop_drops(mark)
+                val = self.new_local("$rhs", lay, "slot")
+                self._lower_into(value, val)
+                self.emit(OverwriteMem(addr, val))
 
-    def _lower_place_addr(self, node: tir.Place) -> int:
+    def _lower_addr(self, node: tir.Expr) -> int:
+        """Lower a place or aggregate rvalue to an address operand (`slot`/`arc`/`addr`)."""
         match node:
             case tir.Local(id=local_id):
                 lid = self.tir_locals[local_id]
-                decl = self.locals[lid]
-                addr = self.new_addr()
-                match decl.storage:
-                    case "zero":
-                        self.emit(ConstScalar(addr, 0, tir.USIZE))
-                    case "slot":
-                        self.emit(SlotAddr(addr, lid))
-                    case "arc":
-                        self.emit(ArcPayloadAddr(addr, lid))
-                    case _:
-                        raise InternalError("scalar local has no address")
-                return addr
+                if lid is None:
+                    addr = self.new_addr()
+                    self.emit(ConstScalar(addr, 0))
+                    return addr
+                if self.locals[lid].storage == "scalar":
+                    raise InternalError("scalar local has no address")
+                return lid
             case tir.Deref(operand=operand):
                 op_ty = self.sub(operand.type)
                 assert isinstance(op_ty, tir.PtrType)
                 if op_ty.kind == "raw":
-                    return self._lower_scalar(operand)
-                tmp = self.new_local("$deref", op_ty, "slot")
+                    addr = self.new_addr()
+                    self._lower_into(operand, addr)
+                    return addr
+                tmp = self.new_local("$deref", self.layout_of(op_ty), "slot")
                 self._lower_into(operand, tmp)
-                if self.diverged:
-                    return self.new_addr()
                 self.live.append(tmp)
-                slot_addr = self.new_addr()
-                self.emit(SlotAddr(slot_addr, tmp))
-                data_addr = self.new_addr()
-                self.emit(LoadWord(data_addr, slot_addr, 0))
-                return data_addr
-            case tir.PlaceField(receiver=receiver, index=index):
+                data = self.new_addr()
+                self.emit(LoadScalar(data, tmp, 0))
+                return data
+            case tir.Field(receiver=receiver, tag=tag, index=index):
+                recv_lay = self.layout_of(self.sub(receiver.type))
+                return self._offset(
+                    self._lower_addr(receiver), recv_lay.case_offsets[tag][index]
+                )
+            case tir.Index(receiver=receiver, index=index):
                 recv_ty = self.sub(receiver.type)
-                recv_lay = self.layout_of(recv_ty)
-                base = self._lower_place_addr(receiver)
-                if self.diverged:
-                    return base
-                off = recv_lay.field_offsets[index]
-                if off == 0:
-                    return base
-                out = self.new_addr()
-                self.emit(OffsetAddr(out, base, off))
-                return out
-            case tir.PlaceIndex(receiver=receiver, index=index):
-                recv_ty = self.sub(receiver.type)
+                if isinstance(recv_ty, tir.SpanType):
+                    addr, _ = self._lower_span_index(receiver, recv_ty, index)
+                    return addr
                 assert isinstance(recv_ty, tir.ArrayType)
-                recv_lay = self.layout_of(recv_ty)
-                base = self._lower_place_addr(receiver)
-                if self.diverged:
-                    return base
-                idx = self._lower_scalar(index)
-                if self.diverged:
-                    return base
-                self.emit(BoundsCheck(idx, recv_ty.length))
-                if recv_lay.zero_size:
-                    return base
-                stride = self.layout_of(recv_ty.element).stride
-                out = self.new_addr()
-                self.emit(IndexAddr(out, base, idx, stride))
-                return out
-            case tir.SpanIndex(receiver=receiver, index=index):
-                recv_ty = self.sub(receiver.type)
-                assert isinstance(recv_ty, tir.SpanType)
-                addr, _ = self._lower_span_index(receiver, recv_ty, index)
-                return addr
+                return self._index_array(self._lower_addr(receiver), recv_ty, index)
+            case _:
+                ty = self.sub(node.type)
+                lay = self.layout_of(ty)
+                if lay.zero_size:
+                    self._lower_dropped(node)
+                    addr = self.new_addr()
+                    self.emit(ConstScalar(addr, 0))
+                    return addr
+                raw = self._const_bytes(node, ty)
+                if raw is not None:
+                    addr = self.new_addr()
+                    self.emit(ConstAddr(addr, raw, lay.align))
+                    return addr
+                assert lay.is_aggregate
+                tmp = self.new_local("$rval", lay, "slot")
+                self._lower_into(node, tmp)
+                self.track_if_owning(tmp)
+                return tmp
 
     def _lower_span_index(
         self, receiver: tir.Expr, recv_ty: tir.SpanType, index: tir.Expr
     ) -> tuple[int, int]:
-        """Lower `span[index]`, keeping `span_slot` in `self.live` for caller."""
-        span_slot = self.new_local("$span", recv_ty, "slot")
+        """Lower `span[index]`, leaving `span_slot` in `self.live` for caller."""
+        span_slot = self.new_local("$span", self.layout_of(recv_ty), "slot")
         self._lower_into(receiver, span_slot)
-        if self.diverged:
-            return self.new_addr(), span_slot
         self.live.append(span_slot)
         idx = self._lower_scalar(index)
-        if self.diverged:
-            return self.new_addr(), span_slot
-        self.emit(BoundsCheckDynamic(idx, span_slot))
-        slot_addr = self.new_addr()
-        self.emit(SlotAddr(slot_addr, span_slot))
+        limit = self.new_local("$len", self.layout_of(tir.USIZE), "scalar")
+        self.emit(LoadScalar(limit, span_slot, self.ptr_size))
+        self.emit(BoundsCheck(idx, limit))
         base = self.new_addr()
-        self.emit(LoadWord(base, slot_addr, 0))
+        self.emit(LoadScalar(base, span_slot, 0))
         stride = self.layout_of(recv_ty.element).stride
         if stride == 0:
             return base, span_slot
@@ -1264,134 +1244,44 @@ class FnLowerer:
         self.emit(IndexAddr(out, base, idx, stride))
         return out, span_slot
 
-    def _lower_rvalue_addr(self, expr: tir.Expr, ty: tir.Type, lay: Layout) -> int:
-        if lay.zero_size:
-            self._lower_dropped(expr)
-            addr = self.new_addr()
-            if not self.diverged:
-                self.emit(ConstScalar(addr, 0, tir.USIZE))
-            return addr
-        raw = self._const_bytes(expr, ty)
-        if raw is not None:
-            addr = self.new_addr()
-            self.emit(ConstAddr(addr, raw, lay.align))
-            return addr
-        tmp = self.new_local("$rval", ty, "slot")
-        self._lower_into(expr, tmp)
-        if self.diverged:
-            return self.new_addr()
-        self.track_if_owning(tmp)
-        addr = self.new_addr()
-        self.emit(SlotAddr(addr, tmp))
-        return addr
-
-    def _lower_field_read(
-        self, receiver: tir.Expr, index: int, field_ty: tir.Type, dst: int | None
-    ) -> None:
-        recv_ty = self.sub(receiver.type)
-        recv_lay = self.layout_of(recv_ty)
-        mark = len(self.live)
-        base = self._lower_rvalue_addr(receiver, recv_ty, recv_lay)
-        if self.diverged:
-            del self.live[mark:]
-            return
-        off = recv_lay.field_offsets[index]
-        if off == 0:
-            addr = base
-        else:
-            addr = self.new_addr()
-            self.emit(OffsetAddr(addr, base, off))
-        self._read_from_addr(field_ty, addr, dst)
-        self.pop_drops(mark)
-
-    def _lower_index_read(
-        self, receiver: tir.Expr, index: tir.Expr, elem_ty: tir.Type, dst: int | None
-    ) -> None:
-        recv_ty = self.sub(receiver.type)
-        assert isinstance(recv_ty, tir.ArrayType)
-        recv_lay = self.layout_of(recv_ty)
-        mark = len(self.live)
-        base = self._lower_rvalue_addr(receiver, recv_ty, recv_lay)
-        if self.diverged:
-            del self.live[mark:]
-            return
-        idx = self._lower_scalar(index)
-        if self.diverged:
-            del self.live[mark:]
-            return
-        self.emit(BoundsCheck(idx, recv_ty.length))
-        stride = self.layout_of(recv_ty.element).stride
-        if stride == 0:
-            addr = base
-        else:
-            addr = self.new_addr()
-            self.emit(IndexAddr(addr, base, idx, stride))
-        self._read_from_addr(elem_ty, addr, dst)
-        self.pop_drops(mark)
-
     def _try_arc_place(self, node: tir.Expr) -> tuple[int, int] | None:
         """If `node` is ARC-backed, return `(data_addr, ctrl)` with `ctrl` in `self.live`."""
         match node:
             case tir.Local(id=local_id) if local_id in self.escaped:
                 lid = self.tir_locals[local_id]
+                assert lid is not None
                 ctrl = self.new_arc(self.sub(node.type))
                 self.emit(RetainCtrl(ctrl, lid))
                 self.live.append(ctrl)
-                data = self.new_addr()
-                self.emit(ArcPayloadAddr(data, ctrl))
-                return data, ctrl
+                return self._as_addr(ctrl), ctrl
             case tir.Deref(operand=op) if self._is_strong_ptr(op.type):
-                op_ty = self.sub(op.type)
-                tmp = self.new_local("$ptr", op_ty, "slot")
+                tmp = self.new_local("$ptr", self.layout_of(self.sub(op.type)), "slot")
                 self._lower_into(op, tmp)
-                if self.diverged:
-                    return self.new_addr(), self.new_arc(self.sub(node.type))
                 data = self.new_addr()
                 ctrl = self.new_arc(self.sub(node.type))
-                self.emit(ExtractPtr(data, ctrl, tmp))
+                self.emit(ExtractCtrl(ctrl, tmp, self.ptr_size, dst_data=data))
                 self.live.append(ctrl)
                 return data, ctrl
-            case tir.PlaceField(receiver=r, index=index):
+            case tir.Field(receiver=r, tag=tag, index=index):
                 inner = self._try_arc_place(r)
                 if inner is None:
                     return None
-                if self.diverged:
-                    return inner
-                off = self.layout_of(self.sub(r.type)).field_offsets[index]
-                if off == 0:
-                    return inner
-                out = self.new_addr()
-                self.emit(OffsetAddr(out, inner[0], off))
-                return out, inner[1]
-            case tir.SpanIndex(receiver=r, index=index):
+                off = self.layout_of(self.sub(r.type)).case_offsets[tag][index]
+                return self._offset(inner[0], off), inner[1]
+            case tir.Index(receiver=r, index=index):
                 r_ty = self.sub(r.type)
-                assert isinstance(r_ty, tir.SpanType)
-                addr, span_slot = self._lower_span_index(r, r_ty, index)
-                if self.diverged:
-                    return addr, self.new_arc(self.sub(node.type))
-                self.consume_from_live(span_slot)
-                ctrl = self.new_arc(self.sub(node.type))
-                self.emit(ExtractSpanCtrl(ctrl, span_slot))
-                self.live.append(ctrl)
-                return addr, ctrl
-            case tir.PlaceIndex(receiver=r, index=index):
-                r_ty = self.sub(r.type)
+                if isinstance(r_ty, tir.SpanType):
+                    addr, span_slot = self._lower_span_index(r, r_ty, index)
+                    self.consume_from_live(span_slot)
+                    ctrl = self.new_arc(self.sub(node.type))
+                    self.emit(ExtractCtrl(ctrl, span_slot, self.ptr_size * 2))
+                    self.live.append(ctrl)
+                    return self._as_addr(addr), ctrl
                 assert isinstance(r_ty, tir.ArrayType)
                 inner = self._try_arc_place(r)
                 if inner is None:
                     return None
-                if self.diverged:
-                    return inner
-                idx = self._lower_scalar(index)
-                if self.diverged:
-                    return inner
-                self.emit(BoundsCheck(idx, r_ty.length))
-                stride = self.layout_of(r_ty.element).stride
-                if stride == 0:
-                    return inner
-                out = self.new_addr()
-                self.emit(IndexAddr(out, inner[0], idx, stride))
-                return out, inner[1]
+                return self._index_array(inner[0], r_ty, index), inner[1]
             case _:
                 return None
 
@@ -1404,76 +1294,27 @@ class FnLowerer:
         lay = self.layout_of(concrete)
         if lay.zero_size:
             self._lower_dropped(node)
-            if self.diverged:
-                return self.new_addr(), self.new_arc(concrete)
-            ctrl = self.new_arc(concrete)
-            self.emit(BoxArc(ctrl, None, concrete))
+            ctrl = self._box_into_arc("$ctrl", concrete, None)
         else:
             val = self.new_value_local("$box", concrete)
             self._lower_into(node, val)
-            if self.diverged:
-                return self.new_addr(), self.new_arc(concrete)
-            ctrl = self.new_arc(concrete)
-            self.emit(BoxArc(ctrl, val, concrete))
+            ctrl = self._box_into_arc("$ctrl", concrete, val)
         self.live.append(ctrl)
-        data = self.new_addr()
-        self.emit(ArcPayloadAddr(data, ctrl))
-        return data, ctrl
+        return self._as_addr(ctrl), ctrl
 
     def _is_strong_ptr(self, type_: tir.Type) -> bool:
         ty = self.sub(type_)
         return isinstance(ty, tir.PtrType) and ty.kind == "strong"
 
     def _lower_tag(self, subject: tir.Expr, dst: int) -> None:
-        subj_ty = self.sub(subject.type)
-        assert isinstance(subj_ty, tir.EnumType)
-        lay = self.layout_of(subj_ty)
+        lay = self.layout_of(self.sub(subject.type))
         if lay.tag_size == 0:
             self._lower_dropped(subject)
-            if not self.diverged:
-                self.emit(ConstScalar(dst, 0, tir.INT32))
+            self.emit(ConstScalar(dst, 0))
             return
-        mark = len(self.live)
-        addr = (
-            self._lower_place_addr(subject)
-            if tir.is_place(subject)
-            else self._lower_rvalue_addr(subject, subj_ty, lay)
-        )
-        if self.diverged:
-            del self.live[mark:]
-            return
-        self.emit(ReadTag(dst, addr))
-        self.pop_drops(mark)
-
-    def _lower_case_field(
-        self, subject: tir.Expr, tag: int, index: int, dst: int | None
-    ) -> None:
-        subj_ty = self.sub(subject.type)
-        assert isinstance(subj_ty, tir.EnumType)
-        lay = self.layout_of(subj_ty)
-        field_ty = next(fs for _, t, fs in tir.cases_of(subj_ty) if t == tag)[
-            index
-        ].type
-        if self.layout_of(field_ty).zero_size:
-            self._lower_dropped(subject)
-            return
-        mark = len(self.live)
-        base = (
-            self._lower_place_addr(subject)
-            if tir.is_place(subject)
-            else self._lower_rvalue_addr(subject, subj_ty, lay)
-        )
-        if self.diverged:
-            del self.live[mark:]
-            return
-        off = lay.case_offsets[tag][index]
-        if off == 0:
-            addr = base
-        else:
-            addr = self.new_addr()
-            self.emit(OffsetAddr(addr, base, off))
-        self._read_from_addr(field_ty, addr, dst)
-        self.pop_drops(mark)
+        with self.drop_scope():
+            addr = self._lower_addr(subject)
+            self.emit(LoadScalar(dst, addr, 0))
 
     def _lower_items(
         self,
@@ -1482,52 +1323,68 @@ class FnLowerer:
         items: Iterable[tuple[tir.Expr, tir.Type, int]],
     ) -> None:
         mark = len(self.live)
-        evaluated: list[tuple[int, int, tir.Type]] = []
-        for expr, item_ty, offset in items:
-            if self.layout_of(item_ty).zero_size:
-                self._lower_dropped(expr)
-                if self.diverged:
-                    del self.live[mark:]
-                    return
-                continue
-            val = self.new_value_local("$item", item_ty)
-            self._lower_into(expr, val)
-            if self.diverged:
-                del self.live[mark:]
-                return
-            self.track_if_owning(val)
-            evaluated.append((offset, val, item_ty))
+        evaluated: list[tuple[int, int]] = []
+        try:
+            for expr, item_ty, offset in items:
+                if self.layout_of(item_ty).zero_size:
+                    self._lower_dropped(expr)
+                    continue
+                val = self.new_value_local("$item", item_ty)
+                self._lower_into(expr, val)
+                self.track_if_owning(val)
+                evaluated.append((offset, val))
+        except Diverged:
+            del self.live[mark:]
+            raise
         del self.live[mark:]
         self.emit(Assemble(dst, tag, tuple(evaluated)))
 
-    def _lower_build(
+    def _lower_aggregate(
         self,
-        fields: tuple[tuple[int, tir.Expr], ...],
-        tag: int | None,
+        node: tir.Build | tir.Array,
         concrete: tir.Type,
         dst: int | None,
+        tag: int | None,
+        items: Iterable[tuple[tir.Expr, tir.Type, int]],
     ) -> None:
         lay = self.layout_of(concrete)
         if lay.zero_size:
-            for _, e in fields:
-                self._lower_dropped(e)
-                if self.diverged:
-                    return
+            for expr, _, _ in items:
+                self._lower_dropped(expr)
             return
         assert dst is not None
-        if isinstance(concrete, tir.EnumType):
-            assert tag is not None
-            declared = next(fs for _, t, fs in tir.cases_of(concrete) if t == tag)
-            offsets = lay.case_offsets[tag]
-            emit_tag = tag if lay.tag_size else None
-        else:
-            declared = tir.fields_of(concrete)
-            offsets = lay.field_offsets
-            emit_tag = None
-        self._lower_items(
+        raw = self._const_bytes(node, concrete)
+        if raw is not None:
+            self.emit(InitBytes(dst, raw, lay.align))
+            return
+        self._lower_items(dst, tag, items)
+
+    def _lower_build(
+        self, node: tir.Build, concrete: tir.Type, dst: int | None
+    ) -> None:
+        assert isinstance(concrete, tir.DataType)
+        lay = self.layout_of(concrete)
+        declared = tir.case_fields_of(concrete, node.tag)
+        offsets = lay.case_offsets[node.tag]
+        self._lower_aggregate(
+            node,
+            concrete,
             dst,
-            emit_tag,
-            ((expr, declared[idx].type, offsets[idx]) for idx, expr in fields),
+            node.tag if lay.tag_size else None,
+            ((expr, declared[idx].type, offsets[idx]) for idx, expr in node.fields),
+        )
+
+    def _lower_array(
+        self, node: tir.Array, concrete: tir.Type, dst: int | None
+    ) -> None:
+        assert isinstance(concrete, tir.ArrayType)
+        stride = self.layout_of(concrete.element).stride
+        self._lower_aggregate(
+            node,
+            concrete,
+            dst,
+            None,
+            ((e, concrete.element, i * stride) for i, e in enumerate(node.elements)),
         )
 
     def _const_bytes(self, expr: tir.Expr, concrete: tir.Type) -> bytes | None:
@@ -1535,7 +1392,7 @@ class FnLowerer:
         if lay.has_arc:
             return None
         match expr:
-            case tir.Unit():
+            case tir.Const(value=None):
                 return b""
             case tir.Const(value=value) if not isinstance(value, bytes):
                 assert isinstance(concrete, tir.PrimitiveType)
@@ -1555,19 +1412,13 @@ class FnLowerer:
                     if pad:
                         buf.extend(pad)
                 return bytes(buf)
-            case tir.Build(fields=fields, tag=tag):
+            case tir.Build(tag=tag, fields=fields):
+                assert isinstance(concrete, tir.DataType)
                 buf = bytearray(lay.size)
-                if isinstance(concrete, tir.EnumType):
-                    assert tag is not None
-                    if lay.tag_size:
-                        struct.pack_into("<I", buf, 0, tag)
-                    declared = next(
-                        fs for _, t, fs in tir.cases_of(concrete) if t == tag
-                    )
-                    offsets = lay.case_offsets[tag]
-                else:
-                    declared = tir.fields_of(concrete)
-                    offsets = lay.field_offsets
+                if lay.tag_size:
+                    struct.pack_into("<I", buf, 0, tag)
+                declared = tir.case_fields_of(concrete, tag)
+                offsets = lay.case_offsets[tag]
                 for idx, field_expr in fields:
                     raw = self._const_bytes(field_expr, declared[idx].type)
                     if raw is None:
@@ -1577,29 +1428,6 @@ class FnLowerer:
                 return bytes(buf)
             case _:
                 return None
-
-    def _lower_array(
-        self, node: tir.Array, concrete: tir.Type, dst: int | None
-    ) -> None:
-        assert isinstance(concrete, tir.ArrayType)
-        lay = self.layout_of(concrete)
-        if lay.zero_size:
-            for e in node.elements:
-                self._lower_dropped(e)
-                if self.diverged:
-                    return
-            return
-        assert dst is not None
-        raw = self._const_bytes(node, concrete)
-        if raw is not None:
-            self.emit(InitBytes(dst, raw, lay.align))
-            return
-        stride = self.layout_of(concrete.element).stride
-        self._lower_items(
-            dst,
-            None,
-            ((e, concrete.element, i * stride) for i, e in enumerate(node.elements)),
-        )
 
     def _lower_call(self, node: tir.Call | tir.TraitCall, dst: int | None) -> None:
         method_args = tuple(self.sub(a) for a in node.method_args)
@@ -1612,55 +1440,160 @@ class FnLowerer:
         else:
             receiver_ty = self.sub(node.receiver_type)
             impl, impl_args = tir.resolve_trait_impl(
-                self.lowerer.program.impls, node.trait, receiver_ty
+                self.lowerer.program.impls_by_trait, node.trait, receiver_ty
             )
             method = impl.methods.get(node.method) or node.trait.methods[node.method]
+
+        match method.body:
+            case tir.PrimUnary(op=op):
+                assert node.receiver is not None and dst is not None
+                val = self._lower_scalar(node.receiver)
+                self.emit(Unary(dst, op, val))
+                return
+            case tir.PrimBinary(op=op):
+                assert node.receiver is not None and dst is not None
+                lhs = self._lower_scalar(node.receiver)
+                rhs = self._lower_scalar(node.arguments[0])
+                self.emit(Binary(dst, op, lhs, rhs))
+                return
+            case tir.PrimConst(value=value):
+                assert dst is not None
+                if node.receiver is not None:
+                    self._lower_dropped(node.receiver)
+                for arg in node.arguments:
+                    self._lower_dropped(arg)
+                self.emit(ConstScalar(dst, value))
+                return
+            case tir.IntrinsicLink(link_name=link_name):
+                self._lower_intrinsic(link_name, method_args, node, dst)
+                return
+            case _:
+                pass
+
         callee = self.lowerer.request(
             Spec(method, impl, receiver_ty, impl_args, method_args)
         )
-        is_extern = method.body is None
-        borrow_mark = len(self.live)
-        arg_ids: list[int] = []
-        if isinstance(node.receiver, tir.RawAddrOf):
-            raw_addr = self._lower_place_addr(node.receiver.target)
-            if self.diverged:
-                del self.live[borrow_mark:]
-                return
-            arg_ids.append(raw_addr)
-            remaining = node.arguments
-        else:
-            remaining = (
-                (node.receiver, *node.arguments)
-                if node.receiver is not None
-                else node.arguments
-            )
-        arg_mark = len(self.live)
-        for arg in remaining:
-            arg_ty = self.sub(arg.type)
-            if self.layout_of(arg_ty).zero_size:
-                self._lower_dropped(arg)
-                if self.diverged:
-                    del self.live[borrow_mark:]
-                    return
-                continue
-            val = self.new_value_local("$arg", arg_ty)
-            self._lower_into(arg, val)
-            if self.diverged:
-                del self.live[borrow_mark:]
-                return
-            self.track_if_owning(val)
-            arg_ids.append(val)
+        is_extern = isinstance(method.body, tir.ExternLink)
+        self._emit_call(callee, node, dst, borrow_args=is_extern)
 
-        if not is_extern:
-            del self.live[arg_mark:]
+    def _lower_intrinsic(
+        self,
+        link_name: str,
+        method_args: tuple[tir.Type, ...],
+        node: tir.Call | tir.TraitCall,
+        dst: int | None,
+    ) -> None:
+        all_args = (
+            (node.receiver, *node.arguments)
+            if node.receiver is not None
+            else node.arguments
+        )
+        match link_name:
+            case "size_of":
+                assert dst is not None
+                self.emit(ConstScalar(dst, self.layout_of(method_args[0]).size))
+                return
+            case "align_of":
+                assert dst is not None
+                self.emit(ConstScalar(dst, self.layout_of(method_args[0]).align))
+                return
+            case "bytes_type_id":
+                assert dst is not None
+                self.emit(ConstScalar(dst, self.lowerer.intern_type_name("[]UInt8")))
+                return
+            case "span_type_id":
+                assert dst is not None
+                name = tir.describe(tir.SpanType(method_args[0]), qualified=True)
+                self.emit(ConstScalar(dst, self.lowerer.intern_type_name(name)))
+                return
+            case "span_drop_fn":
+                assert dst is not None
+                elem_lay = self.layout_of(method_args[0])
+                if elem_lay.arc is None:
+                    self.emit(ConstScalar(dst, 0))
+                    return
+                span_drop = (elem_lay.align, elem_lay.stride, elem_lay.arc)
+                key: object = ("span_drop_fn", span_drop)
+                callee = self.lowerer.request_intrinsic(
+                    key,
+                    f"__intrinsic.span_drop_fn.{len(self.lowerer.intrinsics)}",
+                    "span_drop_fn",
+                    (),
+                    "i32",
+                    span_drop=span_drop,
+                )
+                self.emit(Call(dst, callee, ()))
+                return
+            case "trap":
+                self.emit(Unreachable())
+                raise Diverged
+            case "id":
+                assert dst is not None
+                self._lower_into(all_args[0], dst)
+                return
+            case "word0" | "word1" | "word2":
+                assert dst is not None
+                word_off = int(link_name[-1]) * self.ptr_size
+                with self.drop_scope():
+                    addr = self._lower_addr(all_args[0])
+                    self.emit(LoadScalar(dst, addr, word_off))
+                return
+            case _:
+                pass
 
         res_ty = self.sub(node.type)
-        self.emit(Call(dst, callee, tuple(arg_ids), is_extern, res_ty))
-        if res_ty == tir.NEVER:
-            del self.live[borrow_mark:]
-            self.diverged = True
-        else:
-            self.pop_drops(borrow_mark)
+        res_lay = self.layout_of(res_ty)
+        wasm_params: tuple[ValType, ...] = tuple(
+            lay.scalar if lay.scalar is not None else self.lowerer.ptr_vt
+            for a in all_args
+            if not (lay := self.layout_of(self.sub(a.type))).zero_size
+        )
+        key = (link_name, wasm_params, res_lay.scalar, res_lay.is_aggregate)
+        callee = self.lowerer.request_intrinsic(
+            key,
+            f"__intrinsic.{link_name}",
+            link_name,
+            wasm_params,
+            res_lay.scalar,
+            returns_aggregate=res_lay.is_aggregate,
+        )
+        self._emit_call(callee, node, dst, borrow_args=False)
+
+    def _emit_call(
+        self,
+        callee: str,
+        node: tir.Call | tir.TraitCall,
+        dst: int | None,
+        *,
+        borrow_args: bool,
+    ) -> None:
+        with self.drop_scope():
+            arg_ids: list[int] = []
+            if isinstance(node.receiver, tir.RawAddrOf):
+                raw_addr = self._as_addr(self._lower_addr(node.receiver.target))
+                arg_ids.append(raw_addr)
+                remaining = node.arguments
+            else:
+                remaining = (
+                    (node.receiver, *node.arguments)
+                    if node.receiver is not None
+                    else node.arguments
+                )
+            arg_mark = len(self.live)
+            for arg in remaining:
+                arg_ty = self.sub(arg.type)
+                if self.layout_of(arg_ty).zero_size:
+                    self._lower_dropped(arg)
+                    continue
+                val = self.new_value_local("$arg", arg_ty)
+                self._lower_into(arg, val)
+                self.track_if_owning(val)
+                arg_ids.append(val)
+            if not borrow_args:
+                del self.live[arg_mark:]
+            self.emit(Call(dst, callee, tuple(arg_ids)))
+            if self.sub(node.type) == tir.NEVER:
+                raise Diverged
 
 
 #
@@ -1668,14 +1601,16 @@ class FnLowerer:
 #
 
 
-def verify_function(fn: Function, layouts: Mapping[tir.Type, Layout]) -> None:
+def verify_function(
+    fn: Function,
+    borrow_callees: frozenset[str],
+    never_callees: frozenset[str],
+) -> None:
     """Verify every path balances ARC retains, moves, and drops with zero leaks."""
 
     def is_owning(lid: int) -> bool:
         decl = fn.locals[lid]
-        return decl.storage == "arc" or (
-            decl.storage == "slot" and layouts[decl.type].has_arc
-        )
+        return decl.storage == "arc" or (decl.storage == "slot" and decl.layout.has_arc)
 
     def check_id(lid: int) -> None:
         if not (0 <= lid < len(fn.locals)):
@@ -1708,6 +1643,13 @@ def verify_function(fn: Function, layouts: Mapping[tir.Type, Layout]) -> None:
                 f"MIR verify ({fn.name}): read of unowned local {lid} at {where}"
             )
 
+    def require_addr(owned: set[int], lid: int, where: str) -> None:
+        require_live(owned, lid, where)
+        if fn.locals[lid].storage not in ("addr", "slot", "arc"):
+            raise InternalError(
+                f"MIR verify ({fn.name}): non-address local {lid} at {where}"
+            )
+
     def walk(
         stmts: tuple[Stmt, ...],
         owned: set[int],
@@ -1718,51 +1660,41 @@ def verify_function(fn: Function, layouts: Mapping[tir.Type, Layout]) -> None:
             match stmt:
                 case ConstScalar(dst=dst) | ConstAddr(dst=dst):
                     check_id(dst)
-                case ConstBytes(dst=dst):
-                    own(owned, dst, "ConstBytes")
                 case InitBytes(dst=dst):
                     own(owned, dst, "InitBytes")
-                case CopyScalar(dst=dst, src=src):
+                case (
+                    CopyScalar(dst=dst, src=src)
+                    | Unary(dst=dst, operand=src)
+                    | Convert(dst=dst, operand=src)
+                ):
                     check_id(dst)
                     check_id(src)
-                case Unary(dst=dst, operand=op) | Convert(dst=dst, operand=op):
-                    check_id(dst)
-                    check_id(op)
                 case Binary(dst=dst, left=left, right=right):
                     check_id(dst)
                     check_id(left)
                     check_id(right)
-                case SlotAddr(dst=dst, slot=slot):
+                case OffsetAddr(dst=dst, base=base):
                     check_id(dst)
-                    require_live(owned, slot, "SlotAddr")
-                case ArcPayloadAddr(dst=dst, ctrl=ctrl):
-                    check_id(dst)
-                    require_live(owned, ctrl, "ArcPayloadAddr")
-                case OffsetAddr(dst=dst, base=base) | LoadWord(dst=dst, base=base):
-                    check_id(dst)
-                    check_id(base)
+                    require_addr(owned, base, "OffsetAddr")
                 case IndexAddr(dst=dst, base=base, index=idx):
                     check_id(dst)
-                    check_id(base)
+                    require_addr(owned, base, "IndexAddr")
                     check_id(idx)
-                case BoundsCheck(index=idx):
+                case BoundsCheck(index=idx, limit=limit, const_limit=const_limit):
                     check_id(idx)
-                case BoundsCheckDynamic(index=idx, span_slot=span):
-                    check_id(idx)
-                    require_live(owned, span, "BoundsCheckDynamic")
-                case LoadScalar(dst=dst, addr=addr) | ReadTag(dst=dst, addr=addr):
+                    if not const_limit:
+                        check_id(limit)
+                case LoadScalar(dst=dst, addr=addr):
                     check_id(dst)
-                    check_id(addr)
+                    require_addr(owned, addr, "LoadScalar")
                 case StoreScalar(addr=addr, src=src):
-                    check_id(addr)
+                    require_addr(owned, addr, "StoreScalar")
                     check_id(src)
                 case CloneMem(dst=dst, src=src):
-                    check_id(src)
+                    require_addr(owned, src, "CloneMem")
                     own(owned, dst, "CloneMem")
-                case MoveToRet(src=src):
-                    consume(owned, src, "MoveToRet")
                 case OverwriteMem(dst_addr=dst_addr, src=src):
-                    check_id(dst_addr)
+                    require_addr(owned, dst_addr, "OverwriteMem")
                     consume(owned, src, "OverwriteMem")
                 case BoxArc(dst_ctrl=dst_ctrl, src=src):
                     if src is not None:
@@ -1771,40 +1703,33 @@ def verify_function(fn: Function, layouts: Mapping[tir.Type, Layout]) -> None:
                 case RetainCtrl(dst_ctrl=dst_ctrl, src_ctrl=src_ctrl):
                     require_live(owned, src_ctrl, "RetainCtrl")
                     own(owned, dst_ctrl, "RetainCtrl")
-                case ExtractPtr(dst_data=dst_data, dst_ctrl=dst_ctrl, src_ptr=src_ptr):
-                    check_id(dst_data)
-                    consume(owned, src_ptr, "ExtractPtr")
-                    own(owned, dst_ctrl, "ExtractPtr")
-                case ExtractSpanCtrl(dst_ctrl=dst_ctrl, src_span=src_span):
-                    consume(owned, src_span, "ExtractSpanCtrl")
-                    own(owned, dst_ctrl, "ExtractSpanCtrl")
-                case MakePtr(dst=dst, data=data, ctrl=ctrl):
-                    check_id(data)
-                    consume(owned, ctrl, "MakePtr")
-                    own(owned, dst, "MakePtr")
-                case MakeSpan(dst=dst, data=data, length=length, ctrl=ctrl):
-                    check_id(data)
-                    check_id(length)
-                    consume(owned, ctrl, "MakeSpan")
-                    own(owned, dst, "MakeSpan")
-                case MakeZeroSpan(dst=dst):
-                    own(owned, dst, "MakeZeroSpan")
+                case ExtractCtrl(dst_ctrl=dst_ctrl, src=src, dst_data=dst_data):
+                    if dst_data is not None:
+                        check_id(dst_data)
+                    consume(owned, src, "ExtractCtrl")
+                    own(owned, dst_ctrl, "ExtractCtrl")
+                case MakeFatPtr(dst=dst, data=data, ctrl=ctrl, length=length):
+                    if data is not None:
+                        check_id(data)
+                    if length is not None:
+                        check_id(length)
+                    if ctrl is not None:
+                        consume(owned, ctrl, "MakeFatPtr")
+                    own(owned, dst, "MakeFatPtr")
                 case Assemble(dst=dst, fields=fields):
-                    for _, val, _ in fields:
+                    for _, val in fields:
                         consume(owned, val, "Assemble")
                     own(owned, dst, "Assemble")
-                case DropVal(slot=slot):
-                    consume(owned, slot, "DropVal")
-                case DropCtrl(ctrl=ctrl):
-                    consume(owned, ctrl, "DropCtrl")
-                case Call(dst=dst, args=args, is_extern=is_extern, result_type=res_ty):
-                    if is_extern:
+                case Drop(local=local):
+                    consume(owned, local, "Drop")
+                case Call(dst=dst, callee=callee, args=args):
+                    if callee in borrow_callees:
                         for a in args:
                             require_live(owned, a, "Call(extern)")
                     else:
                         for a in args:
                             consume(owned, a, "Call")
-                    if res_ty == tir.NEVER:
+                    if callee in never_callees:
                         return True, owned
                     if dst is not None:
                         own(owned, dst, "Call")
@@ -1876,39 +1801,25 @@ def verify_function(fn: Function, layouts: Mapping[tir.Type, Layout]) -> None:
 
 
 #
-# Shared layout tables and constants
+# ARC plan helpers and shared layout tables
 #
 
 
 SPECIALIZATION_LIMIT = 128
-
 ARC_HEADER_SIZE = 16
 
-# (prelude_struct, method_name, wasm_export)
-RUNTIME_FUNCS: tuple[tuple[str, str, str | None], ...] = (
-    ("prelude.heap.Heap", "alloc", None),
-    ("prelude.heap.Heap", "free", None),
-    ("prelude.arc.Arc", "alloc", None),
-    ("prelude.arc.Arc", "retain_strong", None),
-    ("prelude.arc.Arc", "retain_weak", None),
-    ("prelude.arc.Arc", "release_weak", None),
-    ("prelude.arc.Arc", "release_strong", None),
-    ("prelude.arc.Arc", "bytes_new", "volute_bytes_new"),
-)
-
-# (valtype, size_and_align, load_op, store_op)
-PRIMS: Mapping[vocab.PrimitiveType, tuple[ValType, int, bytes, bytes]] = {
-    "Bool": ("i32", 1, b"\x2d\x00\x00", b"\x3a\x00\x00"),
-    "UInt8": ("i32", 1, b"\x2d\x00\x00", b"\x3a\x00\x00"),
-    "Int8": ("i32", 1, b"\x2c\x00\x00", b"\x3a\x00\x00"),
-    "UInt16": ("i32", 2, b"\x2f\x01\x00", b"\x3b\x01\x00"),
-    "Int16": ("i32", 2, b"\x2e\x01\x00", b"\x3b\x01\x00"),
-    "Int32": ("i32", 4, b"\x28\x02\x00", b"\x36\x02\x00"),
-    "UInt32": ("i32", 4, b"\x28\x02\x00", b"\x36\x02\x00"),
-    "Float32": ("f32", 4, b"\x2a\x02\x00", b"\x38\x02\x00"),
-    "Int64": ("i64", 8, b"\x29\x03\x00", b"\x37\x03\x00"),
-    "UInt64": ("i64", 8, b"\x29\x03\x00", b"\x37\x03\x00"),
-    "Float64": ("f64", 8, b"\x2b\x03\x00", b"\x39\x03\x00"),
+PRIM_LAYOUT: Mapping[vocab.PrimitiveType, tuple[ValType, int]] = {
+    "Bool": ("i32", 1),
+    "UInt8": ("i32", 1),
+    "Int8": ("i32", 1),
+    "UInt16": ("i32", 2),
+    "Int16": ("i32", 2),
+    "Int32": ("i32", 4),
+    "UInt32": ("i32", 4),
+    "Float32": ("f32", 4),
+    "Int64": ("i64", 8),
+    "UInt64": ("i64", 8),
+    "Float64": ("f64", 8),
 }
 
 PRIM_PACK: Mapping[vocab.PrimitiveType, str] = {
@@ -1926,12 +1837,10 @@ PRIM_PACK: Mapping[vocab.PrimitiveType, str] = {
 }
 
 
-def prim_spec(
-    name: vocab.PrimitiveType, arch: vocab.Arch
-) -> tuple[ValType, int, bytes, bytes]:
+def prim_layout(name: vocab.PrimitiveType, arch: vocab.Arch) -> tuple[ValType, int]:
     if name == "USize":
-        return PRIMS["UInt64" if arch == "wasm64" else "UInt32"]
-    return PRIMS[name]
+        return ("i64", 8) if arch == "wasm64" else ("i32", 4)
+    return PRIM_LAYOUT[name]
 
 
 def prim_pack(name: vocab.PrimitiveType, arch: vocab.Arch) -> str:
@@ -1942,3 +1851,47 @@ def prim_pack(name: vocab.PrimitiveType, arch: vocab.Arch) -> str:
 
 def align_up(offset: int, align: int) -> int:
     return (offset + align - 1) & ~(align - 1)
+
+
+def append_arc_field(
+    items: list[tuple[int, ArcPlan]], offset: int, plan: ArcPlan
+) -> None:
+    match plan:
+        case ArcWord(offset=inner, weak=weak):
+            items.append((0, ArcWord(offset + inner, weak=weak)))
+        case ArcFields(fields=sub):
+            for sub_off, sub_plan in sub:
+                append_arc_field(items, offset + sub_off, sub_plan)
+        case _:
+            items.append((offset, plan))
+
+
+def collapse_arc_fields(items: list[tuple[int, ArcPlan]]) -> ArcPlan | None:
+    if not items:
+        return None
+    if len(items) == 1 and items[0][0] == 0:
+        return items[0][1]
+    return ArcFields(tuple(items))
+
+
+def arc_plan_kinds(plan: ArcPlan) -> tuple[bool, bool]:
+    """Return `(has_strong, has_weak)` for an `ArcPlan`."""
+    match plan:
+        case ArcWord(weak=weak):
+            return (not weak, weak)
+        case ArcFields(fields=fields):
+            s = w = False
+            for _, sub in fields:
+                sub_s, sub_w = arc_plan_kinds(sub)
+                s = s or sub_s
+                w = w or sub_w
+            return s, w
+        case ArcArray(element=elem):
+            return arc_plan_kinds(elem)
+        case ArcCases(cases=cases):
+            s = w = False
+            for _, sub in cases:
+                sub_s, sub_w = arc_plan_kinds(sub)
+                s = s or sub_s
+                w = w or sub_w
+            return s, w

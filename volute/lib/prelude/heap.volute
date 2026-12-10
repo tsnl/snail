@@ -3,14 +3,14 @@
 export { Mem, Ptr, Heap }
 
 import {
-  prelude.core { Any, PartialEq, Eq }
+  prelude.core { PartialEq, Eq }
 }
 
 # Low-level memory intrinsics.
 struct Mem
-  intrinsic def size_of<T: Any>() noa -> USize from "size_of"
+  intrinsic def size_of<T>() noa -> USize from "size_of"
 
-  intrinsic def align_of<T: Any>() noa -> USize from "align_of"
+  intrinsic def align_of<T>() noa -> USize from "align_of"
 
   intrinsic def copy(dst: USize, src: USize, n: USize) noa from "mem_copy"
 
@@ -18,19 +18,19 @@ struct Mem
 
 # Raw pointer construction.
 struct Ptr
-  intrinsic def from_addr<T: Any>(addr: USize) noa -> *T from "id"
+  intrinsic def from_addr<T>(addr: USize) noa -> *T from "id"
 
-for<T: Any>
+for<T>
 impl *T =
   intrinsic def addr(self) noa -> USize from "id"
 
   def offset(self, count: Int64) noa -> *T = Ptr::from_addr<T>(self.addr() + USize(count) * Mem::size_of<T>())
 
-for<T: Any>
+for<T>
 impl *T: PartialEq =
   def eq(self, other: *T) noa -> Bool = self.addr() == other.addr()
 
-for<T: Any>
+for<T>
 impl *T: Eq
 
 # Coalescing free-list heap allocator over linear memory with power-of-two alignment.
@@ -65,7 +65,7 @@ struct Heap
     var hdr = Heap::hdr_size();
     if ((blk + hdr) & (eff_align - 1)) == 0 then 0 else (((blk + Heap::min_blk() + hdr) + (eff_align - 1)) & ~(eff_align - 1)) - hdr - blk
 
-  def alloc(payload_size: USize, align: USize, type_id: UInt32) noa -> USize =
+  def alloc(payload_size: USize, align: USize, type_id: UInt32) -> USize =
     var hdr = Heap::hdr_size();
     var min_blk = Heap::min_blk();
     var eff_align: USize = if align < hdr then hdr else align;

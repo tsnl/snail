@@ -1,6 +1,6 @@
 """Source locations shared by the AST and diagnostics."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 __all__ = ["Cursor", "File", "Loc", "Span"]
@@ -19,6 +19,9 @@ class Loc:
     def as_link(self) -> str:
         """Return path:line:column, using one-based display coordinates."""
         return f"{self.source.path}:{self.span.beg.line + 1}:{self.span.beg.column + 1}"
+
+    def __repr__(self) -> str:
+        return f"Loc({self.as_link()})"
 
 
 #
@@ -46,4 +49,4 @@ class Cursor:
 @dataclass(frozen=True)
 class File:
     path: Path
-    text: str
+    text: str = field(repr=False)

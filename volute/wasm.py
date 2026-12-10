@@ -1,17 +1,17 @@
-"""Encode a verified `mir.Program` directly into a Wasm32 or Wasm64 linear-memory `.wasm` binary.
+"""Encode a verified `mir.Program` directly into a Wasm32 or Wasm64 `.wasm` binary.
 
-All monomorphization, layout calculation, zero-size erasure, place addressing,
-and ARC lifetime placement are already settled and statically verified in
-`mir.py`. This module only emits Wasm bytecode, drop/retain glue, externref
-thunks, and binary module sections.
+All monomorphization, layout calculation, ARC plans, extern ABI resolution,
+zero-size erasure, place addressing, and ARC lifetime placement are settled in
+`mir.py`. This module does not import `tir`; it only encodes Wasm bytecode,
+ARC glue, externref thunks, liveness-colored shadow frames, and binary sections.
 """
 
 import struct
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-from . import mir, tir, vocab
+from . import mir, vocab
 from .excepts import InternalError
 
 __all__ = ["emit"]
@@ -110,6 +110,20 @@ class CodeBuf:
         self.code.extend(
             bytes((self.arch.ptr_store_op, self.arch.ptr_align_log2)) + uleb(offset)
         )
+
+    def load_prim(self, prim: vocab.PrimitiveType, offset: int = 0) -> None:
+        if prim == "USize":
+            self.load_ptr(offset)
+            return
+        load_op, _, align_log2 = PRIM_MEM[prim]
+        self.code.extend(bytes((load_op, align_log2)) + uleb(offset))
+
+    def store_prim(self, prim: vocab.PrimitiveType, offset: int = 0) -> None:
+        if prim == "USize":
+            self.store_ptr(offset)
+            return
+        _, store_op, align_log2 = PRIM_MEM[prim]
+        self.code.extend(bytes((store_op, align_log2)) + uleb(offset))
 
     def i32_const(self, value: int) -> None:
         n = value & 0xFFFFFFFF
@@ -221,16 +235,9 @@ class CodeBuf:
         for i, val in enumerate(vals):
             self.store_ptr_at(base, val, i * self.arch.ptr_size)
 
-    def store_ptr_const_words(self, base: int, *vals: int) -> None:
-        for i, val in enumerate(vals):
-            self.store_ptr_const(base, val, i * self.arch.ptr_size)
-
-    def load_i32_at(self, base: int, offset: int = 0) -> None:
+    def load_i32_into(self, dst: int, base: int, offset: int = 0) -> None:
         self.local_get(base)
         self.load_i32(offset)
-
-    def load_i32_into(self, dst: int, base: int, offset: int = 0) -> None:
-        self.load_i32_at(base, offset)
         self.local_set(dst)
 
     def store_i32_const(self, base: int, val: int, offset: int = 0) -> None:
@@ -238,10 +245,14 @@ class CodeBuf:
         self.i32_const(val)
         self.store_i32(offset)
 
-    def add_ptr_const(self, dst: int, base: int, delta: int) -> None:
+    def push_ptr_offset(self, base: int, offset: int = 0) -> None:
         self.local_get(base)
-        self.ptr_const(delta)
-        self.op(self.arch.ptr_add)
+        if offset != 0:
+            self.ptr_const(offset)
+            self.op(self.arch.ptr_add)
+
+    def add_ptr_const(self, dst: int, base: int, delta: int) -> None:
+        self.push_ptr_offset(base, delta)
         self.local_set(dst)
 
     def add_i32_const(self, dst: int, base: int, delta: int) -> None:
@@ -253,14 +264,6 @@ class CodeBuf:
     def call_local(self, name: str, arg: int) -> None:
         self.local_get(arg)
         self.call(name)
-
-    def copy_mem(self, dst: int, src: int, size: int) -> None:
-        if size == 0:
-            return
-        self.local_get(dst)
-        self.local_get(src)
-        self.ptr_const(size)
-        self.mem_copy()
 
     def trap_if(self) -> None:
         self.if_()
@@ -284,31 +287,41 @@ class Emitter:
     program: mir.Program
     data_buf: bytearray = field(default_factory=bytearray)
     data_index: dict[tuple[int, bytes], int] = field(default_factory=dict)
-    type_ids: dict[str, int] = field(default_factory=dict)
-    type_names: list[str] = field(default_factory=list)
-    arc_helpers: dict[tuple[tir.Type, bool], str] = field(default_factory=dict)
-    drop_fns: dict[tir.Type, int] = field(default_factory=dict)
-    span_drop_fns: dict[tir.Type, int] = field(default_factory=dict)
+    arc_helpers: dict[tuple[mir.ArcPlan, bool], str] = field(default_factory=dict)
+    drop_fns: dict[mir.ArcPlan, int] = field(default_factory=dict)
+    span_drop_fns: dict[tuple[int, int, mir.ArcPlan], int] = field(default_factory=dict)
     drop_table: list[str] = field(default_factory=list)
-    extern_drop_idx: int | None = None
     has_extern_box: bool = False
     imports: list[CompiledFunc] = field(default_factory=list)
     defined: list[CompiledFunc] = field(default_factory=list)
+    callee_sigs: dict[str, tuple[bool, bool]] = field(default_factory=dict)
 
     @property
     def arch(self) -> ArchSpec:
         return ARCHS[self.program.arch]
 
-    def layout_of(self, type_: tir.Type) -> mir.Layout:
-        return self.program.layouts[type_]
-
     def encode(self) -> bytes:
+        for fn in self.program.functions:
+            self.callee_sigs[fn.name] = (
+                fn.ret_slot is not None,
+                fn.result_scalar is not None,
+            )
+        for intr in self.program.intrinsics:
+            self.callee_sigs[intr.name] = (
+                intr.returns_aggregate,
+                intr.result is not None,
+            )
+        for ext in self.program.externs:
+            self.callee_sigs[ext.name] = (
+                ext.returns_aggregate,
+                isinstance(ext.result, mir.ExternDirect),
+            )
         for intr in self.program.intrinsics:
             self._emit_intrinsic(intr)
         for ext in self.program.externs:
             self._emit_extern(ext)
         for fn in self.program.functions:
-            self._emit_function(fn)
+            self.defined.append(FnEncoder(emitter=self, fn=fn).encode())
         self._emit_global_exports()
         return self._encode_module()
 
@@ -325,12 +338,6 @@ class Emitter:
             self.data_buf.extend(content)
         return self.data_index[key]
 
-    def type_id(self, name: str) -> int:
-        if name not in self.type_ids:
-            self.type_ids[name] = len(self.type_names)
-            self.type_names.append(name)
-        return self.type_ids[name]
-
     def _emit_global_exports(self) -> None:
         for name, global_idx in (
             ("volute_heap_base", GLOBAL_HEAP_BASE),
@@ -344,137 +351,191 @@ class Emitter:
                 CompiledFunc(name, (), self.arch.ptr, (), b.finish(), export=name)
             )
 
-    def _wasm_signature(
-        self, param_types: tuple[tir.Type, ...], res_ty: tir.Type
-    ) -> tuple[tuple[mir.ValType, ...], mir.ValType | None]:
-        res_lay = self.layout_of(res_ty)
-        params: list[mir.ValType] = [self.arch.ptr] if res_lay.is_aggregate else []
-        for p_ty in param_types:
-            p_lay = self.layout_of(p_ty)
-            if not p_lay.zero_size:
-                params.append(p_lay.scalar or self.arch.ptr)
-        return tuple(params), res_lay.scalar
-
     def _emit_intrinsic(self, intr: mir.IntrinsicFunc) -> None:
-        params, res = self._wasm_signature(intr.param_types, intr.result_type)
+        params = (
+            (self.arch.ptr, *intr.params) if intr.returns_aggregate else intr.params
+        )
         match intr.link_name:
-            case "bytes_type_id":
-                body = b"\x41" + sleb(self.type_id("[]UInt8")) + b"\x0b"
-            case "size_of":
-                body = (
-                    bytes((self.arch.ptr_const_op,))
-                    + sleb(self.layout_of(intr.type_args[0]).size)
-                    + b"\x0b"
-                )
-            case "align_of":
-                body = (
-                    bytes((self.arch.ptr_const_op,))
-                    + sleb(self.layout_of(intr.type_args[0]).align)
-                    + b"\x0b"
-                )
             case "span_drop_fn":
-                idx = self.span_drop_fn_index(intr.type_args[0])
-                body = b"\x41" + sleb(idx) + b"\x0b"
-            case "span_type_id":
-                name = tir.describe(tir.SpanType(intr.type_args[0]), qualified=True)
-                body = b"\x41" + sleb(self.type_id(name)) + b"\x0b"
-            case "word0" | "word1" | "word2":
-                b = CodeBuf(self.arch)
-                b.local_get(0)
-                b.load_ptr(int(intr.link_name[-1]) * self.arch.ptr_size)
-                b.end()
-                body = b"".join(p for p in b.finish() if isinstance(p, bytes))
+                assert intr.span_drop is not None
+                idx = self.span_drop_fn_index(*intr.span_drop)
+                parts: tuple[bytes | str, ...] = (b"\x41" + sleb(idx) + b"\x0b",)
             case "store2":
                 b = CodeBuf(self.arch)
                 b.store_ptr_words(0, 1, 2)
                 b.end()
-                body = b"".join(p for p in b.finish() if isinstance(p, bytes))
+                parts = b.finish()
             case "store3":
                 b = CodeBuf(self.arch)
                 b.store_ptr_words(0, 1, 2, 3)
                 b.end()
-                body = b"".join(p for p in b.finish() if isinstance(p, bytes))
+                parts = b.finish()
             case _:
-                body = INTRINSICS[intr.link_name]
-        self.defined.append(CompiledFunc(intr.name, params, res, (), (body,)))
+                parts = (INTRINSICS[intr.link_name],)
+        self.defined.append(CompiledFunc(intr.name, params, intr.result, (), parts))
 
     def _emit_extern(self, ext: mir.ExternFunc) -> None:
-        params, res = self._wasm_signature(ext.param_types, ext.result_type)
-        if (
-            any(tir.is_extern_struct(p) for p in ext.param_types)
-            or tir.is_extern_struct(ext.result_type)
-            or tir.extern_option_inner(ext.result_type) is not None
-        ):
-            self._emit_extern_thunk(ext, params, res)
-        else:
-            self.imports.append(
-                CompiledFunc(ext.name, params, res, link_name=ext.link_name)
+        params: list[mir.ValType] = [self.arch.ptr] if ext.returns_aggregate else []
+        for abi in ext.params:
+            params.append(
+                abi.valtype if isinstance(abi, mir.ExternDirect) else self.arch.ptr
             )
+        res = ext.result.valtype if isinstance(ext.result, mir.ExternDirect) else None
+        needs_thunk = any(
+            not isinstance(p, mir.ExternDirect) for p in ext.params
+        ) or isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef)
+        if not needs_thunk:
+            self.imports.append(
+                CompiledFunc(ext.name, tuple(params), res, link_name=ext.link_name)
+            )
+            return
+        self._emit_extern_thunk(ext, tuple(params), res)
 
-    def _emit_function(self, fn: mir.Function) -> None:
-        enc = FnEncoder(emitter=self, fn=fn)
-        compiled = enc.encode()
-        self.defined.append(compiled)
+    def _emit_extern_thunk(
+        self,
+        ext: mir.ExternFunc,
+        params: tuple[mir.ValType, ...],
+        res: mir.ValType | None,
+    ) -> None:
+        returns_ref = isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef)
+        pass_ret_ptr = ext.returns_aggregate and not returns_ref
+        raw_params: list[mir.ValType] = [self.arch.ptr] if pass_ret_ptr else []
+        for abi in ext.params:
+            raw_params.append(
+                abi.valtype if isinstance(abi, mir.ExternDirect) else "externref"
+            )
+        raw_result: mir.ValType | None = "externref" if returns_ref else res
+        raw_name = f"__extern_import.{ext.name}"
+        self.imports.append(
+            CompiledFunc(
+                raw_name, tuple(raw_params), raw_result, link_name=ext.link_name
+            )
+        )
 
-    def arc_helper(self, type_: tir.Type, *, retain: bool) -> str:
-        """Emit and cache `__retain.<T>(ptr)` or `__drop.<T>(ptr)`."""
-        key = (type_, retain)
+        b = CodeBuf(self.arch)
+        extra_locals: list[mir.ValType] = []
+        if pass_ret_ptr:
+            b.local_get(0)
+        start_idx = 1 if ext.returns_aggregate else 0
+        for offset, abi in enumerate(ext.params):
+            p_idx = start_idx + offset
+            match abi:
+                case mir.ExternDirect():
+                    b.local_get(p_idx)
+                case mir.ExternRef():
+                    b.local_get(p_idx)
+                    b.load_ptr(0)
+                    b.load_i32(mir.ARC_HEADER_SIZE)
+                    b.table_get(TABLE_EXTERN)
+                case mir.ExternOptionRef(val_offset=val_off):
+                    b.local_get(p_idx)
+                    b.load_i32(0)
+                    b.if_("externref")
+                    b.local_get(p_idx)
+                    b.load_ptr(val_off)
+                    b.load_i32(mir.ARC_HEADER_SIZE)
+                    b.table_get(TABLE_EXTERN)
+                    b.else_()
+                    b.ref_null_extern()
+                    b.end()
+        b.call(raw_name)
+        match ext.result:
+            case mir.ExternRef(type_id=type_id):
+                box_fn = self._ensure_extern_box()
+                ref_loc = len(params)
+                extra_locals.append("externref")
+                b.local_tee(ref_loc)
+                b.ref_is_null()
+                b.trap_if()
+                b.local_get(0)
+                b.local_get(ref_loc)
+                b.i32_const(type_id)
+                b.call(box_fn)
+                b.store_ptr(0)
+            case mir.ExternOptionRef(type_id=type_id, val_offset=val_off):
+                box_fn = self._ensure_extern_box()
+                ref_loc = len(params)
+                extra_locals.append("externref")
+                b.local_tee(ref_loc)
+                b.ref_is_null()
+                b.if_()
+                b.store_i32_const(0, 0, 0)
+                b.else_()
+                b.store_i32_const(0, 1, 0)
+                b.local_get(0)
+                b.local_get(ref_loc)
+                b.i32_const(type_id)
+                b.call(box_fn)
+                b.store_ptr(val_off)
+                b.end()
+            case _:
+                pass
+        b.end()
+        self.defined.append(
+            CompiledFunc(ext.name, params, res, tuple(extra_locals), b.finish())
+        )
+
+    def arc_helper(self, plan: mir.ArcPlan, *, retain: bool) -> str:
+        """Emit and cache `__retain.<n>(ptr)` or `__drop.<n>(ptr)` by structural `ArcPlan`."""
+        key = (plan, retain)
         if key in self.arc_helpers:
             return self.arc_helpers[key]
         prefix = "__retain" if retain else "__drop"
-        fn_name = f"{prefix}.{tir.describe(type_, qualified=True)}"
+        fn_name = f"{prefix}.{len(self.arc_helpers)}"
         self.arc_helpers[key] = fn_name
         buf = CodeBuf(self.arch)
         extra: list[mir.ValType] = []
-        emit_arc_body(self, buf, extra, 1, type_, 0, retain=retain)
+        emit_arc_body(self, buf, extra, 1, plan, 0, retain=retain)
         buf.end()
         self.defined.append(
             CompiledFunc(fn_name, (self.arch.ptr,), None, tuple(extra), buf.finish())
         )
         return fn_name
 
-    def drop_fn_index(self, type_: tir.Type) -> int:
-        """Return table index of `drop(ptr)` for `type_`, or 0 if no inner ARC."""
-        if not self.layout_of(type_).has_arc:
+    def drop_fn_index(self, plan: mir.ArcPlan | None) -> int:
+        """Return table index of `drop(ptr)` for `plan`, or 0 if no inner ARC."""
+        if plan is None:
             return 0
-        if type_ in self.drop_fns:
-            return self.drop_fns[type_]
+        if plan in self.drop_fns:
+            return self.drop_fns[plan]
         idx = len(self.drop_table) + 1
-        self.drop_fns[type_] = idx
-        self.drop_table.append(self.arc_helper(type_, retain=False))
+        self.drop_fns[plan] = idx
+        self.drop_table.append(self.arc_helper(plan, retain=False))
         return idx
 
-    def span_drop_fn_index(self, elem_ty: tir.Type) -> int:
-        """Return table index of `__drop_span.<T>(base)`, or 0 if `T` has no ARC."""
-        elem_lay = self.layout_of(elem_ty)
-        if not elem_lay.has_arc:
-            return 0
-        if elem_ty in self.span_drop_fns:
-            return self.span_drop_fns[elem_ty]
-        fn_name = f"__drop_span.{tir.describe(elem_ty, qualified=True)}"
+    def span_drop_fn_index(
+        self, elem_align: int, elem_stride: int, elem_plan: mir.ArcPlan
+    ) -> int:
+        """Return table index of `__drop_span.<n>(base)`."""
+        key = (elem_align, elem_stride, elem_plan)
+        if key in self.span_drop_fns:
+            return self.span_drop_fns[key]
+        fn_name = f"__drop_span.{len(self.span_drop_fns)}"
         idx = len(self.drop_table) + 1
-        self.span_drop_fns[elem_ty] = idx
+        self.span_drop_fns[key] = idx
         self.drop_table.append(fn_name)
         buf = CodeBuf(self.arch)
-        extra: list[mir.ValType] = [self.arch.ptr, self.arch.ptr, self.arch.ptr]
-        # param 0 = base; local 1 = count, local 2 = idx, local 3 = cur
-        prefix = max(self.arch.ptr_size, elem_lay.align)
-        buf.load_ptr_into(1, 0, 0)
-        buf.ptr_const(0)
-        buf.local_set(2)
-        buf.add_ptr_const(3, 0, prefix)
-        buf.block()
-        buf.loop()
-        buf.local_get(2)
-        buf.local_get(1)
-        buf.op(self.arch.ptr_ge_u)
-        buf.br_if(1)
-        emit_arc_op(self, buf, elem_ty, 3, retain=False)
-        buf.add_ptr_const(3, 3, elem_lay.stride)
-        buf.add_ptr_const(2, 2, 1)
-        buf.br(0)
-        buf.end()
-        buf.end()
+        extra: list[mir.ValType] = []
+
+        def alloc(vt: mir.ValType) -> int:
+            loc = 1 + len(extra)
+            extra.append(vt)
+            return loc
+
+        count_loc = alloc(self.arch.ptr)
+        prefix = max(self.arch.ptr_size, elem_align)
+        buf.load_ptr_into(count_loc, 0, 0)
+        emit_arc_loop(
+            self,
+            buf,
+            alloc,
+            base=0,
+            start_offset=prefix,
+            push_count=lambda: buf.local_get(count_loc),
+            stride=elem_stride,
+            element=elem_plan,
+            retain=False,
+        )
         buf.end()
         self.defined.append(
             CompiledFunc(fn_name, (self.arch.ptr,), None, tuple(extra), buf.finish())
@@ -486,7 +547,6 @@ class Emitter:
             return FN_EXTERN_BOX
         self.has_extern_box = True
         drop_idx = len(self.drop_table) + 1
-        self.extern_drop_idx = drop_idx
         self.drop_table.append(FN_EXTERN_DROP)
 
         d = CodeBuf(self.arch)
@@ -586,86 +646,10 @@ class Emitter:
         )
         return FN_EXTERN_BOX
 
-    def _emit_extern_thunk(
-        self,
-        ext: mir.ExternFunc,
-        params: tuple[mir.ValType, ...],
-        res: mir.ValType | None,
-    ) -> None:
-        res_ty = ext.result_type
-        res_lay = self.layout_of(res_ty)
-        opt_inner = tir.extern_option_inner(res_ty)
-        returns_ref = tir.is_extern_struct(res_ty) or opt_inner is not None
-        pass_ret_ptr = res_lay.is_aggregate and not returns_ref
-        param_entries: list[tuple[tir.Type, int]] = []
-        idx = 1 if res_lay.is_aggregate else 0
-        for p_ty in ext.param_types:
-            if not self.layout_of(p_ty).zero_size:
-                param_entries.append((p_ty, idx))
-                idx += 1
-
-        raw_params: list[mir.ValType] = [self.arch.ptr] if pass_ret_ptr else []
-        for p_ty, _ in param_entries:
-            raw_params.append(
-                "externref"
-                if tir.is_extern_struct(p_ty)
-                else (self.layout_of(p_ty).scalar or self.arch.ptr)
-            )
-        raw_result: mir.ValType | None = "externref" if returns_ref else res
-        raw_name = f"__extern_import.{ext.name}"
-        self.imports.append(
-            CompiledFunc(
-                raw_name, tuple(raw_params), raw_result, link_name=ext.link_name
-            )
-        )
-
-        b = CodeBuf(self.arch)
-        extra_locals: list[mir.ValType] = []
-        if pass_ret_ptr:
-            b.local_get(0)
-        for p_ty, p_idx in param_entries:
-            if tir.is_extern_struct(p_ty):
-                b.local_get(p_idx)
-                b.load_ptr(0)
-                b.load_i32(mir.ARC_HEADER_SIZE)
-                b.table_get(TABLE_EXTERN)
-            else:
-                b.local_get(p_idx)
-        b.call(raw_name)
-        if returns_ref:
-            box_fn = self._ensure_extern_box()
-            ref_loc = len(params)
-            extra_locals.append("externref")
-            b.local_tee(ref_loc)
-            b.ref_is_null()
-            if opt_inner is not None:
-                val_off = res_lay.case_offsets[1][0]
-                b.if_()
-                b.store_i32_const(0, 0, 0)
-                b.else_()
-                b.store_i32_const(0, 1, 0)
-                b.local_get(0)
-                b.local_get(ref_loc)
-                b.i32_const(self.type_id(tir.describe(opt_inner, qualified=True)))
-                b.call(box_fn)
-                b.store_ptr(val_off)
-                b.end()
-            else:
-                b.trap_if()
-                b.local_get(0)
-                b.local_get(ref_loc)
-                b.i32_const(self.type_id(tir.describe(res_ty, qualified=True)))
-                b.call(box_fn)
-                b.store_ptr(0)
-        b.end()
-        self.defined.append(
-            CompiledFunc(ext.name, params, res, tuple(extra_locals), b.finish())
-        )
-
     def _encode_module(self) -> bytes:
         name_ptrs = [
             (self.constant(raw), len(raw))
-            for n in self.type_names
+            for n in self.program.type_names
             for raw in (n.encode("utf-8"),)
         ]
         pad = mir.align_up(DATA_START + len(self.data_buf), 4) - (
@@ -684,7 +668,6 @@ class Emitter:
         all_funcs = (*self.imports, *self.defined)
         func_index = {f.name: i for i, f in enumerate(all_funcs)}
 
-        # Signature 0 is always `(ptr) -> ()` for drop_fn `call_indirect`.
         drop_sig: tuple[tuple[mir.ValType, ...], mir.ValType | None] = (
             (self.arch.ptr,),
             None,
@@ -792,7 +775,7 @@ class Emitter:
 
 
 #
-# Straight-line MIR function encoder (`mir.Function -> CompiledFunc`)
+# Straight-line MIR function encoder with liveness-colored shadow stack frames
 #
 
 
@@ -803,7 +786,7 @@ class FnEncoder:
     wasm_locals: dict[int, int] = field(default_factory=dict)
     param_types: list[mir.ValType] = field(default_factory=list)
     extra_locals: list[mir.ValType] = field(default_factory=list)
-    slot_offsets: list[tuple[int, int]] = field(default_factory=list)
+    slot_offsets: dict[int, int] = field(default_factory=dict)
     frame_size: int = 0
     fp_local: int | None = None
     buf: CodeBuf = field(init=False)
@@ -816,13 +799,25 @@ class FnEncoder:
     def arch(self) -> ArchSpec:
         return self.emitter.arch
 
-    def layout_of(self, ty: tir.Type) -> mir.Layout:
-        return self.emitter.layout_of(ty)
-
     def alloc_extra(self, vt: mir.ValType) -> int:
         idx = len(self.param_types) + len(self.extra_locals)
         self.extra_locals.append(vt)
         return idx
+
+    def _mem_base(self, lid: int, extra: int = 0) -> tuple[int, int]:
+        """Return `(wasm_base_local, total_byte_offset)` for a `slot`, `arc`, or `addr`."""
+        if lid in self.slot_offsets:
+            assert self.fp_local is not None
+            return self.fp_local, self.slot_offsets[lid] + extra
+        decl = self.fn.locals[lid]
+        if decl.storage == "arc":
+            header = max(mir.ARC_HEADER_SIZE, decl.layout.align)
+            return self.wasm_locals[lid], header + extra
+        return self.wasm_locals[lid], extra
+
+    def _push_addr(self, lid: int, extra: int = 0) -> None:
+        base, off = self._mem_base(lid, extra)
+        self.buf.push_ptr_offset(base, off)
 
     def encode(self) -> CompiledFunc:
         param_set = set(self.fn.param_locals)
@@ -831,54 +826,42 @@ class FnEncoder:
             self.param_types.append(self.arch.ptr)
         for pid in self.fn.param_locals:
             decl = self.fn.locals[pid]
-            lay = self.layout_of(decl.type)
             self.wasm_locals[pid] = len(self.param_types)
-            self.param_types.append(lay.scalar or self.arch.ptr)
+            self.param_types.append(decl.layout.scalar or self.arch.ptr)
+
+        self.slot_offsets, self.frame_size = assign_frame_slots(self.fn, param_set)
+        if self.frame_size > 0:
+            self.fp_local = self.alloc_extra(self.arch.ptr)
 
         for decl in self.fn.locals:
             if decl.id in param_set or decl.id == self.fn.ret_slot:
                 continue
             match decl.storage:
-                case "zero":
-                    pass
                 case "scalar":
-                    vt = self.layout_of(decl.type).scalar
-                    assert vt is not None
-                    self.wasm_locals[decl.id] = self.alloc_extra(vt)
+                    assert decl.layout.scalar is not None
+                    self.wasm_locals[decl.id] = self.alloc_extra(decl.layout.scalar)
                 case "addr" | "arc":
                     self.wasm_locals[decl.id] = self.alloc_extra(self.arch.ptr)
                 case "slot":
-                    lay = self.layout_of(decl.type)
-                    if self.fp_local is None:
-                        self.fp_local = self.alloc_extra(self.arch.ptr)
-                    offset = mir.align_up(self.frame_size, lay.align)
-                    self.frame_size = offset + lay.size
-                    wloc = self.alloc_extra(self.arch.ptr)
-                    self.wasm_locals[decl.id] = wloc
-                    self.slot_offsets.append((wloc, offset))
+                    pass
 
         self._emit_stmts(self.fn.body)
-        res_lay = self.layout_of(self.fn.result_type)
-        parts = self._finalize_frame(res_lay.scalar)
+        parts = self._finalize_frame()
         return CompiledFunc(
             name=self.fn.name,
             params=tuple(self.param_types),
-            result=res_lay.scalar,
+            result=self.fn.result_scalar,
             extra_locals=tuple(self.extra_locals),
             parts=parts,
             export=self.fn.export,
         )
 
-    def _finalize_frame(
-        self, wasm_result: mir.ValType | None
-    ) -> tuple[bytes | str, ...]:
-        if self.frame_size == 0 or self.fp_local is None:
-            self.buf.end()
-            return self.buf.finish()
-        aligned = mir.align_up(self.frame_size, 16)
+    def _finalize_frame(self) -> tuple[bytes | str, ...]:
         self.buf.end()
         body = self.buf.finish()
-
+        if self.frame_size == 0 or self.fp_local is None:
+            return body
+        aligned = mir.align_up(self.frame_size, 16)
         pro = CodeBuf(self.arch)
         pro.global_get(GLOBAL_SP)
         pro.ptr_const(aligned)
@@ -889,21 +872,13 @@ class FnEncoder:
         pro.global_get(GLOBAL_STACK_BASE)
         pro.op(self.arch.ptr_lt_u)
         pro.trap_if()
-        for wloc, offset in self.slot_offsets:
-            if offset == 0:
-                pro.local_get(self.fp_local)
-                pro.local_set(wloc)
-            else:
-                pro.add_ptr_const(wloc, self.fp_local, offset)
         return (*pro.finish(), *body)
 
     def _emit_restore_sp(self) -> None:
         if self.frame_size == 0 or self.fp_local is None:
             return
         aligned = mir.align_up(self.frame_size, 16)
-        self.buf.local_get(self.fp_local)
-        self.buf.ptr_const(aligned)
-        self.buf.op(self.arch.ptr_add)
+        self.buf.push_ptr_offset(self.fp_local, aligned)
         self.buf.global_set(GLOBAL_SP)
 
     def _emit_stmts(self, stmts: tuple[mir.Stmt, ...]) -> None:
@@ -912,22 +887,19 @@ class FnEncoder:
 
     def _emit_stmt(self, stmt: mir.Stmt) -> None:
         w = self.wasm_locals
+        locs = self.fn.locals
         match stmt:
-            case mir.ConstScalar(dst=dst, value=value, type=ty):
-                self.buf.const(
-                    mir.prim_spec(ty.name, self.emitter.program.arch)[0],
-                    int(value) if isinstance(value, bool) else value,
-                )
+            case mir.ConstScalar(dst=dst, value=value):
+                vt = locs[dst].layout.scalar
+                assert vt is not None
+                self.buf.const(vt, int(value) if isinstance(value, bool) else value)
                 self.buf.local_set(w[dst])
-            case mir.ConstBytes(dst=dst, content=content):
-                addr = self.emitter.constant(content) if content else 0
-                self.buf.store_ptr_const_words(w[dst], addr, len(content), 0)
             case mir.ConstAddr(dst=dst, content=content, align=align):
                 addr = self.emitter.constant(content, align=align)
                 self.buf.ptr_const(addr)
                 self.buf.local_set(w[dst])
             case mir.InitBytes(dst=dst, content=content, align=align):
-                self.buf.local_get(w[dst])
+                self._push_addr(dst)
                 if not any(content):
                     self.buf.i32_const(0)
                     self.buf.ptr_const(len(content))
@@ -940,131 +912,165 @@ class FnEncoder:
             case mir.CopyScalar(dst=dst, src=src):
                 self.buf.local_get(w[src])
                 self.buf.local_set(w[dst])
-            case mir.Unary(dst=dst, op=op, prim=prim, operand=op_id):
-                self._emit_unary(op, prim, w[op_id])
+            case mir.Unary(dst=dst, op=op, operand=op_id):
+                lay = locs[op_id].layout
+                assert lay.prim is not None and lay.scalar is not None
+                self._emit_unary(op, lay.prim, lay.scalar, w[op_id])
                 self.buf.local_set(w[dst])
-            case mir.Binary(dst=dst, op=op, prim=prim, left=left, right=right):
-                self._emit_binary(op, prim, w[left], w[right])
+            case mir.Binary(dst=dst, op=op, left=left, right=right):
+                lay = locs[left].layout
+                assert lay.prim is not None and lay.scalar is not None
+                self._emit_binary(op, lay.prim, lay.scalar, w[left], w[right])
                 self.buf.local_set(w[dst])
-            case mir.Convert(dst=dst, src_prim=src_p, dst_prim=dst_p, operand=op_id):
-                self._emit_convert(src_p, dst_p, w[op_id])
+            case mir.Convert(dst=dst, operand=op_id):
+                src_lay = locs[op_id].layout
+                dst_lay = locs[dst].layout
+                assert (
+                    src_lay.prim is not None
+                    and src_lay.scalar is not None
+                    and dst_lay.prim is not None
+                    and dst_lay.scalar is not None
+                )
+                self._emit_convert(
+                    src_lay.prim, src_lay.scalar, dst_lay.prim, dst_lay.scalar, w[op_id]
+                )
                 self.buf.local_set(w[dst])
-            case mir.SlotAddr(dst=dst, slot=slot):
-                self.buf.local_get(w[slot])
-                self.buf.local_set(w[dst])
-            case mir.ArcPayloadAddr(dst=dst, ctrl=ctrl):
-                lay = self.layout_of(self.fn.locals[ctrl].type)
-                header = max(mir.ARC_HEADER_SIZE, lay.align)
-                self.buf.add_ptr_const(w[dst], w[ctrl], header)
             case mir.OffsetAddr(dst=dst, base=base, offset=offset):
-                self.buf.add_ptr_const(w[dst], w[base], offset)
+                self._push_addr(base, offset)
+                self.buf.local_set(w[dst])
             case mir.IndexAddr(dst=dst, base=base, index=idx, stride=stride):
-                self.buf.local_get(w[base])
+                self._push_addr(base)
                 self.buf.local_get(w[idx])
                 if stride != 1:
                     self.buf.ptr_const(stride)
                     self.buf.op(self.arch.ptr_mul)
                 self.buf.op(self.arch.ptr_add)
                 self.buf.local_set(w[dst])
-            case mir.BoundsCheck(index=idx, length=length):
+            case mir.BoundsCheck(index=idx, limit=limit, const_limit=const_limit):
                 self.buf.local_get(w[idx])
-                self.buf.ptr_const(length)
+                if const_limit:
+                    self.buf.ptr_const(limit)
+                else:
+                    self.buf.local_get(w[limit])
                 self.buf.op(self.arch.ptr_ge_u)
                 self.buf.trap_if()
-            case mir.BoundsCheckDynamic(index=idx, span_slot=span):
-                self.buf.local_get(w[idx])
-                self.buf.load_ptr_at(w[span], self.arch.ptr_size)
-                self.buf.op(self.arch.ptr_ge_u)
-                self.buf.trap_if()
-            case mir.LoadWord(dst=dst, base=base, offset=offset):
-                self.buf.load_ptr_into(w[dst], w[base], offset)
-            case mir.LoadScalar(dst=dst, addr=addr, type=ty):
-                self.buf.local_get(w[addr])
-                self._load_scalar(ty)
+            case mir.LoadScalar(dst=dst, addr=addr, offset=offset):
+                prim = locs[dst].layout.prim
+                assert prim is not None
+                base, off = self._mem_base(addr, offset)
+                self.buf.local_get(base)
+                self.buf.load_prim(prim, off)
                 self.buf.local_set(w[dst])
-            case mir.StoreScalar(addr=addr, src=src, type=ty):
-                self.buf.local_get(w[addr])
+            case mir.StoreScalar(addr=addr, src=src, offset=offset):
+                prim = locs[src].layout.prim
+                assert prim is not None
+                base, off = self._mem_base(addr, offset)
+                self.buf.local_get(base)
                 self.buf.local_get(w[src])
-                self._store_scalar(ty)
-            case mir.ReadTag(dst=dst, addr=addr):
-                self.buf.load_i32_into(w[dst], w[addr], 0)
-            case mir.CloneMem(dst=dst, src=src, type=ty):
-                lay = self.layout_of(ty)
-                self.buf.copy_mem(w[dst], w[src], lay.size)
-                emit_arc_op(self.emitter, self.buf, ty, w[dst], retain=True)
-            case mir.MoveToRet(src=src, type=ty):
-                assert self.fn.ret_slot is not None
-                self.buf.copy_mem(w[self.fn.ret_slot], w[src], self.layout_of(ty).size)
-            case mir.OverwriteMem(dst_addr=dst_addr, src=src, type=ty):
-                emit_arc_op(self.emitter, self.buf, ty, w[dst_addr], retain=False)
-                self.buf.copy_mem(w[dst_addr], w[src], self.layout_of(ty).size)
-            case mir.BoxArc(dst_ctrl=dst_ctrl, src=src, type=ty):
-                lay = self.layout_of(ty)
+                self.buf.store_prim(prim, off)
+            case mir.CloneMem(dst=dst, src=src):
+                lay = locs[dst].layout
+                if lay.size > 0:
+                    self._push_addr(dst)
+                    self._push_addr(src)
+                    self.buf.ptr_const(lay.size)
+                    self.buf.mem_copy()
+                if lay.arc is not None:
+                    base, off = self._mem_base(dst)
+                    emit_arc_op(self.emitter, self.buf, lay.arc, base, off, retain=True)
+            case mir.OverwriteMem(dst_addr=dst_addr, src=src):
+                lay = locs[src].layout
+                if lay.arc is not None:
+                    base, off = self._mem_base(dst_addr)
+                    emit_arc_op(
+                        self.emitter, self.buf, lay.arc, base, off, retain=False
+                    )
+                if lay.size > 0:
+                    self._push_addr(dst_addr)
+                    self._push_addr(src)
+                    self.buf.ptr_const(lay.size)
+                    self.buf.mem_copy()
+            case mir.BoxArc(dst_ctrl=dst_ctrl, src=src, type_id=type_id):
+                lay = locs[dst_ctrl].layout
                 self.buf.ptr_const(lay.size)
                 self.buf.ptr_const(lay.align)
-                self.buf.i32_const(self.emitter.drop_fn_index(ty))
-                self.buf.i32_const(
-                    self.emitter.type_id(tir.describe(ty, qualified=True))
-                )
+                self.buf.i32_const(self.emitter.drop_fn_index(lay.arc))
+                self.buf.i32_const(type_id)
                 self.buf.call(FN_ARC_ALLOC)
                 self.buf.local_set(w[dst_ctrl])
                 if src is not None:
                     header = max(mir.ARC_HEADER_SIZE, lay.align)
-                    payload = self.alloc_extra(self.arch.ptr)
-                    self.buf.add_ptr_const(payload, w[dst_ctrl], header)
-                    if lay.scalar is not None:
-                        self.buf.local_get(payload)
+                    if lay.prim is not None:
+                        self.buf.local_get(w[dst_ctrl])
                         self.buf.local_get(w[src])
-                        self._store_scalar(ty)
-                    else:
-                        self.buf.copy_mem(payload, w[src], lay.size)
+                        self.buf.store_prim(lay.prim, header)
+                    elif lay.size > 0:
+                        self.buf.push_ptr_offset(w[dst_ctrl], header)
+                        self._push_addr(src)
+                        self.buf.ptr_const(lay.size)
+                        self.buf.mem_copy()
             case mir.RetainCtrl(dst_ctrl=dst_ctrl, src_ctrl=src_ctrl):
                 self.buf.local_get(w[src_ctrl])
                 self.buf.local_tee(w[dst_ctrl])
                 self.buf.call(FN_ARC_RETAIN_STRONG)
-            case mir.ExtractPtr(dst_data=dst_data, dst_ctrl=dst_ctrl, src_ptr=src_ptr):
-                self.buf.load_ptr_into(w[dst_data], w[src_ptr], 0)
-                self.buf.load_ptr_into(w[dst_ctrl], w[src_ptr], self.arch.ptr_size)
-            case mir.ExtractSpanCtrl(dst_ctrl=dst_ctrl, src_span=src_span):
-                self.buf.load_ptr_into(w[dst_ctrl], w[src_span], self.arch.ptr_size * 2)
-            case mir.MakePtr(dst=dst, data=data, ctrl=ctrl):
-                self.buf.store_ptr_words(w[dst], w[data], w[ctrl])
-            case mir.MakeSpan(dst=dst, data=data, length=length, ctrl=ctrl):
-                self.buf.store_ptr_words(w[dst], w[data], w[length], w[ctrl])
-            case mir.MakeZeroSpan(dst=dst, length=length):
-                self.buf.store_ptr_const_words(w[dst], 0, length, 0)
+            case mir.ExtractCtrl(
+                dst_ctrl=dst_ctrl, src=src, offset=offset, dst_data=dst_data
+            ):
+                base, off = self._mem_base(src)
+                if dst_data is not None:
+                    self.buf.load_ptr_into(w[dst_data], base, off)
+                self.buf.load_ptr_into(w[dst_ctrl], base, off + offset)
+            case mir.MakeFatPtr(dst=dst, data=data, ctrl=ctrl, length=length):
+                base, off = self._mem_base(dst)
+                if data is not None:
+                    self.buf.store_ptr_at(base, w[data], off)
+                else:
+                    self.buf.store_ptr_const(base, 0, off)
+                ctrl_off = off + self.arch.ptr_size
+                if length is not None:
+                    self.buf.store_ptr_at(base, w[length], ctrl_off)
+                    ctrl_off += self.arch.ptr_size
+                if ctrl is not None:
+                    self.buf.store_ptr_at(base, w[ctrl], ctrl_off)
+                else:
+                    self.buf.store_ptr_const(base, 0, ctrl_off)
             case mir.Assemble(dst=dst, tag=tag, fields=fields):
+                base, off = self._mem_base(dst)
                 if tag is not None:
-                    self.buf.store_i32_const(w[dst], tag, 0)
-                tmp_addr: int | None = None
-                for offset, val, fty in fields:
-                    flay = self.layout_of(fty)
-                    if offset == 0:
-                        target = w[dst]
-                    else:
-                        if tmp_addr is None:
-                            tmp_addr = self.alloc_extra(self.arch.ptr)
-                        self.buf.add_ptr_const(tmp_addr, w[dst], offset)
-                        target = tmp_addr
-                    if flay.scalar is not None:
-                        self.buf.local_get(target)
+                    self.buf.store_i32_const(base, tag, off)
+                for f_off, val in fields:
+                    flay = locs[val].layout
+                    if flay.prim is not None:
+                        self.buf.local_get(base)
                         self.buf.local_get(w[val])
-                        self._store_scalar(fty)
-                    else:
-                        self.buf.copy_mem(target, w[val], flay.size)
-            case mir.DropVal(slot=slot, type=ty):
-                emit_arc_op(self.emitter, self.buf, ty, w[slot], retain=False)
-            case mir.DropCtrl(ctrl=ctrl):
-                self.buf.call_local(FN_ARC_RELEASE_STRONG, w[ctrl])
-            case mir.Call(dst=dst, callee=callee, args=args, result_type=res_ty):
-                res_lay = self.layout_of(res_ty)
-                if res_lay.is_aggregate:
+                        self.buf.store_prim(flay.prim, off + f_off)
+                    elif flay.size > 0:
+                        self._push_addr(dst, f_off)
+                        self._push_addr(val)
+                        self.buf.ptr_const(flay.size)
+                        self.buf.mem_copy()
+            case mir.Drop(local=local):
+                decl = locs[local]
+                if decl.storage == "arc":
+                    self.buf.call_local(FN_ARC_RELEASE_STRONG, w[local])
+                else:
+                    assert decl.layout.arc is not None
+                    base, off = self._mem_base(local)
+                    emit_arc_op(
+                        self.emitter, self.buf, decl.layout.arc, base, off, retain=False
+                    )
+            case mir.Call(dst=dst, callee=callee, args=args):
+                ret_agg, has_scalar = self.emitter.callee_sigs[callee]
+                if ret_agg:
                     assert dst is not None
-                    self.buf.local_get(w[dst])
+                    self._push_addr(dst)
                 for a in args:
-                    self.buf.local_get(w[a])
+                    if locs[a].storage == "slot":
+                        self._push_addr(a)
+                    else:
+                        self.buf.local_get(w[a])
                 self.buf.call(callee)
-                if res_lay.scalar is not None:
+                if has_scalar:
                     if dst is not None:
                         self.buf.local_set(w[dst])
                     else:
@@ -1111,27 +1117,14 @@ class FnEncoder:
         )
         self.buf.br(depth)
 
-    def _load_scalar(self, type_: tir.Type) -> None:
-        if isinstance(type_, tir.PtrType):
-            self.buf.load_ptr(0)
-            return
-        assert isinstance(type_, tir.PrimitiveType)
-        self.buf.raw(mir.prim_spec(type_.name, self.emitter.program.arch)[2])
-
-    def _store_scalar(self, type_: tir.Type) -> None:
-        if isinstance(type_, tir.PtrType):
-            self.buf.store_ptr(0)
-            return
-        assert isinstance(type_, tir.PrimitiveType)
-        self.buf.raw(mir.prim_spec(type_.name, self.emitter.program.arch)[3])
-
     def _emit_unary(
-        self, op: vocab.UnaryOperator, prim: vocab.PrimitiveType, op_loc: int
+        self,
+        op: vocab.UnaryOperator,
+        prim: vocab.PrimitiveType,
+        v: mir.ValType,
+        op_loc: int,
     ) -> None:
-        v = mir.prim_spec(prim, self.emitter.program.arch)[0]
         match op:
-            case "+":
-                self.buf.local_get(op_loc)
             case "-" if prim in vocab.FLOATS:
                 self.buf.local_get(op_loc)
                 self.buf.op(0x8C if v == "f32" else 0x9A)
@@ -1148,17 +1141,15 @@ class FnEncoder:
             case "!":
                 self.buf.local_get(op_loc)
                 self.buf.op(OP_I32_EQZ)
-            case _:
-                raise InternalError(f"unexpected unary op {op}")
 
     def _emit_binary(
         self,
         op: vocab.BinaryOperator,
         prim: vocab.PrimitiveType,
+        v: mir.ValType,
         left_loc: int,
         right_loc: int,
     ) -> None:
-        v = mir.prim_spec(prim, self.emitter.program.arch)[0]
         signed = prim in vocab.SIGNED
         self.buf.local_get(left_loc)
         self.buf.local_get(right_loc)
@@ -1177,13 +1168,16 @@ class FnEncoder:
             self.buf.local_get(held)
 
     def _emit_convert(
-        self, src: vocab.PrimitiveType, dst: vocab.PrimitiveType, op_loc: int
+        self,
+        src: vocab.PrimitiveType,
+        s: mir.ValType,
+        dst: vocab.PrimitiveType,
+        v: mir.ValType,
+        op_loc: int,
     ) -> None:
         self.buf.local_get(op_loc)
         if src == dst:
             return
-        arch = self.emitter.program.arch
-        s, v = mir.prim_spec(src, arch)[0], mir.prim_spec(dst, arch)[0]
         from_u, to_u = src in vocab.UNSIGNED, dst in vocab.UNSIGNED
         match src in vocab.FLOATS, dst in vocab.FLOATS:
             case False, False if s == v:
@@ -1221,38 +1215,177 @@ class FnEncoder:
 
 
 #
-# ARC retain / drop glue helpers
+# Liveness-colored shadow stack slot allocator
+#
+
+
+def assign_frame_slots(
+    fn: mir.Function, param_set: set[int]
+) -> tuple[dict[int, int], int]:
+    """Pack non-overlapping `"slot"` locals into a minimal aligned shadow frame."""
+    frame_slots = {
+        d.id for d in fn.locals if d.storage == "slot" and d.id not in param_set
+    }
+    if not frame_slots:
+        return {}, 0
+
+    first: dict[int, int] = {}
+    last: dict[int, int] = {}
+    alias: dict[int, int] = {}
+    pos = 0
+
+    def touch(lid: int | None, at: int) -> None:
+        if lid is None:
+            return
+        root = alias.get(lid, lid)
+        if root in frame_slots:
+            if root not in first:
+                first[root] = at
+            last[root] = max(last.get(root, at), at)
+
+    def walk(stmts: tuple[mir.Stmt, ...]) -> None:
+        nonlocal pos
+        for stmt in stmts:
+            at = pos
+            pos += 1
+            match stmt:
+                case mir.OffsetAddr(dst=dst, base=base):
+                    touch(base, at)
+                    root = alias.get(base, base)
+                    if root in frame_slots:
+                        alias[dst] = root
+                case mir.IndexAddr(dst=dst, base=base, index=idx):
+                    touch(base, at)
+                    touch(idx, at)
+                    root = alias.get(base, base)
+                    if root in frame_slots:
+                        alias[dst] = root
+                case mir.If(cond=cond, then=then, otherwise=otherwise):
+                    touch(cond, at)
+                    walk(then)
+                    walk(otherwise)
+                case mir.Loop(body=body):
+                    loop_start = at
+                    walk(body)
+                    loop_end = pos
+                    for sid in first:
+                        if first[sid] < loop_start and last[sid] >= loop_start:
+                            last[sid] = max(last[sid], loop_end)
+                case _:
+                    for lid in stmt_locals(stmt):
+                        touch(lid, at)
+
+    walk(fn.body)
+
+    used = sorted(first, key=lambda sid: (first[sid], -fn.locals[sid].layout.size))
+    active: list[tuple[int, int, int]] = []
+    offsets: dict[int, int] = {}
+    frame_size = 0
+    for sid in used:
+        start, end = first[sid], last[sid]
+        active = [a for a in active if a[0] >= start]
+        lay = fn.locals[sid].layout
+        off = 0
+        for _, a_start, a_end in sorted(active, key=lambda a: a[1]):
+            if off + lay.size <= a_start:
+                break
+            if off < a_end:
+                off = mir.align_up(a_end, lay.align)
+        offsets[sid] = off
+        active.append((end, off, off + lay.size))
+        frame_size = max(frame_size, off + lay.size)
+    return offsets, frame_size
+
+
+def stmt_locals(stmt: mir.Stmt) -> tuple[int, ...]:
+    """Return every local ID directly referenced by a non-control `mir.Stmt`."""
+    match stmt:
+        case mir.ConstScalar(dst=d) | mir.ConstAddr(dst=d) | mir.InitBytes(dst=d):
+            return (d,)
+        case (
+            mir.CopyScalar(dst=a, src=b)
+            | mir.Unary(dst=a, operand=b)
+            | mir.Convert(dst=a, operand=b)
+            | mir.LoadScalar(dst=a, addr=b)
+            | mir.StoreScalar(addr=a, src=b)
+            | mir.CloneMem(dst=a, src=b)
+            | mir.OverwriteMem(dst_addr=a, src=b)
+            | mir.RetainCtrl(dst_ctrl=a, src_ctrl=b)
+        ):
+            return (a, b)
+        case mir.Binary(dst=a, left=b, right=c):
+            return (a, b, c)
+        case mir.BoundsCheck(index=idx, limit=limit, const_limit=const_limit):
+            return (idx,) if const_limit else (idx, limit)
+        case mir.BoxArc(dst_ctrl=dst, src=src):
+            return (dst,) if src is None else (dst, src)
+        case mir.ExtractCtrl(dst_ctrl=dst, src=src, dst_data=data):
+            return (dst, src) if data is None else (dst, src, data)
+        case mir.MakeFatPtr(dst=dst, data=data, ctrl=ctrl, length=length):
+            return tuple(x for x in (dst, data, ctrl, length) if x is not None)
+        case mir.Assemble(dst=dst, fields=fields):
+            return (dst, *(v for _, v in fields))
+        case mir.Drop(local=loc):
+            return (loc,)
+        case mir.Call(dst=dst, args=args):
+            return args if dst is None else (dst, *args)
+        case mir.Return(value=val):
+            return () if val is None else (val,)
+        case _:
+            return ()
+
+
+#
+# ARC retain / drop glue helpers (driven purely by `mir.ArcPlan`)
 #
 
 
 def emit_arc_op(
     emitter: Emitter,
     buf: CodeBuf,
-    concrete: tir.Type,
+    plan: mir.ArcPlan,
     addr_loc: int,
+    offset: int = 0,
     *,
     retain: bool,
 ) -> None:
-    if not emitter.layout_of(concrete).has_arc:
+    if isinstance(plan, mir.ArcWord):
+        buf.load_ptr_at(addr_loc, offset + plan.offset)
+        buf.call(arc_fn_name(weak=plan.weak, retain=retain))
         return
-    ptr_size = emitter.arch.ptr_size
-    strong_fn = FN_ARC_RETAIN_STRONG if retain else FN_ARC_RELEASE_STRONG
-    weak_fn = FN_ARC_RETAIN_WEAK if retain else FN_ARC_RELEASE_WEAK
-    match concrete:
-        case tir.PtrType(kind="strong"):
-            buf.load_ptr_at(addr_loc, ptr_size)
-            buf.call(strong_fn)
-        case tir.PtrType(kind="weak"):
-            buf.load_ptr_at(addr_loc, ptr_size)
-            buf.call(weak_fn)
-        case tir.SpanType():
-            buf.load_ptr_at(addr_loc, ptr_size * 2)
-            buf.call(strong_fn)
-        case tir.StructType(decl=decl) if decl.is_extern:
-            buf.load_ptr_at(addr_loc, 0)
-            buf.call(strong_fn)
-        case _:
-            buf.call_local(emitter.arc_helper(concrete, retain=retain), addr_loc)
+    buf.push_ptr_offset(addr_loc, offset)
+    buf.call(emitter.arc_helper(plan, retain=retain))
+
+
+def emit_arc_loop(
+    emitter: Emitter,
+    buf: CodeBuf,
+    alloc: Callable[[mir.ValType], int],
+    *,
+    base: int,
+    start_offset: int,
+    push_count: Callable[[], None],
+    stride: int,
+    element: mir.ArcPlan,
+    retain: bool,
+) -> None:
+    idx_loc = alloc(emitter.arch.ptr)
+    cur_loc = alloc(emitter.arch.ptr)
+    buf.ptr_const(0)
+    buf.local_set(idx_loc)
+    buf.add_ptr_const(cur_loc, base, start_offset)
+    buf.block()
+    buf.loop()
+    buf.local_get(idx_loc)
+    push_count()
+    buf.op(emitter.arch.ptr_ge_u)
+    buf.br_if(1)
+    emit_arc_op(emitter, buf, element, cur_loc, 0, retain=retain)
+    buf.add_ptr_const(cur_loc, cur_loc, stride)
+    buf.add_ptr_const(idx_loc, idx_loc, 1)
+    buf.br(0)
+    buf.end()
+    buf.end()
 
 
 def emit_arc_body(
@@ -1260,82 +1393,50 @@ def emit_arc_body(
     buf: CodeBuf,
     extra: list[mir.ValType],
     param_count: int,
-    concrete: tir.Type,
+    plan: mir.ArcPlan,
     addr_loc: int,
     *,
     retain: bool,
 ) -> None:
-    def alloc_local(vt: mir.ValType) -> int:
+    def alloc(vt: mir.ValType) -> int:
         idx = param_count + len(extra)
         extra.append(vt)
         return idx
 
-    def walk_fields(
-        field_types: tuple[tir.Type, ...], offsets: tuple[int, ...]
-    ) -> None:
-        sub_loc: int | None = None
-        for ty, off in zip(field_types, offsets, strict=True):
-            if not emitter.layout_of(ty).has_arc:
-                continue
-            if off == 0:
-                target = addr_loc
-            else:
-                if sub_loc is None:
-                    sub_loc = alloc_local(emitter.arch.ptr)
-                buf.add_ptr_const(sub_loc, addr_loc, off)
-                target = sub_loc
-            emit_arc_op(emitter, buf, ty, target, retain=retain)
-
-    lay = emitter.layout_of(concrete)
-    match concrete:
-        case tir.PtrType() | tir.SpanType():
-            emit_arc_op(emitter, buf, concrete, addr_loc, retain=retain)
-        case tir.StructType(decl=decl) if decl.is_extern:
-            emit_arc_op(emitter, buf, concrete, addr_loc, retain=retain)
-        case tir.StructType() | tir.RecordType():
-            walk_fields(
-                tuple(f.type for f in tir.fields_of(concrete)), lay.field_offsets
+    match plan:
+        case mir.ArcWord():
+            emit_arc_op(emitter, buf, plan, addr_loc, 0, retain=retain)
+        case mir.ArcFields(fields=fields):
+            for off, sub in fields:
+                emit_arc_op(emitter, buf, sub, addr_loc, off, retain=retain)
+        case mir.ArcArray(length=length, stride=stride, element=element):
+            emit_arc_loop(
+                emitter,
+                buf,
+                alloc,
+                base=addr_loc,
+                start_offset=0,
+                push_count=lambda: buf.ptr_const(length),
+                stride=stride,
+                element=element,
+                retain=retain,
             )
-        case tir.ArrayType(element=element, length=length):
-            elem_lay = emitter.layout_of(element)
-            if length == 0 or not elem_lay.has_arc:
-                return
-            idx_loc = alloc_local(emitter.arch.ptr)
-            cur_loc = alloc_local(emitter.arch.ptr)
-            buf.ptr_const(0)
-            buf.local_set(idx_loc)
-            buf.local_get(addr_loc)
-            buf.local_set(cur_loc)
-            buf.block()
-            buf.loop()
-            buf.local_get(idx_loc)
-            buf.ptr_const(length)
-            buf.op(emitter.arch.ptr_ge_u)
-            buf.br_if(1)
-            emit_arc_op(emitter, buf, element, cur_loc, retain=retain)
-            buf.add_ptr_const(cur_loc, cur_loc, elem_lay.stride)
-            buf.add_ptr_const(idx_loc, idx_loc, 1)
-            buf.br(0)
-            buf.end()
-            buf.end()
-        case tir.EnumType():
-            cases = tir.cases_of(concrete)
-            if lay.tag_size == 0:
-                walk_fields(tuple(f.type for f in cases[0][2]), lay.case_offsets[0])
-                return
-            tag_loc = alloc_local("i32")
+        case mir.ArcCases(cases=cases):
+            tag_loc = alloc("i32")
             buf.load_i32_into(tag_loc, addr_loc, 0)
-            for _, tag, fields in cases:
-                if not any(emitter.layout_of(f.type).has_arc for f in fields):
-                    continue
+            for tag, sub in cases:
                 buf.local_get(tag_loc)
                 buf.i32_const(tag)
                 buf.op(OP_I32_EQ)
                 buf.if_()
-                walk_fields(tuple(f.type for f in fields), lay.case_offsets[tag])
+                emit_arc_op(emitter, buf, sub, addr_loc, 0, retain=retain)
                 buf.end()
-        case _:
-            pass
+
+
+def arc_fn_name(*, weak: bool, retain: bool) -> str:
+    if weak:
+        return FN_ARC_RETAIN_WEAK if retain else FN_ARC_RELEASE_WEAK
+    return FN_ARC_RETAIN_STRONG if retain else FN_ARC_RELEASE_STRONG
 
 
 #
@@ -1408,6 +1509,21 @@ ARCHS: Mapping[vocab.Arch, ArchSpec] = {
     ),
 }
 
+# (load_op, store_op, align_log2)
+PRIM_MEM: Mapping[vocab.PrimitiveType, tuple[int, int, int]] = {
+    "Bool": (0x2D, 0x3A, 0),
+    "UInt8": (0x2D, 0x3A, 0),
+    "Int8": (0x2C, 0x3A, 0),
+    "UInt16": (0x2F, 0x3B, 1),
+    "Int16": (0x2E, 0x3B, 1),
+    "Int32": (0x28, 0x36, 2),
+    "UInt32": (0x28, 0x36, 2),
+    "Float32": (0x2A, 0x38, 2),
+    "Int64": (0x29, 0x37, 3),
+    "UInt64": (0x29, 0x37, 3),
+    "Float64": (0x2B, 0x39, 3),
+}
+
 INTRINSICS: Mapping[str, bytes] = {
     "heap_base": b"\x23" + bytes((GLOBAL_HEAP_BASE,)) + b"\x0b",
     "heap_end": b"\x23" + bytes((GLOBAL_HEAP_END,)) + b"\x0b",
@@ -1416,8 +1532,6 @@ INTRINSICS: Mapping[str, bytes] = {
     "set_free_head": b"\x20\x00\x24" + bytes((GLOBAL_FREE_HEAD,)) + b"\x0b",
     "memory_size": b"\x3f\x00\x0b",
     "memory_grow": b"\x20\x00\x40\x00\x0b",
-    "trap": b"\x00\x0b",
-    "id": b"\x20\x00\x0b",
     "mem_copy": b"\x20\x00\x20\x01\x20\x02\xfc\x0a\x00\x00\x0b",
     "mem_fill": b"\x20\x00\x20\x01\x20\x02\xfc\x0b\x00\x0b",
     "call_drop": b"\x20\x00\x20\x01\x11" + bytes((DROP_SIG_INDEX,)) + b"\x00\x0b",

@@ -9,14 +9,14 @@ struct GenericDemo
     Print::print(fmt("{} {}", number, box.keep::<Text>(text)))
 
 # A value with its type preserved.
-struct Box<T: Any> { value: T }
+struct Box<T> { value: T }
   def get(self) noa -> T = self.value
 
   # A method with its own type parameter.
-  def keep<U: Any>(self, other: U) noa -> U = other
+  def keep<U>(self, other: U) noa -> U = other
 
 struct Identity
-  def apply<T: Any>(value: T) noa -> T = value
+  def apply<T>(value: T) noa -> T = value
 
 struct Print
   extern def print(text: Text) noa from "volute_runtime__print_utf8"
