@@ -1,3 +1,0 @@
-common --enable_bzlmod
-build --conlyopt=-std=c11
-test --test_output=errors

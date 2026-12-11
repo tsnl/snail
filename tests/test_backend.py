@@ -6,11 +6,12 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from volute import ast, c, dist, mir, parser, source, tir, vocab
 from volute.excepts import InternalError, UserError
@@ -19,7 +20,7 @@ __all__ = ["BackendTests"]
 
 
 CC = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
-HAS_TOOLS = CC is not None
+HAS_TOOLS = CC is not None and shutil.which("ninja") is not None
 
 #
 # Compiler and integration tests
@@ -27,6 +28,28 @@ HAS_TOOLS = CC is not None
 
 
 class BackendTests(unittest.TestCase):
+    def test_browser_runner(self) -> None:
+        loc = parse("struct Main def main() = 0").loc
+        bundle = dist.Bundle(
+            Path("build/main.c"),
+            Path("build/main.h"),
+            Path("build/build.ninja"),
+            Path("build/main.html"),
+        )
+        serve = Mock(side_effect=KeyboardInterrupt)
+        instance = SimpleNamespace(server_port=12345, serve_forever=serve)
+        with (
+            patch.object(
+                dist, "ThreadingHTTPServer", return_value=nullcontext(instance)
+            ) as server,
+            patch.object(dist.webbrowser, "open") as open_browser,
+            patch("builtins.print"),
+        ):
+            self.assertEqual(dist.execute(bundle, loc), 0)
+            server.assert_called_once()
+            open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
+            serve.assert_called_once()
+
     def test_opt_flag_and_browser_emcc(self) -> None:
         loc = parse("struct Main def main() = 0").loc
         program = compile_text("struct Main def main() = ()")
@@ -40,37 +63,44 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(bundle.entry, out.with_suffix(".c"))
                 self.assertTrue(bundle.c_source.is_file())
                 self.assertTrue(bundle.header.is_file())
+                self.assertTrue(bundle.ninja_file.is_file())
             ok = SimpleNamespace(returncode=0, stdout="", stderr="")
             with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
-                dist.build(program, out, "native", "2", loc, cc="clang")
+                native_b = dist.build(program, out, "native", "2", loc, cc="clang")
                 cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
-                self.assertEqual(cmd[0], "clang")
-                self.assertIn("-std=c11", cmd)
-                self.assertIn("-O2", cmd)
-                self.assertIn(str(dist.runtime_dir() / "volute_runtime_core.c"), cmd)
-                self.assertIn(str(dist.runtime_dir() / "volute_runtime_native.c"), cmd)
+                self.assertEqual(cmd, ("ninja", "-C", str(out.parent)))
+                ninja = native_b.ninja_file.read_text(encoding="utf-8")
+                self.assertIn("cc = clang", ninja)
+                self.assertIn("-std=c11", ninja)
+                self.assertIn("-O2", ninja)
+                self.assertIn("volute_runtime_core.c", ninja)
+                self.assertIn("volute_runtime_native.c", ninja)
+                self.assertIn("-lm", ninja)
             with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
                 b32 = dist.build(browser32, out, "browser", "s", loc, cc="emcc")
                 cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
-                self.assertEqual(cmd[0], "emcc")
-                self.assertIn("-Os", cmd)
-                self.assertIn("-sJSPI=1", cmd)
-                self.assertNotIn("-sMEMORY64=1", cmd)
-                self.assertIn(str(dist.runtime_dir() / "volute_runtime_browser.c"), cmd)
+                self.assertEqual(cmd, ("ninja", "-C", str(out.parent)))
+                ninja = b32.ninja_file.read_text(encoding="utf-8")
+                self.assertIn("cc = emcc", ninja)
+                self.assertIn("-Os", ninja)
+                self.assertIn("-sJSPI=1", ninja)
+                self.assertNotIn("-sMEMORY64=1", ninja)
+                self.assertIn("volute_runtime_browser.c", ninja)
+                self.assertIn("Main.js | Main.wasm", ninja)
                 self.assertEqual(b32.entry, out.with_suffix(".html"))
                 self.assertIn('<script src="Main.js"></script>', b32.entry.read_text())
             with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
-                dist.build(browser64, out, "browser", "z", loc, cc="emcc")
-                cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
-                self.assertIn("-Oz", cmd)
-                self.assertIn("-sMEMORY64=1", cmd)
+                b64 = dist.build(browser64, out, "browser", "z", loc, cc="emcc")
+                ninja = b64.ninja_file.read_text(encoding="utf-8")
+                self.assertIn("-Oz", ninja)
+                self.assertIn("-sMEMORY64=1", ninja)
             with (
                 patch.object(
-                    dist.subprocess, "run", side_effect=FileNotFoundError("no cc")
+                    dist.subprocess, "run", side_effect=FileNotFoundError("no ninja")
                 ),
                 self.assertRaises(UserError) as raised,
             ):
-                dist.build(program, out, "native", "s", loc, cc="missing-cc")
+                dist.build(program, out, "native", "s", loc, cc="clang")
             self.assertEqual(raised.exception.id, "tool-failed")
             bad = SimpleNamespace(returncode=1, stdout="", stderr="compile error")
             with (
@@ -1698,27 +1728,21 @@ class BackendTests(unittest.TestCase):
             self.assertTrue(native_bin.with_name("Main.h").is_file())
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_build_command(self) -> None:
+    def test_run_command(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.volute"
             path.write_text(
                 'struct Main def main() = Print::print_utf8("hello".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
             )
-            command = [sys.executable, "-m", "volute.cli", "build", str(path), "Main"]
-            built = subprocess.run(
-                command, cwd=directory, capture_output=True, text=True, check=True
-            )
+            command = [sys.executable, "-m", "volute.cli", "run", str(path), "Main"]
             result = subprocess.run(
-                [built.stdout.strip()], cwd=directory, capture_output=True, text=True
+                command, cwd=directory, capture_output=True, text=True
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "hello")
             path.write_text("struct Main def main() = var x = 1 / 0; ()")
-            built = subprocess.run(
-                command, cwd=directory, capture_output=True, text=True, check=True
-            )
             result = subprocess.run(
-                [built.stdout.strip()], cwd=directory, capture_output=True, text=True
+                command, cwd=directory, capture_output=True, text=True
             )
             self.assertNotEqual(result.returncode, 0)
 

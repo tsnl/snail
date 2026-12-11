@@ -1,18 +1,24 @@
-"""Emit C11 sources and compile native or browser executables."""
+"""Emit C11 sources and a `build.ninja` file, and build or run native/browser targets."""
 
 import html
 import os
+import shlex
 import shutil
 import subprocess
 import textwrap
+import webbrowser
+from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 from . import c, mir, vocab
 from .excepts import UserError
 from .source import Cursor, File, Loc, Span
 
-__all__ = ["Bundle", "build", "runtime_dir"]
+__all__ = ["Bundle", "build", "execute", "runtime_dir"]
 
 
 #
@@ -24,6 +30,7 @@ __all__ = ["Bundle", "build", "runtime_dir"]
 class Bundle:
     c_source: Path
     header: Path
+    ninja_file: Path
     entry: Path
 
 
@@ -42,104 +49,156 @@ def build(
     extra_sources: tuple[Path, ...] = (),
     cc: str | None = None,
 ) -> Bundle:
-    """Write `<output>.c` and `<output>.h`, and optionally compile and link them."""
+    """Write `<output>.c`, `<output>.h`, and `build.ninja`, then invoke Ninja."""
     output.parent.mkdir(parents=True, exist_ok=True)
     c_path = output.with_suffix(".c")
     h_path = output.with_suffix(".h")
+    ninja_path = output.parent / "build.ninja"
     error_loc = default_loc(c_path, loc)
     try:
         unit = c.emit(program)
     except ValueError as error:
         raise UserError(error_loc, "extern-signature", str(error)) from error
-    c_path.write_text(unit.source, encoding="utf-8")
-    h_path.write_text(unit.header, encoding="utf-8")
-    if emit_only:
-        return Bundle(c_path, h_path, c_path)
-    if target == "native":
-        entry = compile_native(c_path, output, opt_level, extra_sources, cc, error_loc)
-    else:
-        entry = compile_browser(
-            c_path, output, program.arch, opt_level, extra_sources, cc, error_loc
-        )
-    return Bundle(c_path, h_path, entry)
-
-
-#
-# C and Emscripten compilation
-#
-
-
-def compile_native(
-    c_path: Path,
-    output: Path,
-    opt_level: vocab.OptLevel,
-    extra_sources: tuple[Path, ...],
-    cc: str | None,
-    loc: Loc,
-) -> Path:
-    compiler = resolve_c_compiler(cc, loc)
-    rt = runtime_dir()
-    entry = output.with_suffix(".exe") if os.name == "nt" else output
-    command = (
-        compiler,
-        "-std=c11",
-        f"-O{opt_level}",
-        f"-I{rt}",
-        str(c_path),
-        str(rt / "volute_runtime_core.c"),
-        str(rt / "volute_runtime_native.c"),
-        str(rt / "volute_main.c"),
-        *(str(src) for src in extra_sources),
-        "-lm",
-        "-o",
-        str(entry),
+    write_if_changed(c_path, unit.source)
+    write_if_changed(h_path, unit.header)
+    ninja_text, entry = render_ninja(
+        c_path,
+        output,
+        target,
+        program.arch,
+        opt_level,
+        extra_sources,
+        cc,
+        error_loc,
+        require_compiler=not emit_only,
     )
-    run_tool(command, compiler, loc)
-    return entry
+    write_if_changed(ninja_path, ninja_text)
+    if target == "browser":
+        write_if_changed(
+            entry,
+            PAGE.format(
+                title=html.escape(output.name),
+                script=html.escape(output.with_suffix(".js").name),
+            ),
+        )
+    if emit_only:
+        return Bundle(c_path, h_path, ninja_path, c_path)
+    ninja = os.environ.get("NINJA") or "ninja"
+    run_tool((ninja, "-C", str(output.parent)), ninja, error_loc)
+    return Bundle(c_path, h_path, ninja_path, entry)
 
 
-def compile_browser(
+def execute(bundle: Bundle, loc: Loc) -> int:
+    if bundle.entry.suffix == ".html":
+        handler = partial(
+            SimpleHTTPRequestHandler, directory=str(bundle.entry.parent.resolve())
+        )
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
+            print(f"Serving {url} (Ctrl-C to stop)", flush=True)
+            webbrowser.open(url)
+            with suppress(KeyboardInterrupt):
+                server.serve_forever()
+        return 0
+    try:
+        return subprocess.run((str(bundle.entry.resolve()),), check=False).returncode
+    except OSError as error:
+        raise UserError(
+            loc, "tool-failed", f"cannot run {bundle.entry}: {error}"
+        ) from error
+    except KeyboardInterrupt:
+        return 130
+
+
+#
+# Ninja build file generation
+#
+
+
+def render_ninja(
     c_path: Path,
     output: Path,
+    target: vocab.Target,
     arch: vocab.Arch,
     opt_level: vocab.OptLevel,
     extra_sources: tuple[Path, ...],
     cc: str | None,
     loc: Loc,
-) -> Path:
-    compiler = cc or os.environ.get("EMCC") or "emcc"
-    rt = runtime_dir()
-    js_path = output.with_suffix(".js")
-    flags: list[str] = [
-        "-std=c11",
-        f"-O{opt_level}",
-        f"-I{rt}",
-        "-sJSPI=1",
-        "-sALLOW_MEMORY_GROWTH=1",
+    *,
+    require_compiler: bool,
+) -> tuple[str, Path]:
+    rt = runtime_dir().resolve()
+    if target == "native":
+        compiler = resolve_c_compiler(cc, loc, required=require_compiler)
+        runtime_unit = rt / "volute_runtime_native.c"
+        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}"]
+        ldflags = ["-lm"]
+        entry = output.with_suffix(".exe") if os.name == "nt" else output
+        link_outputs = escape_ninja_path(entry.name)
+        default_target = escape_ninja_path(entry.name)
+    else:
+        compiler = cc or os.environ.get("EMCC") or "emcc"
+        runtime_unit = rt / "volute_runtime_browser.c"
+        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}"]
+        ldflags = [f"-O{opt_level}", "-sJSPI=1", "-sALLOW_MEMORY_GROWTH=1"]
+        if arch == "wasm64":
+            cflags.append("-sMEMORY64=1")
+            ldflags.append("-sMEMORY64=1")
+        js_name = escape_ninja_path(output.with_suffix(".js").name)
+        wasm_name = escape_ninja_path(output.with_suffix(".wasm").name)
+        entry = output.with_suffix(".html")
+        link_outputs = f"{js_name} | {wasm_name}"
+        default_target = js_name
+
+    sources: tuple[tuple[str, str], ...] = (
+        (c_path.stem, c_path.name),
+        ("volute_runtime_core", str(rt / "volute_runtime_core.c")),
+        (runtime_unit.stem, str(runtime_unit)),
+        ("volute_main", str(rt / "volute_main.c")),
+        *((src.stem, str(src.resolve())) for src in extra_sources),
+    )
+
+    lines = [
+        f"cc = {escape_ninja_var(shlex.quote(compiler))}",
+        f"cflags = {escape_ninja_var(shlex.join(cflags))}",
+        f"ldflags = {escape_ninja_var(shlex.join(ldflags))}",
+        "",
+        "rule cc",
+        "  command = $cc $cflags -MMD -MF $out.d -c $in -o $out",
+        "  depfile = $out.d",
+        "  deps = gcc",
+        "",
+        "rule link",
+        "  command = $cc $in $ldflags -o $out",
+        "",
     ]
-    if arch == "wasm64":
-        flags.append("-sMEMORY64=1")
-    command = (
-        compiler,
-        *flags,
-        str(c_path),
-        str(rt / "volute_runtime_core.c"),
-        str(rt / "volute_runtime_browser.c"),
-        str(rt / "volute_main.c"),
-        *(str(src) for src in extra_sources),
-        "-o",
-        str(js_path),
-    )
-    run_tool(command, compiler, loc)
-    entry = output.with_suffix(".html")
-    entry.write_text(
-        PAGE.format(title=html.escape(output.name), script=html.escape(js_path.name)),
-        encoding="utf-8",
-    )
-    return entry
+    objects: list[str] = []
+    for index, (stem, src_path) in enumerate(sources):
+        obj = escape_ninja_path(f"obj/{index}_{stem}.o")
+        objects.append(obj)
+        lines.append(f"build {obj}: cc {escape_ninja_path(src_path)}")
+    lines.append(f"build {link_outputs}: link {' '.join(objects)}")
+    lines.append("")
+    lines.append(f"default {default_target}")
+    lines.append("")
+    return "\n".join(lines), entry
 
 
-def resolve_c_compiler(cc: str | None, loc: Loc) -> str:
+def escape_ninja_path(text: str) -> str:
+    return text.replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
+
+
+def escape_ninja_var(text: str) -> str:
+    return text.replace("$", "$$")
+
+
+def write_if_changed(path: Path, text: str) -> None:
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return
+    path.write_text(text, encoding="utf-8")
+
+
+def resolve_c_compiler(cc: str | None, loc: Loc, *, required: bool) -> str:
     if cc is not None:
         return cc
     env_cc = os.environ.get("CC")
@@ -149,6 +208,8 @@ def resolve_c_compiler(cc: str | None, loc: Loc) -> str:
         found = shutil.which(candidate)
         if found is not None:
             return found
+    if not required:
+        return "cc"
     raise UserError(
         loc,
         "tool-failed",

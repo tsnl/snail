@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from pprint import pformat
-from typing import cast
+from typing import Literal, cast
 
 from . import dist, formatter, mir, tir, vocab
 from .excepts import InternalError, UserError
@@ -25,8 +25,8 @@ def main() -> None:
     parser = Parser()
     try:
         match args:
-            case BuildArgs():
-                run_build(parser, args)
+            case CompileArgs():
+                run_compiler(parser, args)
             case FormatArgs():
                 run_format(parser, args)
     except UserError as error:
@@ -45,7 +45,7 @@ def main() -> None:
 #
 
 
-def run_build(parser: Parser, args: BuildArgs) -> None:
+def run_compiler(parser: Parser, args: CompileArgs) -> None:
     src_root = Path.cwd() / "src"
     parsed = parser.parse_program(args.path, src_root)
     entry_file = parsed.modules[parsed.entry]
@@ -64,6 +64,8 @@ def run_build(parser: Parser, args: BuildArgs) -> None:
         extra_sources=args.extra_sources,
         cc=args.cc,
     )
+    if args.command == "run":
+        raise SystemExit(dist.execute(bundle, entry_file.loc))
     print(bundle.entry)
 
 
@@ -82,11 +84,12 @@ def run_format(parser: Parser, args: FormatArgs) -> None:
 #
 
 
-type CliArgs = BuildArgs | FormatArgs
+type CliArgs = CompileArgs | FormatArgs
 
 
 @dataclass(frozen=True)
-class BuildArgs:
+class CompileArgs:
+    command: Literal["build", "run"]
     path: Path
     entry: str
     output: Path
@@ -97,24 +100,22 @@ class BuildArgs:
     cc: str | None
 
     @staticmethod
-    def from_argparse_namespace(args: argparse.Namespace) -> BuildArgs:
+    def from_argparse_namespace(args: argparse.Namespace) -> CompileArgs:
+        command = cast(Literal["build", "run"], args.command)
         path = cast(Path, args.path)
         entry = cast(str, args.entry)
-        custom_output = cast(Path | None, args.output)
-        if custom_output is not None:
-            output = custom_output
-        else:
-            digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
-            output = Path("build/volute") / f"{path.stem}-{digest}-{entry}" / entry
+        digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+        output = Path("build/volute") / f"{path.stem}-{digest}-{entry}" / entry
         target = cast(vocab.Target, args.target)
         arch = cast(vocab.Arch | None, args.arch)
-        return BuildArgs(
+        return CompileArgs(
+            command=command,
             path=path,
             entry=entry,
             output=output,
             config=vocab.build_config(target, arch),
             opt_level=cast(vocab.OptLevel, args.opt_level),
-            emit_c=cast(bool, args.emit_c),
+            emit_c=cast(bool, getattr(args, "emit_c", False)),
             extra_sources=tuple(cast(list[Path], args.link)),
             cc=cast(str | None, args.cc),
         )
@@ -135,7 +136,7 @@ def parse_cli_args(args_parser: argparse.ArgumentParser) -> CliArgs:
     raw = args_parser.parse_args()
     if cast(str, raw.command) == "format":
         return FormatArgs.from_argparse_namespace(raw)
-    return BuildArgs.from_argparse_namespace(raw)
+    return CompileArgs.from_argparse_namespace(raw)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -143,16 +144,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Compile or format Volute programs."
     )
     commands = args_parser.add_subparsers(dest="command", required=True)
-    configure_build_arguments(
-        commands.add_parser("build", help="Build a Volute program")
-    )
+    for command in ("build", "run"):
+        subparser = commands.add_parser(
+            command, help=f"{command.capitalize()} a Volute program"
+        )
+        configure_compile_arguments(subparser, is_build=command == "build")
     configure_format_arguments(
         commands.add_parser("format", help="Format Volute source files in place")
     )
     return args_parser
 
 
-def configure_build_arguments(parser: argparse.ArgumentParser) -> None:
+def configure_compile_arguments(
+    parser: argparse.ArgumentParser, *, is_build: bool = False
+) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
     parser.add_argument("entry", help="struct containing static main()")
     parser.add_argument(
@@ -186,17 +191,12 @@ def configure_build_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="override C / Emscripten compiler executable",
     )
-    parser.add_argument(
-        "--emit-c",
-        action="store_true",
-        help="emit <output>.c and <output>.h without invoking a C compiler",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="output path stem for generated artifacts",
-    )
+    if is_build:
+        parser.add_argument(
+            "--emit-c",
+            action="store_true",
+            help="emit <output>.c, <output>.h, and build.ninja without running ninja",
+        )
 
 
 def configure_format_arguments(parser: argparse.ArgumentParser) -> None:

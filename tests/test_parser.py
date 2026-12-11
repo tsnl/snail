@@ -729,19 +729,17 @@ class ParserTests(unittest.TestCase):
                     self.assertEqual(result.stdout.strip(), str(out_dir / entry))
                     for suffix in (".ast", ".c", ".h"):
                         self.assertTrue((root / out_dir / f"{entry}{suffix}").is_file())
-                custom_out = root / "custom" / "MyOut"
-                custom = subprocess.run(
-                    [*command, "--emit-c", "--output", str(custom_out)],
+                    self.assertTrue((root / out_dir / "build.ninja").is_file())
+                emit_only = subprocess.run(
+                    [*command, "--emit-c"],
                     cwd=root,
                     capture_output=True,
                     text=True,
                 )
-                self.assertEqual(custom.returncode, 0, custom.stderr)
-                self.assertEqual(
-                    custom.stdout.strip(), str(custom_out.with_suffix(".c"))
-                )
-                self.assertTrue(custom_out.with_suffix(".c").is_file())
-                self.assertTrue(custom_out.with_suffix(".h").is_file())
+                self.assertEqual(emit_only.returncode, 0, emit_only.stderr)
+                out_dir = Path("build/volute") / f"example.part-{digest}-Other"
+                self.assertEqual(emit_only.stdout.strip(), str(out_dir / "Other.c"))
+                self.assertTrue((root / out_dir / "build.ninja").is_file())
 
     def test_cli_resolves_cwd_src(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

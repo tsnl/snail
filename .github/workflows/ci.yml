@@ -41,9 +41,10 @@ jobs:
       # generated again.
       - name: Check the committed parser matches the grammar
         run: git diff --exit-code tree-sitter-volute/src
-      # The tests compile each program to C11 and run the native binary.
+      # The tests compile each program to C11 + build.ninja and run the native binary.
       - name: Run the tests
         shell: nix-shell --arg withGraphics false --run "bash -euo pipefail {0}"
         run: uv run --locked python -m unittest discover -s tests
-      - name: Run Bazel builds and tests (native + Emscripten browser)
-        run: bazel test //... && bazel build //...
+      - name: Build browser example with Emscripten + Ninja
+        shell: nix-shell --arg withGraphics false --run "bash -euo pipefail {0}"
+        run: uv run --locked volute build examples/hello_world.volute HelloWorld --target browser

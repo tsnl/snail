@@ -62,22 +62,23 @@ runtime reference, and [examples/](examples/) for runnable programs.
 
 ## Build and run
 
-Bazel (Bzlmod) rules in [bazel/defs.bzl](bazel/defs.bzl) (`volute_library`,
-`volute_binary`, `volute_browser_binary`) orchestrate native C11 builds,
-hermetic Emscripten browser builds via BCR `emsdk`, and `cfg`-gated C link
-dependencies (`@platforms//os:emscripten`):
+Requires `ninja` and a C11 compiler (`clang` or `gcc`) for native targets, or
+Emscripten (`emcc`) for browser targets (`shell.nix` provides all three). Pass a
+source file and the struct holding a zero-argument static `main` method:
 
 ```sh
-bazelisk run //examples:hello_world
-bazelisk build //examples:hello_world_browser
-bazelisk test //tests/bazel/...
+uv run volute build examples/hello_world.volute HelloWorld
+uv run volute run examples/hello_world.volute HelloWorld
+uv run volute build examples/hello_world.volute HelloWorld --emit-c
+uv run volute build examples/hello_world.volute HelloWorld --target browser
 ```
 
-Run `make sync` once first to build the local Tree-sitter grammar into `.venv`
-(or set `VOLUTE_PYTHON` to an environment with `tree-sitter-volute` installed).
-Direct CLI invocation (`volute build <file> <Entry>`) remains available for
-standalone builds and emits `.ast`, `.c`, `.h`, and linked artifacts under
-`build/volute/`.
+Outputs are written under `build/volute/` (`.ast`, `.c`, `.h`, `build.ninja`,
+and the linked native executable or browser `.js`/`.wasm`/`.html` bundle). Pass
+`--target native` (default) or `--target browser`, `--arch
+x86_64|aarch64|wasm32|wasm64`, `--emit-c` to stop after emitting `.c`, `.h`, and
+`build.ninja`, `--link <file.c>` to link additional C sources, and `-O0`..`-O3`,
+`-Os`, or `-Oz` to set the optimization level.
 
 ## Development
 
