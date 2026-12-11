@@ -45,3 +45,5 @@ jobs:
       - name: Run the tests
         shell: nix-shell --arg withGraphics false --run "bash -euo pipefail {0}"
         run: uv run --locked python -m unittest discover -s tests
+      - name: Run Bazel builds and tests (native + Emscripten browser)
+        run: bazel test //... && bazel build //...

@@ -79,6 +79,19 @@ native` (default) or `--target browser`, `--arch x86_64|aarch64|wasm32|wasm64`,
 `--emit-c` to stop after emitting `.c`/`.h`, and `-O0`..`-O3`, `-Os`, or `-Oz`
 to set the C compiler optimization level.
 
+### Building with Bazel
+
+Bazel (Bzlmod) rules in [bazel/defs.bzl](bazel/defs.bzl) (`volute_library`,
+`volute_binary`, `volute_browser_binary`) orchestrate native C11 builds,
+hermetic Emscripten browser builds via BCR `emsdk`, and `cfg`-gated C link
+dependencies (`@platforms//os:emscripten`):
+
+```sh
+bazel run //examples:hello_world
+bazel build //examples:hello_world_browser
+bazel test //tests/bazel/...
+```
+
 ## Development
 
 Targets Python 3.14 and C11 (`shell.nix` provides the full toolchain):

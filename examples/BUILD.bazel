@@ -1,0 +1,45 @@
+load("//bazel:defs.bzl", "volute_binary", "volute_browser_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+volute_binary(
+    name = "hello_world",
+    src = "hello_world.volute",
+    entry = "HelloWorld",
+)
+
+volute_browser_binary(
+    name = "hello_world_browser",
+    src = "hello_world.volute",
+    entry = "HelloWorld",
+)
+
+volute_binary(
+    name = "fibonacci",
+    src = "fibonacci.volute",
+    entry = "Fibonacci",
+)
+
+volute_binary(
+    name = "shapes",
+    src = "shapes.volute",
+    entry = "ShapeDemo",
+)
+
+volute_binary(
+    name = "traits",
+    src = "traits.volute",
+    entry = "TraitDemo",
+)
+
+volute_binary(
+    name = "generics",
+    src = "generics.volute",
+    entry = "GenericDemo",
+)
+
+volute_binary(
+    name = "arrays_records",
+    src = "arrays_records.volute",
+    entry = "CollectionDemo",
+)
