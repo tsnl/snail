@@ -35,6 +35,7 @@ __all__ = [
     "FieldPattern",
     "File",
     "Formal",
+    "GenericArg",
     "IdType",
     "Impl",
     "Import",
@@ -165,6 +166,7 @@ class Formal:
     name: str
     bounds: tuple[TypeNode, ...] = ()
     default: TypeNode | None = None
+    value_type: TypeNode | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -320,7 +322,7 @@ class MethodCallExpr:
     loc: Loc
     receiver: ExprNode
     method: str
-    type_arguments: tuple[TypeNode, ...] = ()
+    type_arguments: tuple[GenericArg, ...] = ()
     arguments: tuple[ExprNode, ...] = ()
 
 
@@ -329,7 +331,7 @@ class StaticMethodCallExpr:
     loc: Loc
     receiver: IdType
     method: str
-    type_arguments: tuple[TypeNode, ...] = ()
+    type_arguments: tuple[GenericArg, ...] = ()
     arguments: tuple[ExprNode, ...] = ()
 
 
@@ -369,14 +371,14 @@ class PrimitiveType:
 class IdType:
     loc: Loc
     name: str
-    arguments: tuple[TypeNode, ...] = ()
+    arguments: tuple[GenericArg, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class ArrayType:
     loc: Loc
     element: TypeNode
-    length: int
+    length: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -393,6 +395,8 @@ class PtrType:
 
 
 type TypeNode = PrimitiveType | IdType | ArrayType | SpanType | PtrType
+
+type GenericArg = TypeNode | ExprNode
 
 
 #

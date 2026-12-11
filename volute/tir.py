@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import count
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeIs
 
 from . import ast, vocab
 from .excepts import InternalError, UserError
@@ -44,6 +44,8 @@ __all__ = [
     "ExternLink",
     "Field",
     "FieldDecl",
+    "GenericArg",
+    "GenericParam",
     "If",
     "ImplDecl",
     "Index",
@@ -72,24 +74,33 @@ __all__ = [
     "TraitRef",
     "Type",
     "Unreachable",
+    "ValueArg",
+    "ValueConst",
+    "ValueParam",
+    "ValueRef",
     "Var",
     "case_fields_of",
     "cases_of",
     "describe",
+    "describe_arg",
     "describe_trait",
+    "describe_value",
     "elaborate",
     "extern_option_inner",
     "free_params",
     "free_params_trait",
     "is_extern_struct",
     "is_place",
+    "is_type",
     "map_types",
     "match_trait_impl",
     "resolve_trait_impl",
     "self_param_type",
     "struct_fields_of",
     "substitute",
+    "substitute_arg",
     "substitute_trait",
+    "substitute_value",
     "unify",
 ]
 
@@ -109,7 +120,6 @@ def elaborate(
     el = Elaborator(selected, config.arch)
     el.declare_modules()
     el.declare_headers()
-    el.declare_impls()
     el.resolve_declarations()
     el.elaborate_bodies()
     main = el.resolve_entry(entry)
@@ -131,6 +141,10 @@ class Program:
     arc_impl: ImplDecl
 
 
+def is_type(arg: GenericArg) -> TypeIs[Type]:
+    return not isinstance(arg, VALUE_ARG_TYPES)
+
+
 def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
     """Transform `type_` bottom-up, applying `fn` to each node."""
     match type_:
@@ -141,79 +155,157 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
         case SpanType(element=element):
             return fn(SpanType(map_types(element, fn)))
         case DataType(decl=decl, args=args):
-            return fn(DataType(decl, tuple(map_types(a, fn) for a in args)))
+            return fn(
+                DataType(
+                    decl,
+                    tuple(map_types(a, fn) if is_type(a) else a for a in args),
+                )
+            )
         case PtrType(kind=kind, target=target):
             return fn(PtrType(kind, map_types(target, fn)))
 
 
-def substitute(type_: Type, env: Mapping[ParamType, Type]) -> Type:
+def substitute_value(val: ValueArg, env: Mapping[GenericParam, GenericArg]) -> ValueArg:
+    if isinstance(val, ValueParam) and val in env:
+        sub = env[val]
+        assert isinstance(sub, VALUE_ARG_TYPES)
+        return sub
+    return val
+
+
+def substitute_arg(
+    arg: GenericArg, env: Mapping[GenericParam, GenericArg]
+) -> GenericArg:
+    if is_type(arg):
+        return substitute(arg, env)
+    return substitute_value(arg, env)
+
+
+def substitute(type_: Type, env: Mapping[GenericParam, GenericArg]) -> Type:
     if not env:
         return type_
-    return map_types(
-        type_, lambda ty: env[ty] if isinstance(ty, ParamType) and ty in env else ty
-    )
+    match type_:
+        case PrimitiveType():
+            return type_
+        case ParamType():
+            if type_ in env:
+                sub = env[type_]
+                assert is_type(sub)
+                return sub
+            return type_
+        case ArrayType(element=element, length=length):
+            return ArrayType(substitute(element, env), substitute_value(length, env))
+        case SpanType(element=element):
+            return SpanType(substitute(element, env))
+        case DataType(decl=decl, args=args):
+            return DataType(decl, tuple(substitute_arg(a, env) for a in args))
+        case PtrType(kind=kind, target=target):
+            return PtrType(kind, substitute(target, env))
 
 
-def substitute_trait(ref: TraitRef, env: Mapping[ParamType, Type]) -> TraitRef:
+def substitute_trait(ref: TraitRef, env: Mapping[GenericParam, GenericArg]) -> TraitRef:
     if not env or not ref.args:
         return ref
-    return TraitRef(ref.decl, tuple(substitute(a, env) for a in ref.args))
+    return TraitRef(ref.decl, tuple(substitute_arg(a, env) for a in ref.args))
 
 
-def free_params(type_: Type) -> frozenset[ParamType]:
-    found: set[ParamType] = set()
+def free_params_arg(arg: GenericArg) -> frozenset[GenericParam]:
+    if is_type(arg):
+        return free_params(arg)
+    return frozenset((arg,)) if isinstance(arg, ValueParam) else frozenset()
 
-    def collect(ty: Type) -> Type:
-        if isinstance(ty, ParamType):
-            found.add(ty)
-        return ty
 
-    map_types(type_, collect)
+def free_params(type_: Type) -> frozenset[GenericParam]:
+    found: set[GenericParam] = set()
+
+    def walk(ty: Type) -> None:
+        match ty:
+            case PrimitiveType():
+                pass
+            case ParamType():
+                found.add(ty)
+            case ArrayType(element=element, length=length):
+                walk(element)
+                if isinstance(length, ValueParam):
+                    found.add(length)
+            case SpanType(element=element):
+                walk(element)
+            case DataType(args=args):
+                for a in args:
+                    if is_type(a):
+                        walk(a)
+                    elif isinstance(a, ValueParam):
+                        found.add(a)
+            case PtrType(target=target):
+                walk(target)
+
+    walk(type_)
     return frozenset(found)
 
 
-def free_params_trait(ref: TraitRef) -> frozenset[ParamType]:
-    found: set[ParamType] = set()
+def free_params_trait(ref: TraitRef) -> frozenset[GenericParam]:
+    found: set[GenericParam] = set()
     for arg in ref.args:
-        found.update(free_params(arg))
+        found.update(free_params_arg(arg))
     return frozenset(found)
 
 
-def unify(
-    pattern: Type,
-    actual: Type,
-    formals: frozenset[ParamType],
-    bound: Mapping[ParamType, Type],
+def unify_arg(
+    pattern: GenericArg,
+    actual: GenericArg,
+    formals: frozenset[GenericParam],
+    bound: Mapping[GenericParam, GenericArg],
     *,
     strict: bool = True,
-) -> Mapping[ParamType, Type] | None:
-    """Match `pattern` against `actual`, binding `formals` (strict or best-effort)."""
+) -> Mapping[GenericParam, GenericArg] | None:
+    """Match generic argument `pattern` against `actual`, binding `formals`."""
     if isinstance(pattern, ParamType) and pattern in formals:
+        if not is_type(actual):
+            return None
         if pattern in bound:
             return bound if (not strict or bound[pattern] == actual) else None
         return {**bound, pattern: actual}
-    pairs = type_children(pattern, actual, strict_length=strict)
-    if pairs is not None:
-        cur: Mapping[ParamType, Type] = bound
-        for p, a in pairs:
-            nxt = unify(p, a, formals, cur, strict=strict)
-            if nxt is None:
-                return None
-            cur = nxt
-        return cur
+    if isinstance(pattern, ValueParam) and pattern in formals:
+        if is_type(actual) or pattern.type != actual.type:
+            return None
+        if pattern in bound:
+            return bound if (not strict or bound[pattern] == actual) else None
+        return {**bound, pattern: actual}
+    if is_type(pattern) and is_type(actual):
+        pairs = type_children(pattern, actual)
+        if pairs is not None:
+            cur: Mapping[GenericParam, GenericArg] = bound
+            for p, a in pairs:
+                nxt = unify_arg(p, a, formals, cur, strict=strict)
+                if nxt is None:
+                    return None
+                cur = nxt
+            return cur
     if not strict or pattern == actual:
         return bound
     return None
 
 
+def unify(
+    pattern: Type,
+    actual: Type,
+    formals: frozenset[GenericParam],
+    bound: Mapping[GenericParam, GenericArg],
+    *,
+    strict: bool = True,
+) -> Mapping[GenericParam, GenericArg] | None:
+    """Match `pattern` against `actual`, binding `formals` (strict or best-effort)."""
+    return unify_arg(pattern, actual, formals, bound, strict=strict)
+
+
 def match_impl_bindings(
     impl: ImplDecl,
     receiver: Type,
-    trait_args: tuple[Type, ...],
+    trait_args: tuple[GenericArg, ...],
     implements_fn: Callable[[Type, TraitRef], bool],
     *,
     complete: bool,
-) -> Mapping[ParamType, Type] | None:
+) -> Mapping[GenericParam, GenericArg] | None:
     formals = frozenset(impl.formals)
     bound = unify(impl.target, receiver, formals, {})
     if bound is None:
@@ -223,19 +315,21 @@ def match_impl_bindings(
         if len(trait_args) != len(impl.trait.args):
             return None
         for pat, act in zip(impl.trait.args, trait_args, strict=True):
-            bound = unify(pat, act, formals, bound)
+            bound = unify_arg(pat, act, formals, bound)
             if bound is None:
                 return None
     if complete and any(f not in bound for f in impl.formals):
         return None
     for formal in impl.formals:
-        if formal not in bound:
+        if isinstance(formal, ValueParam) or formal not in bound:
             continue
+        actual = bound[formal]
+        assert is_type(actual)
         for req in formal.bounds:
             sub_req = substitute_trait(req, bound)
             if not complete and (free_params_trait(sub_req) & formals):
                 continue
-            if not implements_fn(bound[formal], sub_req):
+            if not implements_fn(actual, sub_req):
                 return None
     return bound
 
@@ -243,9 +337,9 @@ def match_impl_bindings(
 def match_trait_impl(
     impl: ImplDecl,
     receiver: Type,
-    trait_args: tuple[Type, ...],
+    trait_args: tuple[GenericArg, ...],
     implements_fn: Callable[[Type, TraitRef], bool],
-) -> tuple[Type, ...] | None:
+) -> tuple[GenericArg, ...] | None:
     assert impl.trait is not None
     if len(trait_args) != len(impl.trait.args):
         return None
@@ -261,7 +355,7 @@ def resolve_trait_impl(
     impls_by_trait: Mapping[TraitDecl, Iterable[ImplDecl]],
     trait: TraitRef,
     receiver: Type,
-) -> tuple[ImplDecl, tuple[Type, ...]]:
+) -> tuple[ImplDecl, tuple[GenericArg, ...]]:
     """Find the concrete impl of `trait` for `receiver` during specialization."""
 
     def implements_concrete(ty: Type, tr: TraitRef) -> bool:
@@ -280,12 +374,24 @@ def resolve_trait_impl(
     )
 
 
+def describe_value(val: ValueArg) -> str:
+    match val:
+        case ValueConst(value=value):
+            return str(value).lower() if isinstance(value, bool) else str(value)
+        case ValueParam(name=name):
+            return name
+
+
+def describe_arg(arg: GenericArg, qualified: bool = False) -> str:
+    return describe(arg, qualified) if is_type(arg) else describe_value(arg)
+
+
 def describe_trait(ref: TraitRef, qualified: bool = False) -> str:
     """Spell a parameterized trait reference."""
     name = ref.decl.qualified if qualified else ref.decl.name
     if not ref.args:
         return name
-    spelled = ", ".join(map(partial(describe, qualified=qualified), ref.args))
+    spelled = ", ".join(map(partial(describe_arg, qualified=qualified), ref.args))
     return f"{name}<{spelled}>"
 
 
@@ -295,14 +401,14 @@ def describe(type_: Type, qualified: bool = False) -> str:
         case PrimitiveType(name=name):
             return name
         case ArrayType(element=element, length=length):
-            return f"[{length}]{describe(element, qualified)}"
+            return f"[{describe_value(length)}]{describe(element, qualified)}"
         case SpanType(element=element):
             return f"[]{describe(element, qualified)}"
         case DataType(decl=decl, args=args):
             name = decl.qualified if qualified else decl.name
             if not args:
                 return name
-            spelled = ", ".join(map(partial(describe, qualified=qualified), args))
+            spelled = ", ".join(map(partial(describe_arg, qualified=qualified), args))
             return f"{name}<{spelled}>"
         case ParamType(name=name):
             return name
@@ -365,6 +471,7 @@ def extern_option_inner(type_: Type) -> DataType | None:
         isinstance(type_, DataType)
         and type_.decl.qualified == "prelude.core.Option"
         and len(type_.args) == 1
+        and is_type(type_.args[0])
         and is_extern_struct(type_.args[0])
     ):
         assert isinstance(type_.args[0], DataType)
@@ -404,7 +511,7 @@ class DataDecl:
     module: Module
     loc: Loc
     is_extern: bool = False
-    formals: tuple[ParamType, ...] = ()
+    formals: tuple[GenericParam, ...] = ()
     cases: tuple[CaseDecl, ...] = ()
 
     @property
@@ -431,7 +538,7 @@ class TraitRef:
     """An instantiated trait reference, e.g. `Mul<Vec2, Vec2>` or `Eq` (`args=()`)."""
 
     decl: TraitDecl
-    args: tuple[Type, ...] = ()
+    args: tuple[GenericArg, ...] = ()
 
 
 @dataclass(eq=False)
@@ -439,7 +546,7 @@ class TraitDecl:
     name: str
     module: Module
     loc: Loc
-    formals: tuple[ParamType, ...] = ()
+    formals: tuple[GenericParam, ...] = ()
     supers: tuple[TraitRef, ...] = ()
     self_param: ParamType = field(init=False)
     methods: dict[str, MethodDecl] = field(default_factory=dict)
@@ -452,9 +559,9 @@ class TraitDecl:
         return f"{self.module.name}.{self.name}"
 
     def required_for(
-        self, self_type: Type, args: tuple[Type, ...]
+        self, self_type: Type, args: tuple[GenericArg, ...]
     ) -> tuple[TraitRef, ...]:
-        env: dict[ParamType, Type] = {
+        env: dict[GenericParam, GenericArg] = {
             self.self_param: self_type,
             **dict(zip(self.formals, args, strict=True)),
         }
@@ -468,7 +575,7 @@ class TraitDecl:
 class ImplDecl:
     module: Module
     loc: Loc
-    formals: tuple[ParamType, ...]
+    formals: tuple[GenericParam, ...]
     target: Type
     trait: TraitRef | None
     methods: dict[str, MethodDecl] = field(default_factory=dict)
@@ -512,13 +619,14 @@ class MethodDecl:
     loc: Loc
     module: Module
     owner: ImplDecl | TraitDecl
-    formals: tuple[ParamType, ...]
+    formals: tuple[GenericParam, ...]
     self_kind: vocab.SelfKind | None
     self_type: Type
     params: tuple[tuple[str, Type], ...]
     result: Type
     noa: bool = False
     body: MethodBody = None
+    param_locals: tuple[int, ...] = ()
     escaped: frozenset[int] = frozenset()
     addressed: frozenset[int] = frozenset()
 
@@ -539,13 +647,13 @@ class PrimitiveType:
 @dataclass(frozen=True)
 class DataType:
     decl: DataDecl
-    args: tuple[Type, ...] = ()
+    args: tuple[GenericArg, ...] = ()
 
 
 @dataclass(frozen=True)
 class ArrayType:
     element: Type
-    length: int
+    length: ValueArg
 
 
 @dataclass(frozen=True)
@@ -568,7 +676,37 @@ class ParamType:
     default: Type | None = None
 
 
+@dataclass(eq=False)
+class ValueParam:
+    """A rigid compile-time value parameter; compared and hashed by identity."""
+
+    name: str
+    type: PrimitiveType
+
+
+@dataclass(frozen=True)
+class ValueConst:
+    """A resolved compile-time constant scalar value."""
+
+    value: int | bool
+    type: PrimitiveType
+
+
 type Type = PrimitiveType | DataType | ArrayType | SpanType | PtrType | ParamType
+type ValueArg = ValueConst | ValueParam
+type GenericParam = ParamType | ValueParam
+type GenericArg = Type | ValueArg
+type Scope = Mapping[str, Type | Decl | ValueParam]
+
+VALUE_ARG_TYPES = (ValueConst, ValueParam)
+VALUE_PARAM_PRIMS: frozenset[vocab.PrimitiveType] = frozenset((*vocab.INTEGERS, "Bool"))
+AST_TYPE_NODES = (
+    ast.PrimitiveType,
+    ast.IdType,
+    ast.ArrayType,
+    ast.SpanType,
+    ast.PtrType,
+)
 
 PTR_PREFIXES: Mapping[vocab.PtrKind, str] = {"strong": "&", "weak": "^", "raw": "*"}
 SELF_SPELLING: Mapping[vocab.SelfKind, str] = {
@@ -597,6 +735,12 @@ BYTES = SpanType(UINT8)
 class Const:
     value: bool | int | float | bytes | None
     type: PrimitiveType | SpanType
+
+
+@dataclass(frozen=True)
+class ValueRef:
+    param: ValueParam
+    type: PrimitiveType
 
 
 @dataclass(frozen=True)
@@ -729,8 +873,8 @@ class Convert:
 class Call:
     method: MethodDecl
     impl: ImplDecl
-    impl_args: tuple[Type, ...]
-    method_args: tuple[Type, ...]
+    impl_args: tuple[GenericArg, ...]
+    method_args: tuple[GenericArg, ...]
     receiver: Expr | None
     arguments: tuple[Expr, ...]
     type: Type
@@ -741,7 +885,7 @@ class TraitCall:
     trait: TraitRef
     method: str
     receiver_type: Type
-    method_args: tuple[Type, ...]
+    method_args: tuple[GenericArg, ...]
     receiver: Expr | None
     arguments: tuple[Expr, ...]
     type: Type
@@ -749,6 +893,7 @@ class TraitCall:
 
 type Expr = (
     Const
+    | ValueRef
     | Local
     | Var
     | Seq
@@ -777,17 +922,49 @@ type Expr = (
 #
 
 
+type TargetKey = DataDecl | tuple[str, str] | str | None
+
+
+@dataclass(eq=False)
+class PendingImpl:
+    module: Module
+    node: ast.Impl
+    target_key: TargetKey
+    resolved: ImplDecl | None = None
+
+
 @dataclass
 class Elaborator:
     program: ast.Program
     arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
     modules: dict[str, Module] = field(default_factory=dict)
-    datas: list[tuple[DataDecl, ast.Data]] = field(default_factory=list)
-    traits: list[tuple[TraitDecl, ast.Trait]] = field(default_factory=list)
-    impl_nodes: list[tuple[ImplDecl, ast.Impl]] = field(default_factory=list)
-    impls: list[ImplDecl] = field(default_factory=list)
+    modules_seeing: dict[Decl, list[Module]] = field(default_factory=dict)
+    datas: dict[DataDecl, ast.Data] = field(default_factory=dict)
+    traits: dict[TraitDecl, ast.Trait] = field(default_factory=dict)
+    trait_defs: dict[TraitDecl, dict[str, ast.Def]] = field(default_factory=dict)
+    all_pending_impls: list[PendingImpl] = field(default_factory=list)
+    pending_inherent_impls: dict[DataDecl, list[PendingImpl]] = field(
+        default_factory=dict
+    )
+    pending_trait_impls: dict[TraitDecl, list[PendingImpl]] = field(
+        default_factory=dict
+    )
+    pending_other_impls: list[PendingImpl] = field(default_factory=list)
+    pending_impl_methods: dict[ImplDecl, dict[str, ast.Def]] = field(
+        default_factory=dict
+    )
+    prim_impls: list[ImplDecl] = field(default_factory=list)
     impls_by_trait: dict[TraitDecl, list[ImplDecl]] = field(default_factory=dict)
     ast_defs: dict[MethodDecl, ast.Def] = field(default_factory=dict)
+    resolving_impls: set[PendingImpl] = field(default_factory=set)
+    resolving_data: set[DataDecl] = field(default_factory=set)
+    resolved_data: set[DataDecl] = field(default_factory=set)
+    resolving_traits: set[TraitDecl] = field(default_factory=set)
+    resolved_traits: set[TraitDecl] = field(default_factory=set)
+    resolving_methods: set[tuple[ImplDecl, str]] = field(default_factory=set)
+    elaborating_bodies: set[MethodDecl] = field(default_factory=set)
+    elaborated_bodies: set[MethodDecl] = field(default_factory=set)
+    declarations_resolved: bool = False
     proving: set[tuple[Type, TraitRef]] = field(default_factory=set)
 
     def declare_modules(self) -> None:
@@ -881,58 +1058,69 @@ class Elaborator:
                             f"{sym} is not declared in this module",
                         )
             self.modules[name].visible.update(visible[name])
+        for module in self.modules.values():
+            for decl in dict.fromkeys(module.visible.values()):
+                self.modules_seeing.setdefault(decl, []).append(module)
 
     def _shell(self, node: ast.Data | ast.Trait, module: Module) -> Decl:
         check_type_name(node.name, node.loc)
         match node:
             case ast.Data():
                 decl = DataDecl(node.name, module, node.loc, is_extern=node.is_extern)
-                self.datas.append((decl, node))
+                self.datas[decl] = node
                 return decl
             case ast.Trait():
                 decl = TraitDecl(node.name, module, node.loc)
-                self.traits.append((decl, node))
+                self.traits[decl] = node
                 return decl
 
     def declare_headers(self) -> None:
         self._declare_formal_shells()
-        self._resolve_trait_defaults()
+        self._index_impls()
+        self._resolve_trait_defaults(prelude_only=True)
+        self._synthesize_primitive_impls()
+        self._resolve_trait_defaults(prelude_only=False)
         self._resolve_supertraits()
         self._resolve_all_formal_bounds()
 
     def _declare_formal_shells(self) -> None:
-        for decl, node in self.datas:
+        for decl, node in self.datas.items():
             decl.formals = self._make_formal_shells(
                 node.formals, decl.module, allow_defaults=False
             )
-        for trait, node in self.traits:
+        for trait, node in self.traits.items():
             trait.formals = self._make_formal_shells(
                 node.formals, trait.module, allow_defaults=True
             )
 
-    def _resolve_trait_defaults(self) -> None:
-        for trait, node in self.traits:
+    def _resolve_trait_defaults(self, *, prelude_only: bool) -> None:
+        for trait, node in self.traits.items():
+            if is_prelude(trait.module.name) != prelude_only:
+                continue
             for i, (formal, f_node) in enumerate(
                 zip(trait.formals, node.formals, strict=True)
             ):
                 if f_node.default is None:
                     continue
+                assert isinstance(formal, ParamType)
                 scope = type_scope(trait.module, trait.formals[:i], trait.self_param)
                 formal.default = self._resolve(
-                    f_node.default, scope, check_bounds=False
+                    f_node.default, scope, trait.module, check_bounds=False
                 )
 
     def _resolve_supertraits(self) -> None:
         direct: dict[TraitDecl, tuple[TraitRef, ...]] = {}
-        for trait, node in self.traits:
+        for trait, node in self.traits.items():
             scope = type_scope(trait.module, trait.formals, trait.self_param)
             direct[trait] = tuple(
-                self._resolve_trait_ref(s, scope, trait.self_param, check_bounds=False)
+                self._resolve_trait_ref(
+                    s, scope, trait.module, trait.self_param, check_bounds=False
+                )
                 for s in node.supers
             )
-        for trait, _ in self.traits:
+        for trait in self.traits:
             self._check_supertrait_cycle(trait, direct)
-        for trait, _ in self.traits:
+        for trait in self.traits:
             found: dict[TraitRef, None] = {}
             pending = list(reversed(direct[trait]))
             while pending:
@@ -940,7 +1128,7 @@ class Elaborator:
                 if sup in found:
                     continue
                 found[sup] = None
-                env: dict[ParamType, Type] = {
+                env: dict[GenericParam, GenericArg] = {
                     sup.decl.self_param: trait.self_param,
                     **dict(zip(sup.decl.formals, sup.args, strict=True)),
                 }
@@ -952,15 +1140,15 @@ class Elaborator:
             )
 
     def _resolve_all_formal_bounds(self) -> None:
-        for decl, node in self.datas:
+        for decl, node in self.datas.items():
             scope = type_scope(decl.module, decl.formals)
             self._resolve_formal_bounds(
-                decl.formals, node.formals, scope, check_bounds=False
+                decl.formals, node.formals, scope, decl.module, check_bounds=False
             )
-        for trait, node in self.traits:
+        for trait, node in self.traits.items():
             scope = type_scope(trait.module, trait.formals, trait.self_param)
             self._resolve_formal_bounds(
-                trait.formals, node.formals, scope, check_bounds=False
+                trait.formals, node.formals, scope, trait.module, check_bounds=False
             )
 
     def _check_supertrait_cycle(
@@ -987,11 +1175,35 @@ class Elaborator:
         forbidden: frozenset[str] = frozenset(),
         *,
         allow_defaults: bool = False,
-    ) -> tuple[ParamType, ...]:
+    ) -> tuple[GenericParam, ...]:
         parsed = unique_map(((f.name, f.loc, f) for f in nodes), "type parameter")
-        result: list[ParamType] = []
+        result: list[GenericParam] = []
         seen_default = False
         for f in parsed.values():
+            if f.value_type is not None:
+                if f.name in forbidden:
+                    raise UserError(
+                        f.loc,
+                        "duplicate-name",
+                        f"{f.name} already names a parameter here",
+                    )
+                if seen_default:
+                    raise UserError(
+                        f.loc,
+                        "default-type-parameter",
+                        "type parameters with defaults must be trailing",
+                    )
+                if (
+                    not isinstance(f.value_type, ast.PrimitiveType)
+                    or f.value_type.name not in VALUE_PARAM_PRIMS
+                ):
+                    raise UserError(
+                        f.value_type.loc,
+                        "not-comptime",
+                        "value parameter type must be an integer type or Bool",
+                    )
+                result.append(ValueParam(f.name, PrimitiveType(f.value_type.name)))
+                continue
             check_type_name(f.name, f.loc)
             if f.name in module.visible or f.name in forbidden:
                 raise UserError(
@@ -1019,17 +1231,20 @@ class Elaborator:
 
     def _resolve_formal_bounds(
         self,
-        formals: tuple[ParamType, ...],
+        formals: tuple[GenericParam, ...],
         nodes: tuple[ast.Formal, ...],
-        scope: Mapping[str, Type | Decl],
+        scope: Scope,
+        module: Module,
         *,
         check_bounds: bool,
     ) -> None:
         for formal, f_node in zip(formals, nodes, strict=True):
+            if isinstance(formal, ValueParam):
+                continue
             expanded: list[TraitRef] = []
             for b_node in f_node.bounds:
                 ref = self._resolve_trait_ref(
-                    b_node, scope, formal, check_bounds=check_bounds
+                    b_node, scope, module, formal, check_bounds=check_bounds
                 )
                 expanded.extend(ref.decl.required_for(formal, ref.args))
             formal.bounds = tuple(dict.fromkeys(expanded))
@@ -1038,58 +1253,67 @@ class Elaborator:
         self,
         nodes: tuple[ast.Formal, ...],
         module: Module,
-        outer_scope: Mapping[str, Type | Decl],
+        outer_scope: Scope,
         forbidden: frozenset[str] = frozenset(),
         *,
         check_bounds: bool = True,
-    ) -> tuple[ParamType, ...]:
+    ) -> tuple[GenericParam, ...]:
         formals = self._make_formal_shells(
             nodes, module, forbidden, allow_defaults=False
         )
-        scope = {**outer_scope, **{f.name: f for f in formals}}
-        self._resolve_formal_bounds(formals, nodes, scope, check_bounds=check_bounds)
+        scope: dict[str, Type | Decl | ValueParam] = {
+            **outer_scope,
+            **{f.name: f for f in formals},
+        }
+        self._resolve_formal_bounds(
+            formals, nodes, scope, module, check_bounds=check_bounds
+        )
         return formals
 
-    def declare_impls(self) -> None:
-        trait_defs = {
+    def _index_impls(self) -> None:
+        self.trait_defs = {
             trait: unique_map(((d.name, d.loc, d) for d in node.body), "method")
-            for trait, node in self.traits
+            for trait, node in self.traits.items()
         }
-        groups: dict[Decl, list[ImplDecl]] = {
-            d: [] for d in (*(s for s, _ in self.datas), *(tr for tr, _ in self.traits))
-        }
-        builtin_impls: list[ImplDecl] = []
-
-        self._synthesize_primitive_impls(groups)
-
         for name, file in self.program.modules.items():
             module = self.modules[name]
             for node in file.definitions:
                 if not isinstance(node, ast.Impl):
                     continue
-                impl = self._declare_impl(node, module, trait_defs)
-                self._record_impl(impl)
-                self.impl_nodes.append((impl, node))
-                if impl.trait is not None:
-                    groups[impl.trait.decl].append(impl)
-                elif isinstance(node.type, ast.IdType):
-                    groups[module.visible[node.type.name]].append(impl)
+                pending = PendingImpl(module, node, impl_target_key(node, module))
+                self.all_pending_impls.append(pending)
+                if (
+                    node.trait is not None
+                    and isinstance(node.trait, ast.IdType)
+                    and isinstance(tr := module.visible.get(node.trait.name), TraitDecl)
+                ):
+                    self.pending_trait_impls.setdefault(tr, []).append(pending)
+                elif (
+                    node.trait is None
+                    and isinstance(node.type, ast.IdType)
+                    and isinstance(dd := module.visible.get(node.type.name), DataDecl)
+                ):
+                    self.pending_inherent_impls.setdefault(dd, []).append(pending)
                 else:
-                    builtin_impls.append(impl)
-
-        for module in self.modules.values():
-            for impl in builtin_impls:
-                add_module_impl(module, impl)
-            for decl in dict.fromkeys(module.visible.values()):
-                for impl in groups[decl]:
-                    add_module_impl(module, impl)
+                    self.pending_other_impls.append(pending)
 
     def _record_impl(self, impl: ImplDecl) -> None:
-        self.impls.append(impl)
         if impl.trait is not None:
             self.impls_by_trait.setdefault(impl.trait.decl, []).append(impl)
 
-    def _synthesize_primitive_impls(self, groups: dict[Decl, list[ImplDecl]]) -> None:
+    def _attach_impl_to_modules(self, impl: ImplDecl, node: ast.Impl | None) -> None:
+        if impl.trait is not None:
+            for mod in self.modules_seeing.get(impl.trait.decl, ()):
+                add_module_impl(mod, impl)
+        elif node is not None and isinstance(node.type, ast.IdType):
+            decl = impl.module.visible[node.type.name]
+            for mod in self.modules_seeing.get(decl, ()):
+                add_module_impl(mod, impl)
+        else:
+            for mod in self.modules.values():
+                add_module_impl(mod, impl)
+
+    def _synthesize_primitive_impls(self) -> None:
         core = self.modules["prelude.core"]
 
         def core_trait(name: str) -> TraitDecl:
@@ -1103,7 +1327,7 @@ class Elaborator:
             methods: tuple[
                 tuple[str, tuple[tuple[str, Type], ...], Type, MethodBody], ...
             ],
-            trait_args: tuple[Type, ...] = (),
+            trait_args: tuple[GenericArg, ...] = (),
         ) -> None:
             target = PrimitiveType(prim)
             ref = TraitRef(
@@ -1125,8 +1349,9 @@ class Elaborator:
                     noa=True,
                     body=body,
                 )
+            self.prim_impls.append(impl)
             self._record_impl(impl)
-            groups[trait].append(impl)
+            self._attach_impl_to_modules(impl, None)
 
         peq = core_trait("PartialEq")
         eq = core_trait("Eq")
@@ -1224,31 +1449,234 @@ class Elaborator:
                 )
         return defs
 
+    def ensure_impl_header(self, pending: PendingImpl) -> ImplDecl:
+        if pending.resolved is not None:
+            return pending.resolved
+        if pending in self.resolving_impls:
+            raise UserError(
+                pending.node.loc,
+                "comptime-cycle",
+                "impl header depends on itself at compile time",
+            )
+        self.resolving_impls.add(pending)
+        try:
+            impl, defs = self._declare_impl(pending.node, pending.module)
+            pending.resolved = impl
+            self.pending_impl_methods[impl] = defs
+            self._record_impl(impl)
+            self._attach_impl_to_modules(impl, pending.node)
+            return impl
+        finally:
+            self.resolving_impls.discard(pending)
+
+    def ensure_trait_impls(
+        self,
+        trait: TraitDecl,
+        receiver: Type | None = None,
+        *,
+        numeric_only: bool = False,
+    ) -> None:
+        if self.declarations_resolved:
+            return
+        key = type_key(receiver) if receiver is not None else None
+        for pending in self.pending_trait_impls.get(trait, ()):
+            if pending.resolved is not None:
+                continue
+            if numeric_only:
+                if not (
+                    isinstance(pending.target_key, tuple)
+                    and pending.target_key[0] == "prim"
+                    and pending.target_key[1] in vocab.NUMBERS
+                ):
+                    continue
+            elif (
+                key is not None
+                and pending.target_key is not None
+                and pending.target_key != key
+            ):
+                continue
+            self.ensure_impl_header(pending)
+
+    def ensure_inherent_impls(self, receiver: Type) -> None:
+        if self.declarations_resolved:
+            return
+        if isinstance(receiver, DataType):
+            for pending in self.pending_inherent_impls.get(receiver.decl, ()):
+                if pending.resolved is None:
+                    self.ensure_impl_header(pending)
+            return
+        key = type_key(receiver)
+        for pending in self.pending_other_impls:
+            if (
+                pending.resolved is None
+                and pending.node.trait is None
+                and (
+                    key is None
+                    or pending.target_key is None
+                    or pending.target_key == key
+                )
+            ):
+                self.ensure_impl_header(pending)
+
+    def ensure_data_cases(self, decl: DataDecl) -> None:
+        if self.declarations_resolved or decl in self.resolved_data:
+            return
+        if decl in self.resolving_data:
+            raise UserError(
+                decl.loc,
+                "comptime-cycle",
+                f"definition of {decl.name} depends on itself at compile time",
+            )
+        self.resolving_data.add(decl)
+        try:
+            node = self.datas[decl]
+            scope = type_scope(decl.module, decl.formals)
+            if node.is_extern:
+                decl.cases = ()
+            elif len(node.cases) == 1 and node.cases[0].name is None:
+                fields = self._resolve_fields(node.cases[0].fields, scope, decl.module)
+                decl.cases = (CaseDecl(None, 0, fields),)
+            else:
+                unique_cases = unique_map(
+                    ((c.name or "", c.loc, c) for c in node.cases), "case"
+                )
+                decl.cases = tuple(
+                    CaseDecl(
+                        c.name, tag, self._resolve_fields(c.fields, scope, decl.module)
+                    )
+                    for tag, c in enumerate(unique_cases.values())
+                )
+            self.resolved_data.add(decl)
+        finally:
+            self.resolving_data.discard(decl)
+
+    def ensure_trait_methods(self, trait: TraitDecl) -> None:
+        if self.declarations_resolved or trait in self.resolved_traits:
+            return
+        if trait in self.resolving_traits:
+            raise UserError(
+                trait.loc,
+                "comptime-cycle",
+                f"trait {trait.name} depends on itself at compile time",
+            )
+        self.resolving_traits.add(trait)
+        try:
+            node = self.traits[trait]
+            outer = frozenset(f.name for f in trait.formals)
+            scope = type_scope(trait.module, trait.formals, trait.self_param)
+            for d in node.body:
+                method = self._resolve_method(
+                    d, trait.module, trait, trait.self_param, scope, outer
+                )
+                trait.methods[d.name] = method
+                self.ast_defs[method] = d
+            self.resolved_traits.add(trait)
+        finally:
+            self.resolving_traits.discard(trait)
+
+    def ensure_impl_method(self, impl: ImplDecl, name: str) -> MethodDecl | None:
+        if name in impl.methods:
+            return impl.methods[name]
+        if not self.declarations_resolved:
+            defs = self.pending_impl_methods.get(impl)
+            if defs is not None and name in defs:
+                d = defs[name]
+                key = (impl, name)
+                if key in self.resolving_methods:
+                    raise UserError(
+                        d.loc,
+                        "comptime-cycle",
+                        f"signature of {name!r} depends on itself at compile time",
+                    )
+                self.resolving_methods.add(key)
+                try:
+                    outer = frozenset(f.name for f in impl.formals)
+                    scope = type_scope(impl.module, impl.formals, impl.target)
+                    method = self._resolve_method(
+                        d, impl.module, impl, impl.target, scope, outer
+                    )
+                    impl.methods[name] = method
+                    self.ast_defs[method] = d
+                    if impl.trait is not None:
+                        self.ensure_trait_methods(impl.trait.decl)
+                        self._check_impl_signature(
+                            impl, method, impl.trait.decl.methods[name]
+                        )
+                    return method
+                finally:
+                    self.resolving_methods.discard(key)
+        if impl.trait is not None:
+            self.ensure_trait_methods(impl.trait.decl)
+            return impl.trait.decl.methods.get(name)
+        return None
+
+    def ensure_method_body(self, method: MethodDecl) -> None:
+        if method in self.elaborated_bodies:
+            return
+        ast_def = self.ast_defs.get(method)
+        if ast_def is None or ast_def.body is None:
+            return
+        if method in self.elaborating_bodies:
+            raise UserError(
+                method.loc,
+                "comptime-cycle",
+                f"compile-time evaluation of {method.name!r} depends on itself",
+            )
+        self.elaborating_bodies.add(method)
+        try:
+            all_formals = (*method.owner.formals, *method.formals)
+            types = type_scope(method.module, all_formals, method.self_type)
+            ids = count()
+            values: dict[str, Expr] = {
+                f.name: ValueRef(f, f.type)
+                for f in all_formals
+                if isinstance(f, ValueParam)
+            }
+            param_locals: list[int] = []
+            if method.self_kind is not None:
+                lid = next(ids)
+                values["self"] = Local(lid, "self", method.self_param_type)
+                param_locals.append(lid)
+            for p_name, p_type in method.params:
+                lid = next(ids)
+                values[p_name] = Local(lid, p_name, p_type)
+                param_locals.append(lid)
+            body_el = BodyElaborator(
+                self, method.module, types, values, ids, in_noa=method.noa
+            )
+            method.body = body_el.check(ast_def.body, method.result)
+            method.param_locals = tuple(param_locals)
+            method.escaped = frozenset(body_el.escaped)
+            method.addressed = frozenset(body_el.addressed)
+            self.elaborated_bodies.add(method)
+        finally:
+            self.elaborating_bodies.discard(method)
+
     def _declare_impl(
         self,
         node: ast.Impl,
         module: Module,
-        trait_defs: Mapping[TraitDecl, Mapping[str, ast.Def]],
-    ) -> ImplDecl:
+    ) -> tuple[ImplDecl, dict[str, ast.Def]]:
         defs = self._check_impl_defs(node.defs, module, bool(node.formals))
         formals = self.make_formals(
             node.formals, module, module.visible, check_bounds=False
         )
         scope = type_scope(module, formals)
-        target = self._resolve(node.type, scope, check_bounds=False)
+        target = self._resolve(node.type, scope, module, check_bounds=False)
         trait = (
             None
             if node.trait is None
             else self._resolve_trait_ref(
                 node.trait,
                 type_scope(module, formals, target),
+                module,
                 target,
                 check_bounds=False,
             )
         )
         check_orphan_impl(module, target, trait, node.loc)
         if trait is not None:
-            members = trait_defs[trait.decl]
+            members = self.trait_defs[trait.decl]
             for d in defs.values():
                 if d.name not in members:
                     raise UserError(
@@ -1270,7 +1698,7 @@ class Elaborator:
                         f"this impl does not define {m_name}",
                     )
         used = free_params(target) | (
-            free_params_trait(trait) if trait is not None else frozenset[ParamType]()
+            free_params_trait(trait) if trait is not None else frozenset[GenericParam]()
         )
         for formal, f_node in zip(formals, node.formals, strict=True):
             if formal not in used:
@@ -1279,65 +1707,46 @@ class Elaborator:
                     "unconstrained-type-parameter",
                     f"{f_node.name} does not appear in the impl's type or trait",
                 )
-        return ImplDecl(module, node.loc, formals, target, trait)
+        return ImplDecl(module, node.loc, formals, target, trait), defs
 
     def resolve_declarations(self) -> None:
+        for pending in self.all_pending_impls:
+            self.ensure_impl_header(pending)
         # All impl targets and traits now exist, so `implements()` works and bounds can be checked.
-        for decl, node in self.datas:
+        for decl, node in self.datas.items():
             self._check_formal_header_bounds(decl.formals, node.formals)
-        for trait, node in self.traits:
+        for trait, node in self.traits.items():
             self._check_formal_header_bounds(trait.formals, node.formals)
             for sup in trait.supers:
                 self._check_trait_bounds(sup, trait.loc)
-        for impl, node in self.impl_nodes:
-            self._check_formal_header_bounds(impl.formals, node.formals)
-            self._check_type_bounds(impl.target, node.type.loc)
+        for pending in self.all_pending_impls:
+            impl = pending.resolved
+            assert impl is not None
+            self._check_formal_header_bounds(impl.formals, pending.node.formals)
+            self._check_type_bounds(impl.target, pending.node.type.loc)
             if impl.trait is not None:
-                assert node.trait is not None
-                self._check_trait_bounds(impl.trait, node.trait.loc)
-        for decl, node in self.datas:
-            scope = type_scope(decl.module, decl.formals)
-            if node.is_extern:
-                decl.cases = ()
-            elif len(node.cases) == 1 and node.cases[0].name is None:
-                fields = self._resolve_fields(node.cases[0].fields, scope)
-                decl.cases = (CaseDecl(None, 0, fields),)
-            else:
-                unique_cases = unique_map(
-                    ((c.name or "", c.loc, c) for c in node.cases), "case"
-                )
-                decl.cases = tuple(
-                    CaseDecl(c.name, tag, self._resolve_fields(c.fields, scope))
-                    for tag, c in enumerate(unique_cases.values())
-                )
-        for trait, node in self.traits:
-            outer = frozenset(f.name for f in trait.formals)
-            scope = type_scope(trait.module, trait.formals, trait.self_param)
-            for d in node.body:
-                method = self._resolve_method(
-                    d, trait.module, trait, trait.self_param, scope, outer
-                )
-                trait.methods[d.name] = method
-                self.ast_defs[method] = d
-        for impl, node in self.impl_nodes:
-            outer = frozenset(f.name for f in impl.formals)
-            scope = type_scope(impl.module, impl.formals, impl.target)
-            for d in node.defs:
-                method = self._resolve_method(
-                    d, impl.module, impl, impl.target, scope, outer
-                )
-                impl.methods[d.name] = method
-                self.ast_defs[method] = d
-                if impl.trait is not None:
-                    self._check_impl_signature(
-                        impl, method, impl.trait.decl.methods[d.name]
-                    )
+                assert pending.node.trait is not None
+                self._check_trait_bounds(impl.trait, pending.node.trait.loc)
+        for decl in self.datas:
+            self.ensure_data_cases(decl)
+        for trait in self.traits:
+            self.ensure_trait_methods(trait)
+        for pending in self.all_pending_impls:
+            impl = pending.resolved
+            assert impl is not None
+            for d in pending.node.defs:
+                self.ensure_impl_method(impl, d.name)
+        self.declarations_resolved = True
         registered_inherent: list[ImplDecl] = []
         registered_by_trait: dict[TraitDecl, list[ImplDecl]] = {}
-        for impl in self.impls:
+        ordered_impls = (
+            *self.prim_impls,
+            *(p.resolved for p in self.all_pending_impls if p.resolved is not None),
+        )
+        for impl in ordered_impls:
             if impl.trait is not None:
                 trait_decl = impl.trait.decl
-                sup_env: dict[ParamType, Type] = {
+                sup_env: dict[GenericParam, GenericArg] = {
                     trait_decl.self_param: impl.target,
                     **dict(zip(trait_decl.formals, impl.trait.args, strict=True)),
                 }
@@ -1357,9 +1766,11 @@ class Elaborator:
             self._register_impl(impl, bucket)
 
     def _check_formal_header_bounds(
-        self, formals: tuple[ParamType, ...], nodes: tuple[ast.Formal, ...]
+        self, formals: tuple[GenericParam, ...], nodes: tuple[ast.Formal, ...]
     ) -> None:
         for formal, f_node in zip(formals, nodes, strict=True):
+            if isinstance(formal, ValueParam):
+                continue
             if formal.default is not None:
                 assert f_node.default is not None
                 self._check_type_bounds(formal.default, f_node.default.loc)
@@ -1367,23 +1778,27 @@ class Elaborator:
                 self._check_trait_bounds(req, f_node.loc)
 
     def _resolve_fields(
-        self, fields: tuple[ast.Param, ...], scope: Mapping[str, Type | Decl]
+        self, fields: tuple[ast.Param, ...], scope: Scope, module: Module
     ) -> tuple[FieldDecl, ...]:
         resolved = unique_map(
-            ((p.name, p.loc, self.resolve(p.type, scope)) for p in fields), "field"
+            ((p.name, p.loc, self.resolve(p.type, scope, module)) for p in fields),
+            "field",
         )
         return tuple(FieldDecl(name, ty) for name, ty in resolved.items())
 
     def _impls_overlap(self, earlier: ImplDecl, later: ImplDecl) -> bool:
         formals = frozenset((*earlier.formals, *later.formals))
-        pairs: list[tuple[Type, Type]] = [(earlier.target, later.target)]
+        pairs: list[tuple[GenericArg, GenericArg]] = [(earlier.target, later.target)]
         if earlier.trait is not None and later.trait is not None:
             pairs.extend(zip(earlier.trait.args, later.trait.args, strict=True))
         sub = unify_symmetric_many(pairs, formals)
         if sub is None:
             return False
         for formal in (*earlier.formals, *later.formals):
+            if isinstance(formal, ValueParam):
+                continue
             resolved = sub.get(formal, formal)
+            assert is_type(resolved)
             if free_params(resolved) & formals:
                 continue
             for req in formal.bounds:
@@ -1426,17 +1841,22 @@ class Elaborator:
         module: Module,
         owner: ImplDecl | TraitDecl,
         self_type: Type,
-        outer_scope: Mapping[str, Type | Decl],
+        outer_scope: Scope,
         forbidden: frozenset[str],
     ) -> MethodDecl:
         formals = self.make_formals(node.formals, module, outer_scope, forbidden)
-        scope = {**outer_scope, **{f.name: f for f in formals}}
+        scope: dict[str, Type | Decl | ValueParam] = {
+            **outer_scope,
+            **{f.name: f for f in formals},
+        }
         params_map = unique_map(
-            ((p.name, p.loc, self.resolve(p.type, scope)) for p in node.params),
+            ((p.name, p.loc, self.resolve(p.type, scope, module)) for p in node.params),
             "parameter",
         )
         result = (
-            UNIT if node.return_type is None else self.resolve(node.return_type, scope)
+            UNIT
+            if node.return_type is None
+            else self.resolve(node.return_type, scope, module)
         )
         if (
             node.link_name is not None
@@ -1479,7 +1899,7 @@ class Elaborator:
     ) -> None:
         assert impl.trait is not None
         trait_decl = impl.trait.decl
-        env_trait: dict[ParamType, Type] = {
+        env_trait: dict[GenericParam, GenericArg] = {
             trait_decl.self_param: impl.target,
             **dict(zip(trait_decl.formals, impl.trait.args, strict=True)),
         }
@@ -1490,7 +1910,7 @@ class Elaborator:
             and len(written.params) == len(required.params)
         )
         if ok:
-            env: dict[ParamType, Type] = {
+            env: dict[GenericParam, GenericArg] = {
                 **env_trait,
                 **dict(zip(required.formals, written.formals, strict=True)),
             }
@@ -1498,8 +1918,7 @@ class Elaborator:
             req_result = substitute(required.result, env)
             ok = (
                 all(
-                    frozenset(w.bounds)
-                    == frozenset(substitute_trait(b, env) for b in r.bounds)
+                    formal_matches(w, r, env)
                     for w, r in zip(written.formals, required.formals, strict=True)
                 )
                 and tuple(ty for _, ty in written.params) == req_params
@@ -1526,26 +1945,8 @@ class Elaborator:
         )
 
     def elaborate_bodies(self) -> None:
-        for method, ast_def in self.ast_defs.items():
-            if ast_def.body is None:
-                continue
-            types = type_scope(
-                method.module,
-                (*method.owner.formals, *method.formals),
-                method.self_type,
-            )
-            ids = count()
-            values: dict[str, Expr] = {}
-            if method.self_kind is not None:
-                values["self"] = Local(next(ids), "self", method.self_param_type)
-            for p_name, p_type in method.params:
-                values[p_name] = Local(next(ids), p_name, p_type)
-            body_el = BodyElaborator(
-                self, method.module, types, values, ids, in_noa=method.noa
-            )
-            method.body = body_el.check(ast_def.body, method.result)
-            method.escaped = frozenset(body_el.escaped)
-            method.addressed = frozenset(body_el.addressed)
+        for method in tuple(self.ast_defs):
+            self.ensure_method_body(method)
 
     def resolve_entry(self, entry: str) -> MethodDecl:
         module = self.modules[self.program.entry]
@@ -1576,23 +1977,83 @@ class Elaborator:
         return found.method
 
     def arc_impl(self) -> ImplDecl:
-        arc = self.modules["prelude.arc"].visible["Arc"]
-        for impl in self.impls:
-            if (
-                impl.trait is None
-                and isinstance(impl.target, DataType)
-                and impl.target.decl is arc
-            ):
+        arc_mod = self.modules["prelude.arc"]
+        arc = arc_mod.visible["Arc"]
+        for impl in arc_mod.inherent_impls:
+            if isinstance(impl.target, DataType) and impl.target.decl is arc:
                 return impl
         raise InternalError("prelude.arc.Arc inherent impl is missing")
 
-    def resolve(self, node: ast.TypeNode, scope: Mapping[str, Type | Decl]) -> Type:
-        return self._resolve(node, scope, check_bounds=True)
+    def resolve(self, node: ast.TypeNode, scope: Scope, module: Module) -> Type:
+        return self._resolve(node, scope, module, check_bounds=True)
+
+    def resolve_value_arg(
+        self,
+        node: ast.ExprNode,
+        expected: PrimitiveType,
+        scope: Scope,
+        module: Module,
+    ) -> ValueArg:
+        if isinstance(node, ast.LiteralExpr) and isinstance(node.value, int):
+            if expected.name == "Bool":
+                if isinstance(node.value, bool):
+                    return ValueConst(node.value, expected)
+            elif not isinstance(node.value, bool):
+                return ValueConst(
+                    check_comptime_int(node.value, expected.name, self.arch, node.loc),
+                    expected,
+                )
+        if isinstance(node, ast.LidExpr) and isinstance(
+            param := scope.get(node.name), ValueParam
+        ):
+            if param.type != expected:
+                raise UserError(
+                    node.loc,
+                    "type-mismatch",
+                    f"expected {describe(expected)}, found {describe(param.type)}",
+                )
+            return param
+        values: dict[str, Expr] = {
+            name: ValueRef(item, item.type)
+            for name, item in scope.items()
+            if isinstance(item, ValueParam)
+        }
+        body_el = BodyElaborator(self, module, scope, values, count(), in_noa=False)
+        expr = body_el.check(node, expected)
+        val = eval_comptime(self, expr, node.loc)
+        assert isinstance(val, int | bool)
+        return ValueConst(val, expected)
+
+    def resolve_generic_arg(
+        self,
+        formal: GenericParam,
+        arg: ast.GenericArg,
+        scope: Scope,
+        module: Module,
+        *,
+        check_bounds: bool = True,
+    ) -> GenericArg:
+        if isinstance(formal, ParamType):
+            if not isinstance(arg, AST_TYPE_NODES):
+                raise UserError(
+                    arg.loc,
+                    "type-mismatch",
+                    f"expected a type argument for {formal.name}",
+                )
+            return self._resolve(arg, scope, module, check_bounds=check_bounds)
+        if isinstance(arg, AST_TYPE_NODES):
+            raise UserError(
+                arg.loc,
+                "type-mismatch",
+                f"expected a {describe(formal.type)} value for {formal.name}",
+            )
+        return self.resolve_value_arg(arg, formal.type, scope, module)
 
     def _resolve(
         self,
         node: ast.TypeNode,
-        scope: Mapping[str, Type | Decl],
+        scope: Scope,
+        module: Module,
         *,
         check_bounds: bool,
     ) -> Type:
@@ -1601,20 +2062,26 @@ class Elaborator:
                 return PrimitiveType(name)
             case ast.SpanType(element=element):
                 return SpanType(
-                    self._resolve(element, scope, check_bounds=check_bounds)
+                    self._resolve(element, scope, module, check_bounds=check_bounds)
                 )
             case ast.ArrayType(element=element, length=length):
-                elem = self._resolve(element, scope, check_bounds=check_bounds)
-                if not 0 <= length < (1 << (vocab.ptr_bits(self.arch) - 1)):
-                    raise UserError(
-                        node.loc,
-                        "array-too-long",
-                        f"an array cannot hold {length} values",
+                elem = self._resolve(element, scope, module, check_bounds=check_bounds)
+                val = self.resolve_value_arg(length, USIZE, scope, module)
+                if isinstance(val, ValueConst):
+                    assert isinstance(val.value, int) and not isinstance(
+                        val.value, bool
                     )
-                return ArrayType(elem, length)
+                    if not 0 <= val.value < (1 << (vocab.ptr_bits(self.arch) - 1)):
+                        raise UserError(
+                            node.loc,
+                            "array-too-long",
+                            f"an array cannot hold {val.value} values",
+                        )
+                return ArrayType(elem, val)
             case ast.PtrType(kind=kind, target=target):
                 return PtrType(
-                    kind, self._resolve(target, scope, check_bounds=check_bounds)
+                    kind,
+                    self._resolve(target, scope, module, check_bounds=check_bounds),
                 )
             case ast.IdType(name=name, arguments=arguments):
                 if name not in scope:
@@ -1622,47 +2089,83 @@ class Elaborator:
                         node.loc, "missing-symbol", f"unknown type {name!r}"
                     )
                 found = scope[name]
-                args = tuple(
-                    self._resolve(a, scope, check_bounds=check_bounds)
-                    for a in arguments
-                )
                 return self._apply_type(
-                    found, args, name, node.loc, check_bounds=check_bounds
+                    found,
+                    arguments,
+                    name,
+                    scope,
+                    module,
+                    node.loc,
+                    check_bounds=check_bounds,
                 )
 
     def _apply_type(
         self,
-        found: Type | Decl,
-        args: tuple[Type, ...],
+        found: Type | Decl | ValueParam,
+        arguments: tuple[ast.GenericArg, ...],
         name: str,
+        scope: Scope,
+        module: Module,
         loc: Loc,
         *,
         check_bounds: bool,
     ) -> Type:
         match found:
             case DataDecl():
-                if len(args) != len(found.formals):
+                if len(arguments) != len(found.formals):
                     raise UserError(
                         loc,
                         "type-argument-count",
                         f"{found.name} expects {len(found.formals)} type arguments",
                     )
+                args = tuple(
+                    self.resolve_generic_arg(
+                        f, a, scope, module, check_bounds=check_bounds
+                    )
+                    for f, a in zip(found.formals, arguments, strict=True)
+                )
                 if check_bounds:
                     self.check_bounds(found.formals, args, loc)
                 return DataType(found, args)
             case TraitDecl():
                 raise UserError(loc, "trait-as-type", f"{name} is a trait, not a type")
-            case _ if args:
+            case ValueParam():
+                raise UserError(
+                    loc, "missing-symbol", f"{name} is a value parameter, not a type"
+                )
+            case _ if arguments:
                 raise UserError(
                     loc, "type-argument-count", f"{name} takes no type arguments"
                 )
             case _:
                 return found
 
+    def resolve_trait_args(
+        self,
+        trait: TraitDecl,
+        arguments: tuple[ast.GenericArg, ...],
+        scope: Scope,
+        module: Module,
+        loc: Loc,
+        *,
+        check_bounds: bool = True,
+    ) -> tuple[GenericArg, ...]:
+        if len(arguments) > len(trait.formals):
+            raise UserError(
+                loc,
+                "type-argument-count",
+                f"{trait.name} expects at most {len(trait.formals)} type arguments",
+            )
+        return tuple(
+            self.resolve_generic_arg(f, a, scope, module, check_bounds=check_bounds)
+            for f, a in zip(trait.formals, arguments, strict=False)
+        )
+
     def _resolve_trait_ref(
         self,
         node: ast.TypeNode,
-        scope: Mapping[str, Type | Decl],
+        scope: Scope,
+        module: Module,
         self_type: Type,
         *,
         check_bounds: bool,
@@ -1673,8 +2176,13 @@ class Elaborator:
         if not isinstance(found, TraitDecl):
             raise UserError(node.loc, "not-a-trait", "expected a trait")
         assert isinstance(node, ast.IdType)
-        args = tuple(
-            self._resolve(a, scope, check_bounds=check_bounds) for a in node.arguments
+        args = self.resolve_trait_args(
+            found,
+            node.arguments,
+            scope,
+            module,
+            node.loc,
+            check_bounds=check_bounds,
         )
         filled = self.fill_defaults(found, args, self_type, node.loc)
         if check_bounds:
@@ -1686,12 +2194,14 @@ class Elaborator:
     def fill_defaults(
         self,
         decl: TraitDecl,
-        args: tuple[Type, ...],
+        args: tuple[GenericArg, ...],
         self_type: Type,
         loc: Loc,
-    ) -> tuple[Type, ...]:
+    ) -> tuple[GenericArg, ...]:
         formals = decl.formals
-        min_args = sum(1 for f in formals if f.default is None)
+        min_args = sum(
+            1 for f in formals if isinstance(f, ValueParam) or f.default is None
+        )
         if not min_args <= len(args) <= len(formals):
             if min_args == len(formals):
                 msg = f"{decl.name} expects {len(formals)} type arguments"
@@ -1703,13 +2213,13 @@ class Elaborator:
             raise UserError(loc, "type-argument-count", msg)
         if len(args) == len(formals):
             return args
-        env: dict[ParamType, Type] = {decl.self_param: self_type}
-        filled: list[Type] = []
+        env: dict[GenericParam, GenericArg] = {decl.self_param: self_type}
+        filled: list[GenericArg] = []
         for i, formal in enumerate(formals):
             if i < len(args):
                 val = args[i]
             else:
-                assert formal.default is not None
+                assert isinstance(formal, ParamType) and formal.default is not None
                 val = substitute(formal.default, env)
             filled.append(val)
             env[formal] = val
@@ -1725,26 +2235,30 @@ class Elaborator:
 
     def _check_trait_bounds(self, ref: TraitRef, loc: Loc) -> None:
         for arg in ref.args:
-            self._check_type_bounds(arg, loc)
+            if is_type(arg):
+                self._check_type_bounds(arg, loc)
         if ref.decl.formals:
             self.check_bounds(ref.decl.formals, ref.args, loc)
 
     def check_bounds(
         self,
-        formals: tuple[ParamType, ...],
-        args: tuple[Type, ...],
+        formals: tuple[GenericParam, ...],
+        args: tuple[GenericArg, ...],
         loc: Loc,
         self_param: ParamType | None = None,
         self_type: Type | None = None,
-        parent_env: Mapping[ParamType, Type] = {},
+        parent_env: Mapping[GenericParam, GenericArg] = {},
     ) -> None:
-        env: dict[ParamType, Type] = {
+        env: dict[GenericParam, GenericArg] = {
             **parent_env,
             **dict(zip(formals, args, strict=True)),
         }
         if self_param is not None and self_type is not None:
             env[self_param] = self_type
         for formal, arg in zip(formals, args, strict=True):
+            if isinstance(formal, ValueParam):
+                continue
+            assert is_type(arg)
             for req in formal.bounds:
                 sub_req = substitute_trait(req, env)
                 if not self.implements(arg, sub_req):
@@ -1758,6 +2272,7 @@ class Elaborator:
     def implements(self, type_: Type, trait: TraitRef) -> bool:
         if isinstance(type_, ParamType) and trait in type_.bounds:
             return True
+        self.ensure_trait_impls(trait.decl, type_)
         key = (type_, trait)
         if key in self.proving:
             raise UserError(
@@ -1786,8 +2301,8 @@ class Elaborator:
         self,
         impl: ImplDecl,
         receiver: Type,
-        trait_args: tuple[Type, ...] = (),
-    ) -> Mapping[ParamType, Type] | None:
+        trait_args: tuple[GenericArg, ...] = (),
+    ) -> Mapping[GenericParam, GenericArg] | None:
         return match_impl_bindings(
             impl, receiver, trait_args, self.implements, complete=False
         )
@@ -1799,42 +2314,78 @@ class Elaborator:
         loc: Loc,
         module: Module,
         only: TraitDecl | None = None,
-        trait_args: tuple[Type, ...] = (),
+        trait_args: tuple[GenericArg, ...] = (),
     ) -> list[LookupHit]:
+        resolved = self.declarations_resolved
         tiers: tuple[tuple[bool, Iterable[ImplDecl]], ...]
         if only is not None:
-            tiers = ((True, module.trait_impls.get(only, ())),)
+            if not resolved:
+                self.ensure_trait_impls(only, receiver)
+                self.ensure_trait_methods(only)
+            bucket = module.trait_impls.get(only, ())
+            tiers = ((True, bucket if resolved else tuple(bucket)),)
         else:
-            all_trait = (
-                impl for bucket in module.trait_impls.values() for impl in bucket
+            if not resolved:
+                self.ensure_inherent_impls(receiver)
+            inherent: Iterable[ImplDecl] = (
+                module.inherent_impls if resolved else tuple(module.inherent_impls)
             )
-            tiers = ((False, module.inherent_impls), (True, all_trait))
+            tiers = ((False, inherent), (True, ()))
+
         for is_trait, candidates in tiers:
+            if is_trait and only is None:
+                if not resolved:
+                    for decl in dict.fromkeys(module.visible.values()):
+                        if isinstance(decl, TraitDecl):
+                            self.ensure_trait_impls(decl, receiver)
+                            self.ensure_trait_methods(decl)
+                    candidates = tuple(
+                        impl
+                        for bucket in module.trait_impls.values()
+                        for impl in bucket
+                    )
+                else:
+                    candidates = (
+                        impl
+                        for bucket in module.trait_impls.values()
+                        for impl in bucket
+                    )
             found: list[LookupHit] = []
             for impl in candidates:
-                method = impl.methods.get(name) or (
-                    impl.trait.decl.methods.get(name)
-                    if impl.trait is not None
-                    else None
-                )
-                if method is None:
-                    continue
-                bound = self.match_impl_partial(
-                    impl, receiver, trait_args if is_trait else ()
-                )
-                if bound is not None:
-                    found.append(ResolvedCall(method, impl, bound))
-            if is_trait and isinstance(receiver, ParamType):
-                promised = tuple(
-                    BoundCall(bound, bound.decl.methods[name])
-                    for bound in receiver.bounds
-                    if name in bound.decl.methods
-                    and (only is None or bound.decl is only)
-                    and all(
-                        a == b for a, b in zip(bound.args, trait_args, strict=False)
+                if resolved:
+                    method = impl.methods.get(name) or (
+                        impl.trait.decl.methods.get(name)
+                        if impl.trait is not None
+                        else None
                     )
-                )
-                covered = {p.trait for p in promised}
+                    if method is None:
+                        continue
+                    bound = self.match_impl_partial(
+                        impl, receiver, trait_args if is_trait else ()
+                    )
+                    if bound is not None:
+                        found.append(ResolvedCall(method, impl, bound))
+                else:
+                    bound = self.match_impl_partial(
+                        impl, receiver, trait_args if is_trait else ()
+                    )
+                    if bound is None:
+                        continue
+                    method = self.ensure_impl_method(impl, name)
+                    if method is not None:
+                        found.append(ResolvedCall(method, impl, bound))
+            if is_trait and isinstance(receiver, ParamType):
+                promised_list: list[BoundCall] = []
+                for bound in receiver.bounds:
+                    if only is not None and bound.decl is not only:
+                        continue
+                    if not resolved:
+                        self.ensure_trait_methods(bound.decl)
+                    if name in bound.decl.methods and all(
+                        a == b for a, b in zip(bound.args, trait_args, strict=False)
+                    ):
+                        promised_list.append(BoundCall(bound, bound.decl.methods[name]))
+                covered = {p.trait for p in promised_list}
                 filtered: list[LookupHit] = []
                 for hit in found:
                     if (
@@ -1845,7 +2396,7 @@ class Elaborator:
                     ):
                         continue
                     filtered.append(hit)
-                filtered.extend(promised)
+                filtered.extend(promised_list)
                 found = filtered
             if len(found) > 1:
                 distinct_traits = {hit_trait_decl(h) for h in found}
@@ -1875,7 +2426,7 @@ class Elaborator:
 class ResolvedCall:
     method: MethodDecl
     impl: ImplDecl
-    impl_bound: Mapping[ParamType, Type]
+    impl_bound: Mapping[GenericParam, GenericArg]
 
 
 @dataclass(frozen=True)
@@ -1923,7 +2474,7 @@ class LoopFrame:
 class BodyElaborator:
     elaborator: Elaborator
     module: Module
-    types: Mapping[str, Type | Decl]
+    types: Scope
     values: Mapping[str, Expr]
     ids: Iterator[int]
     loop_frame: LoopFrame | None = None
@@ -1987,7 +2538,7 @@ class BodyElaborator:
         return Local(next(self.ids), name, ty)
 
     def resolve(self, node: ast.TypeNode) -> Type:
-        return self.elaborator.resolve(node, self.types)
+        return self.elaborator.resolve(node, self.types, self.module)
 
     def with_values(self, extra: Mapping[str, Expr]) -> BodyElaborator:
         return replace(self, values={**self.values, **extra})
@@ -2189,10 +2740,12 @@ class BodyElaborator:
             raise UserError(
                 node.loc, "missing-annotation", "annotate the type of an empty array"
             )
-        return Array(elements, ArrayType(element, len(elements)))
+        return Array(elements, ArrayType(element, ValueConst(len(elements), USIZE)))
 
     def build(self, node: ast.BuildExpr, expected: Type | None) -> Build:
         decl = self._lookup_type(node.type.name, node.type.loc)
+        if isinstance(decl, DataDecl):
+            self.elaborator.ensure_data_cases(decl)
         if node.case is None:
             if not isinstance(decl, DataDecl) or (
                 not decl.is_struct and not decl.is_extern
@@ -2251,10 +2804,12 @@ class BodyElaborator:
 
     def dot(self, node: ast.DotExpr) -> Field:
         receiver = auto_deref(self.expr(node.receiver))
-        if isinstance(receiver.type, DataType) and receiver.type.decl.is_struct:
-            for index, f in enumerate(struct_fields_of(receiver.type)):
-                if f.name == node.member:
-                    return Field(receiver, 0, index, f.type)
+        if isinstance(receiver.type, DataType):
+            self.elaborator.ensure_data_cases(receiver.type.decl)
+            if receiver.type.decl.is_struct:
+                for index, f in enumerate(struct_fields_of(receiver.type)):
+                    if f.name == node.member:
+                        return Field(receiver, 0, index, f.type)
         raise UserError(
             node.loc,
             "missing-field",
@@ -2323,7 +2878,10 @@ class BodyElaborator:
         node: ast.StaticMethodCallExpr,
         expected: Type | None,
     ) -> Expr:
-        raw_args = tuple(self.resolve(a) for a in node.receiver.arguments)
+        self.elaborator.ensure_trait_methods(trait)
+        raw_args = self.elaborator.resolve_trait_args(
+            trait, node.receiver.arguments, self.types, self.module, node.receiver.loc
+        )
         trait_method = trait.methods.get(node.method)
         if trait_method is None:
             raise UserError(
@@ -2346,7 +2904,7 @@ class BodyElaborator:
                 " trait's method on a value",
             )
 
-        def resolve_args_for(self_ty: Type) -> tuple[Type, ...]:
+        def resolve_args_for(self_ty: Type) -> tuple[GenericArg, ...]:
             if not raw_args:
                 return ()
             return self.elaborator.fill_defaults(
@@ -2445,7 +3003,7 @@ class BodyElaborator:
     def _trait_receiver_hint(
         self,
         trait: TraitDecl,
-        raw_args: tuple[Type, ...],
+        raw_args: tuple[GenericArg, ...],
         trait_method: MethodDecl,
         expected: Type | None,
     ) -> Type | None:
@@ -2454,7 +3012,11 @@ class BodyElaborator:
         if trait_method.result == trait.self_param:
             return expected
         if raw_args:
-            min_args = sum(1 for f in trait.formals if f.default is None)
+            min_args = sum(
+                1
+                for f in trait.formals
+                if isinstance(f, ValueParam) or f.default is None
+            )
             if not min_args <= len(raw_args) <= len(trait.formals):
                 return None
             trait_args = self.elaborator.fill_defaults(
@@ -2462,13 +3024,14 @@ class BodyElaborator:
             )
         else:
             trait_args = ()
+        self.elaborator.ensure_trait_impls(trait, expected)
         for impl in self.module.trait_impls.get(trait, ()):
             bound = self.elaborator.match_impl_partial(impl, expected, trait_args)
             if bound is None:
                 continue
             assert impl.trait is not None
             trait_ref = substitute_trait(impl.trait, bound)
-            env: dict[ParamType, Type] = {
+            env: dict[GenericParam, GenericArg] = {
                 trait.self_param: expected,
                 **dict(zip(trait.formals, trait_ref.args, strict=True)),
             }
@@ -2479,13 +3042,14 @@ class BodyElaborator:
     def _infer_numeric_trait_receiver(
         self,
         trait: TraitDecl,
-        raw_args: tuple[Type, ...],
+        raw_args: tuple[GenericArg, ...],
         trait_method: MethodDecl,
         recv_node: ast.ExprNode,
         rhs_type: Type,
         expected: Type | None,
         args_loc: Loc,
     ) -> Type | None:
+        self.elaborator.ensure_trait_impls(trait, numeric_only=True)
         matches: list[tuple[Type, Type]] = []
         for impl in self.module.trait_impls.get(trait, ()):
             if not numeric_literal_matches(recv_node, impl.target):
@@ -2500,7 +3064,7 @@ class BodyElaborator:
                 continue
             assert impl.trait is not None
             trait_ref = substitute_trait(impl.trait, bound)
-            env: dict[ParamType, Type] = {
+            env: dict[GenericParam, GenericArg] = {
                 trait.self_param: impl.target,
                 **dict(zip(trait.formals, trait_ref.args, strict=True)),
             }
@@ -2546,12 +3110,12 @@ class BodyElaborator:
         owner: Type,
         receiver: Expr | None,
         name: str,
-        type_args: tuple[ast.TypeNode, ...],
+        type_args: tuple[ast.GenericArg, ...],
         arguments: tuple[ast.ExprNode, ...],
         expected: Type | None,
         loc: Loc,
         only: TraitDecl | None = None,
-        trait_args: tuple[Type, ...] = (),
+        trait_args: tuple[GenericArg, ...] = (),
     ) -> Expr:
         if receiver is not None and only is None and name in ("len", "span"):
             derefed = auto_deref(receiver)
@@ -2563,7 +3127,13 @@ class BodyElaborator:
                         f"{name} takes a receiver and 0 arguments",
                     )
                 if name == "len":
-                    return Seq(derefed, Const(derefed.type.length, USIZE), USIZE)
+                    length = derefed.type.length
+                    len_expr: Expr = (
+                        Const(length.value, USIZE)
+                        if isinstance(length, ValueConst)
+                        else ValueRef(length, USIZE)
+                    )
+                    return Seq(derefed, len_expr, USIZE)
                 self.require_arc_escapable(
                     derefed, loc, what=f"[]{describe(derefed.type.element)}"
                 )
@@ -2572,7 +3142,7 @@ class BodyElaborator:
         if resolved is None:
             if only is not None and name in only.methods:
                 suffix = (
-                    f"<{', '.join(describe(a) for a in trait_args)}>"
+                    f"<{', '.join(describe_arg(a) for a in trait_args)}>"
                     if trait_args
                     else ""
                 )
@@ -2596,7 +3166,7 @@ class BodyElaborator:
         name: str,
         loc: Loc,
         only: TraitDecl | None,
-        trait_args: tuple[Type, ...] = (),
+        trait_args: tuple[GenericArg, ...] = (),
     ) -> tuple[list[LookupHit], Type, Expr | None] | None:
         hits = self.elaborator.lookup_candidates(
             owner, name, loc, self.module, only, trait_args
@@ -2662,13 +3232,14 @@ class BodyElaborator:
 
     def _signature_view(
         self, hit: LookupHit, owner: Type
-    ) -> tuple[MethodDecl, dict[ParamType, Type], tuple[ParamType, ...]]:
+    ) -> tuple[MethodDecl, dict[GenericParam, GenericArg], tuple[GenericParam, ...]]:
         if isinstance(hit, ResolvedCall):
             if hit.impl.trait is not None:
+                self.elaborator.ensure_trait_methods(hit.impl.trait.decl)
                 unbound = tuple(f for f in hit.impl.formals if f not in hit.impl_bound)
                 trait_ref = substitute_trait(hit.impl.trait, hit.impl_bound)
                 view = trait_ref.decl.methods[hit.method.name]
-                env: dict[ParamType, Type] = {
+                env: dict[GenericParam, GenericArg] = {
                     trait_ref.decl.self_param: owner,
                     **dict(zip(trait_ref.decl.formals, trait_ref.args, strict=True)),
                 }
@@ -2692,7 +3263,7 @@ class BodyElaborator:
         hits: list[LookupHit],
         owner: Type,
         receiver: Expr | None,
-        type_args: tuple[ast.TypeNode, ...],
+        type_args: tuple[ast.GenericArg, ...],
         arguments: tuple[ast.ExprNode, ...],
         expected: Type | None,
         loc: Loc,
@@ -2723,8 +3294,8 @@ class BodyElaborator:
                 LookupHit,
                 tuple[Type, ...],
                 Type,
-                frozenset[ParamType],
-                Mapping[ParamType, Type],
+                frozenset[GenericParam],
+                Mapping[GenericParam, GenericArg],
             ]
         ] = []
         for hit in hits:
@@ -2761,8 +3332,8 @@ class BodyElaborator:
                     LookupHit,
                     tuple[Type, ...],
                     Type,
-                    frozenset[ParamType],
-                    Mapping[ParamType, Type],
+                    frozenset[GenericParam],
+                    Mapping[GenericParam, GenericArg],
                 ]
             ] = []
             for hit, params, result, fset, bound in remaining:
@@ -2816,7 +3387,7 @@ class BodyElaborator:
         hit: LookupHit,
         owner: Type,
         receiver: Expr | None,
-        type_args: tuple[ast.TypeNode, ...],
+        type_args: tuple[ast.GenericArg, ...],
         arguments: tuple[ast.ExprNode, ...],
         expected: Type | None,
         loc: Loc,
@@ -2842,7 +3413,7 @@ class BodyElaborator:
         params = tuple(substitute(ty, env) for _, ty in view.params)
         result = substitute(view.result, env)
         all_formals = (*unbound_impl, *view.formals)
-        parent_env: Mapping[ParamType, Type] = (
+        parent_env: Mapping[GenericParam, GenericArg] = (
             hit.impl_bound if isinstance(hit, ResolvedCall) else {}
         )
         all_args, checked, res_type = self.instantiate(
@@ -2880,7 +3451,7 @@ class BodyElaborator:
         hit: LookupHit,
         owner: Type,
         receiver: Expr | None,
-        method_args: tuple[Type, ...],
+        method_args: tuple[GenericArg, ...],
         arguments: tuple[Expr, ...],
         loc: Loc,
     ) -> Expr:
@@ -2891,10 +3462,10 @@ class BodyElaborator:
 
     def instantiate(
         self,
-        formals: tuple[ParamType, ...],
+        formals: tuple[GenericParam, ...],
         params: tuple[Type, ...],
         result: Type,
-        explicit: tuple[ast.TypeNode, ...],
+        explicit: tuple[ast.GenericArg, ...],
         args: tuple[ast.ExprNode, ...],
         expected: Type | None,
         loc: Loc,
@@ -2902,8 +3473,8 @@ class BodyElaborator:
         *,
         hidden_prefix: int = 0,
         pre_eval: Mapping[int, Expr] = {},
-        parent_env: Mapping[ParamType, Type] = {},
-    ) -> tuple[tuple[Type, ...], tuple[Expr, ...], Type]:
+        parent_env: Mapping[GenericParam, GenericArg] = {},
+    ) -> tuple[tuple[GenericArg, ...], tuple[Expr, ...], Type]:
         visible_formals = formals[hidden_prefix:]
         if (explicit or not formals) and hidden_prefix == 0:
             if len(explicit) != len(formals):
@@ -2912,11 +3483,14 @@ class BodyElaborator:
                     "type-argument-count",
                     f"{what} expects {len(formals)} type arguments",
                 )
-            type_args = tuple(self.resolve(a) for a in explicit)
+            type_args = tuple(
+                self.elaborator.resolve_generic_arg(f, a, self.types, self.module)
+                for f, a in zip(formals, explicit, strict=True)
+            )
             lowered: tuple[Expr, ...] | None = None
         else:
             formal_set = frozenset(formals)
-            bound: Mapping[ParamType, Type] = {}
+            bound: Mapping[GenericParam, GenericArg] = {}
             if explicit:
                 if len(explicit) != len(visible_formals):
                     raise UserError(
@@ -2927,7 +3501,12 @@ class BodyElaborator:
                 bound = dict(
                     zip(
                         visible_formals,
-                        (self.resolve(a) for a in explicit),
+                        (
+                            self.elaborator.resolve_generic_arg(
+                                f, a, self.types, self.module
+                            )
+                            for f, a in zip(visible_formals, explicit, strict=True)
+                        ),
                         strict=True,
                     )
                 )
@@ -2978,19 +3557,20 @@ class BodyElaborator:
 
     def _infer_from_bounds(
         self,
-        formals: tuple[ParamType, ...],
-        formal_set: frozenset[ParamType],
-        bound: Mapping[ParamType, Type],
-    ) -> Mapping[ParamType, Type]:
+        formals: tuple[GenericParam, ...],
+        formal_set: frozenset[GenericParam],
+        bound: Mapping[GenericParam, GenericArg],
+    ) -> Mapping[GenericParam, GenericArg]:
         """Infer unbound type parameters from unique trait impls/bounds of bound params."""
         cur = dict(bound)
         changed = True
         while changed:
             changed = False
             for formal in formals:
-                if formal not in cur:
+                if isinstance(formal, ValueParam) or formal not in cur:
                     continue
                 actual = cur[formal]
+                assert is_type(actual)
                 for req in formal.bounds:
                     sub_req = substitute_trait(req, cur)
                     if not (free_params_trait(sub_req) & formal_set):
@@ -3001,6 +3581,7 @@ class BodyElaborator:
                             b for b in actual.bounds if b.decl is sub_req.decl
                         )
                     else:
+                        self.elaborator.ensure_trait_impls(sub_req.decl, actual)
                         for impl in self.module.trait_impls.get(sub_req.decl, ()):
                             assert impl.trait is not None
                             impl_bound = self.elaborator.match_impl_partial(
@@ -3012,12 +3593,12 @@ class BodyElaborator:
                                 candidate_refs.append(
                                     substitute_trait(impl.trait, impl_bound)
                                 )
-                    solutions: list[Mapping[ParamType, Type]] = []
+                    solutions: list[Mapping[GenericParam, GenericArg]] = []
                     for cand in candidate_refs:
-                        sol: Mapping[ParamType, Type] | None = cur
+                        sol: Mapping[GenericParam, GenericArg] | None = cur
                         for pat, act in zip(sub_req.args, cand.args, strict=True):
                             assert sol is not None
-                            sol = unify(pat, act, formal_set, sol, strict=True)
+                            sol = unify_arg(pat, act, formal_set, sol, strict=True)
                             if sol is None:
                                 break
                         if sol is not None:
@@ -3156,6 +3737,7 @@ class BodyElaborator:
             before, after = cur_occ[:col], cur_occ[col + 1 :]
             match occ_c.type:
                 case DataType() as ty if isinstance(first.pats[col], PatFields):
+                    self.elaborator.ensure_data_cases(ty.decl)
                     branches = [
                         (
                             tag,
@@ -3250,6 +3832,8 @@ class BodyElaborator:
                 return PatLit(lit.value, lit), ()
             case ast.NominalPattern():
                 named = self._lookup_type(node.type, node.loc)
+                if isinstance(named, DataDecl):
+                    self.elaborator.ensure_data_cases(named)
                 if isinstance(named, DataDecl) and named.is_extern:
                     raise UserError(
                         node.loc,
@@ -3316,7 +3900,7 @@ class BodyElaborator:
             bindings.extend(sub)
         return PatFields(tag, parts), tuple(bindings)
 
-    def _lookup_type(self, name: str, loc: Loc) -> Type | Decl:
+    def _lookup_type(self, name: str, loc: Loc) -> Type | Decl | ValueParam:
         if name not in self.types:
             raise UserError(loc, "missing-symbol", f"unknown type {name!r}")
         return self.types[name]
@@ -3376,28 +3960,456 @@ def specialize_row(
 
 
 #
+# Compile-time scalar evaluation (`tir.Expr -> ComptimeVal`)
+#
+
+
+type ComptimeVal = int | bool | None
+type CallKey = tuple[
+    MethodDecl,
+    tuple[GenericArg, ...],
+    tuple[GenericArg, ...],
+    tuple[ComptimeVal, ...],
+]
+type ComptimeFrame = tuple[dict[int, ComptimeVal], Mapping[GenericParam, GenericArg]]
+type ResolvedComptimeCall = tuple[
+    MethodDecl, ImplDecl, tuple[GenericArg, ...], tuple[GenericArg, ...], Type
+]
+
+
+@dataclass
+class KCall:
+    target: ResolvedComptimeCall
+    arg_exprs: tuple[Expr, ...]
+    values: list[ComptimeVal]
+
+
+type Cont = (
+    tuple[Literal["var"], int, Expr]
+    | tuple[Literal["seq"], Expr]
+    | tuple[Literal["if"], Expr, Expr]
+    | tuple[Literal["loop"], int, Expr]
+    | tuple[Literal["set"], int]
+    | tuple[Literal["convert"], vocab.PrimitiveType]
+    | tuple[Literal["return"], ComptimeFrame, CallKey]
+    | KCall
+)
+
+
+def eval_comptime(elaborator: Elaborator, root: Expr, loc: Loc) -> ComptimeVal:
+    """Iteratively evaluate scalar compile-time `root` with checked integer overflow."""
+    frame: ComptimeFrame = ({}, {})
+    stack: list[Cont] = []
+    active: set[CallKey] = set()
+    expr: Expr | None = root
+    val: ComptimeVal = None
+
+    def invoke(
+        target: ResolvedComptimeCall, args: tuple[ComptimeVal, ...]
+    ) -> tuple[ComptimeVal, Expr | None]:
+        nonlocal frame
+        method, impl, impl_args, method_args, recv_ty = target
+        elaborator.ensure_method_body(method)
+        match method.body:
+            case PrimConst(value=v):
+                return v, None
+            case PrimUnary(op=op, prim=prim):
+                return eval_prim_unary(op, prim, args[0], elaborator.arch, loc), None
+            case PrimBinary(op=op, prim=prim):
+                return (
+                    eval_prim_binary(op, prim, args[0], args[1], elaborator.arch, loc),
+                    None,
+                )
+            case None | ExternLink() | IntrinsicLink():
+                raise UserError(
+                    loc,
+                    "not-comptime",
+                    f"method {method.name!r} cannot be evaluated at compile time",
+                )
+            case body:
+                key: CallKey = (method, impl_args, method_args, args)
+                if key in active:
+                    raise UserError(
+                        loc,
+                        "comptime-cycle",
+                        f"compile-time call to {method.name!r} cycles on itself",
+                    )
+                active.add(key)
+                if method.owner is impl:
+                    new_env: dict[GenericParam, GenericArg] = {
+                        **dict(zip(impl.formals, impl_args, strict=True)),
+                        **dict(zip(method.formals, method_args, strict=True)),
+                    }
+                else:
+                    assert impl.trait is not None
+                    impl_env = dict(zip(impl.formals, impl_args, strict=True))
+                    trait_ref = substitute_trait(impl.trait, impl_env)
+                    new_env = {
+                        trait_ref.decl.self_param: recv_ty,
+                        **dict(
+                            zip(trait_ref.decl.formals, trait_ref.args, strict=True)
+                        ),
+                        **dict(zip(method.formals, method_args, strict=True)),
+                    }
+                stack.append(("return", frame, key))
+                frame = (dict(zip(method.param_locals, args, strict=True)), new_env)
+                return None, body
+
+    while True:
+        if expr is not None:
+            locals_, env = frame
+            match expr:
+                case Const(value=v):
+                    if isinstance(v, float | bytes):
+                        raise UserError(
+                            loc,
+                            "not-comptime",
+                            "compile-time evaluation only supports integers,"
+                            " Bool, and Unit",
+                        )
+                    val, expr = v, None
+                case ValueRef(param=param):
+                    bound = env.get(param)
+                    if not isinstance(bound, ValueConst):
+                        raise UserError(
+                            loc,
+                            "not-comptime",
+                            f"cannot use value parameter {param.name!r} in a"
+                            " compile-time expression",
+                        )
+                    val, expr = bound.value, None
+                case Local(id=lid):
+                    val, expr = locals_[lid], None
+                case Var(local=local, init=init, rest=rest):
+                    stack.append(("var", local.id, rest))
+                    expr = init
+                case Seq(first=first, rest=rest):
+                    stack.append(("seq", rest))
+                    expr = first
+                case If(condition=cond, then=then, otherwise=otherwise):
+                    stack.append(("if", then, otherwise))
+                    expr = cond
+                case Loop(label=label, body=body):
+                    stack.append(("loop", label, body))
+                    expr = body
+                case Jump(label=label, kind=kind):
+                    while True:
+                        top = stack[-1]
+                        if (
+                            isinstance(top, tuple)
+                            and top[0] == "loop"
+                            and top[1] == label
+                        ):
+                            break
+                        stack.pop()
+                    if kind == "break":
+                        stack.pop()
+                        val, expr = None, None
+                    else:
+                        expr = top[2]
+                case Set(target=Local(id=lid), value=value):
+                    stack.append(("set", lid))
+                    expr = value
+                case Convert(value=value, type=target):
+                    if target.name not in VALUE_PARAM_PRIMS:
+                        raise UserError(
+                            loc,
+                            "not-comptime",
+                            "compile-time conversion only supports integer"
+                            " types and Bool",
+                        )
+                    stack.append(("convert", target.name))
+                    expr = value
+                case Call() | TraitCall():
+                    target = resolve_comptime_call(elaborator, expr, env, loc)
+                    if not target[0].noa:
+                        raise UserError(
+                            loc,
+                            "not-comptime",
+                            "compile-time evaluation cannot call non-noa"
+                            f" method {target[0].name!r}",
+                        )
+                    arg_exprs = (
+                        (expr.receiver, *expr.arguments)
+                        if expr.receiver is not None
+                        else expr.arguments
+                    )
+                    if arg_exprs:
+                        stack.append(KCall(target, arg_exprs, []))
+                        expr = arg_exprs[0]
+                    else:
+                        val, expr = invoke(target, ())
+                case Unreachable():
+                    raise UserError(
+                        loc,
+                        "not-comptime",
+                        "reached unreachable code in compile-time expression",
+                    )
+                case _:
+                    raise UserError(
+                        loc,
+                        "not-comptime",
+                        "expression cannot be evaluated at compile time",
+                    )
+        else:
+            if not stack:
+                return val
+            cont = stack.pop()
+            if isinstance(cont, KCall):
+                cont.values.append(val)
+                if len(cont.values) < len(cont.arg_exprs):
+                    stack.append(cont)
+                    expr = cont.arg_exprs[len(cont.values)]
+                else:
+                    val, expr = invoke(cont.target, tuple(cont.values))
+            else:
+                match cont:
+                    case ("var", lid, rest):
+                        frame[0][lid] = val
+                        expr = rest
+                    case ("seq", rest):
+                        expr = rest
+                    case ("if", then, otherwise):
+                        assert isinstance(val, bool)
+                        expr = then if val else otherwise
+                    case ("loop", _, body):
+                        stack.append(cont)
+                        expr = body
+                    case ("set", lid):
+                        frame[0][lid] = val
+                        val = None
+                    case ("convert", target_prim):
+                        val = eval_comptime_convert(
+                            val, target_prim, elaborator.arch, loc
+                        )
+                    case ("return", caller, call_key):
+                        active.discard(call_key)
+                        frame = caller
+
+
+def resolve_comptime_call(
+    elaborator: Elaborator,
+    node: Call | TraitCall,
+    env: Mapping[GenericParam, GenericArg],
+    loc: Loc,
+) -> ResolvedComptimeCall:
+    method_args = tuple(substitute_arg(a, env) for a in node.method_args)
+    if isinstance(node, Call):
+        impl = node.impl
+        impl_args = tuple(substitute_arg(a, env) for a in node.impl_args)
+        impl_env = dict(zip(impl.formals, impl_args, strict=True))
+        return (
+            node.method,
+            impl,
+            impl_args,
+            method_args,
+            substitute(impl.target, impl_env),
+        )
+    recv_ty = substitute(node.receiver_type, env)
+    trait_ref = substitute_trait(node.trait, env)
+    if free_params(recv_ty) or free_params_trait(trait_ref):
+        raise UserError(
+            loc, "not-comptime", "cannot evaluate generic trait call at compile time"
+        )
+    elaborator.ensure_trait_impls(trait_ref.decl, recv_ty)
+    impl, impl_args = resolve_trait_impl(elaborator.impls_by_trait, trait_ref, recv_ty)
+    method = elaborator.ensure_impl_method(impl, node.method)
+    assert method is not None
+    return method, impl, impl_args, method_args, recv_ty
+
+
+def prim_bits(prim: vocab.PrimitiveType, arch: vocab.Arch) -> int:
+    if prim == "USize":
+        return vocab.ptr_bits(arch)
+    return vocab.WIDTHS.get(prim, 64 if prim in ("Int64", "UInt64") else 32)
+
+
+def check_comptime_int(
+    value: int, prim: vocab.PrimitiveType, arch: vocab.Arch, loc: Loc
+) -> int:
+    if not vocab.literal_fits(value, prim, arch):
+        raise UserError(loc, "literal-out-of-range", f"{value} is not a {prim}")
+    return value
+
+
+def eval_comptime_convert(
+    val: ComptimeVal, target: vocab.PrimitiveType, arch: vocab.Arch, loc: Loc
+) -> ComptimeVal:
+    if not isinstance(val, int):
+        raise UserError(
+            loc,
+            "not-comptime",
+            "compile-time conversion only supports integer types and Bool",
+        )
+    if target == "Bool":
+        return bool(val)
+    return check_comptime_int(int(val), target, arch, loc)
+
+
+def eval_prim_unary(
+    op: vocab.UnaryOperator,
+    prim: vocab.PrimitiveType,
+    val: ComptimeVal,
+    arch: vocab.Arch,
+    loc: Loc,
+) -> ComptimeVal:
+    if prim not in VALUE_PARAM_PRIMS:
+        raise UserError(
+            loc, "not-comptime", f"compile-time evaluation does not support {prim}"
+        )
+    match op:
+        case "!":
+            assert isinstance(val, bool)
+            return not val
+        case "-":
+            assert isinstance(val, int) and not isinstance(val, bool)
+            return check_comptime_int(-val, prim, arch, loc)
+        case "~":
+            assert isinstance(val, int) and not isinstance(val, bool)
+            if prim in vocab.UNSIGNED:
+                return (~val) & ((1 << prim_bits(prim, arch)) - 1)
+            return ~val
+
+
+def eval_prim_binary(
+    op: vocab.BinaryOperator,
+    prim: vocab.PrimitiveType,
+    left: ComptimeVal,
+    right: ComptimeVal,
+    arch: vocab.Arch,
+    loc: Loc,
+) -> ComptimeVal:
+    if prim not in VALUE_PARAM_PRIMS:
+        raise UserError(
+            loc, "not-comptime", f"compile-time evaluation does not support {prim}"
+        )
+    if op == "==":
+        return left == right
+    if op == "!=":
+        return left != right
+    assert (
+        isinstance(left, int)
+        and not isinstance(left, bool)
+        and isinstance(right, int)
+        and not isinstance(right, bool)
+    )
+    match op:
+        case "<":
+            return left < right
+        case "<=":
+            return left <= right
+        case ">":
+            return left > right
+        case ">=":
+            return left >= right
+        case "+":
+            return check_comptime_int(left + right, prim, arch, loc)
+        case "-":
+            return check_comptime_int(left - right, prim, arch, loc)
+        case "*":
+            return check_comptime_int(left * right, prim, arch, loc)
+        case "/" | "%":
+            if right == 0:
+                raise UserError(
+                    loc, "not-comptime", "division by zero in compile-time expression"
+                )
+            low, _ = vocab.limits(prim, arch)
+            if prim in vocab.SIGNED and left == low and right == -1:
+                raise UserError(loc, "literal-out-of-range", f"{-left} is not a {prim}")
+            quot = abs(left) // abs(right)
+            if (left < 0) != (right < 0):
+                quot = -quot
+            return quot if op == "/" else left - quot * right
+        case "&":
+            return left & right
+        case "|":
+            return left | right
+        case "^":
+            return left ^ right
+        case "<<" | ">>":
+            bits = prim_bits(prim, arch)
+            if not 0 <= right < bits:
+                raise UserError(
+                    loc,
+                    "literal-out-of-range",
+                    f"shift count {right} is out of range for {prim}",
+                )
+            return (
+                check_comptime_int(left << right, prim, arch, loc)
+                if op == "<<"
+                else left >> right
+            )
+
+
+#
 # Shared helpers
 #
 
 
 def type_children(
-    left: Type, right: Type, *, strict_length: bool = True
-) -> tuple[tuple[Type, Type], ...] | None:
-    """Pair child types of two matching composite types, or return None."""
+    left: Type, right: Type
+) -> tuple[tuple[GenericArg, GenericArg], ...] | None:
+    """Pair child arguments of two matching composite types, or return None."""
     match left, right:
         case DataType(decl=d1, args=a1), DataType(decl=d2, args=a2) if d1 is d2 and len(
             a1
         ) == len(a2):
             return tuple(zip(a1, a2, strict=True))
-        case ArrayType(element=e1, length=n1), ArrayType(element=e2, length=n2) if (
-            not strict_length or n1 == n2
-        ):
-            return ((e1, e2),)
+        case ArrayType(element=e1, length=n1), ArrayType(element=e2, length=n2):
+            return ((e1, e2), (n1, n2))
         case SpanType(element=e1), SpanType(element=e2):
             return ((e1, e2),)
         case PtrType(kind=k1, target=t1), PtrType(kind=k2, target=t2) if k1 == k2:
             return ((t1, t2),)
         case _:
+            return None
+
+
+def formal_matches(
+    written: GenericParam,
+    required: GenericParam,
+    env: Mapping[GenericParam, GenericArg],
+) -> bool:
+    if isinstance(written, ValueParam) and isinstance(required, ValueParam):
+        return written.type == required.type
+    if isinstance(written, ParamType) and isinstance(required, ParamType):
+        return frozenset(written.bounds) == frozenset(
+            substitute_trait(b, env) for b in required.bounds
+        )
+    return False
+
+
+def impl_target_key(node: ast.Impl, module: Module) -> TargetKey:
+    match node.type:
+        case ast.PrimitiveType(name=name):
+            return ("prim", name)
+        case ast.IdType(name=name) if isinstance(
+            decl := module.visible.get(name), DataDecl
+        ):
+            return decl
+        case ast.ArrayType():
+            return "array"
+        case ast.SpanType():
+            return "span"
+        case ast.PtrType(kind=kind):
+            return ("ptr", kind)
+        case _:
+            return None
+
+
+def type_key(type_: Type) -> TargetKey:
+    match type_:
+        case PrimitiveType(name=name):
+            return ("prim", name)
+        case DataType(decl=decl):
+            return decl
+        case ArrayType():
+            return "array"
+        case SpanType():
+            return "span"
+        case PtrType(kind=kind):
+            return ("ptr", kind)
+        case ParamType():
             return None
 
 
@@ -3425,10 +4437,13 @@ def check_orphan_impl(
         return
     if trait.decl.module is module:
         return
-    for ty in (target, *trait.args):
-        if is_local_type(ty, module):
-            return
-        if free_params(ty):
+    for arg in (target, *trait.args):
+        if is_type(arg):
+            if is_local_type(arg, module):
+                return
+            if free_params(arg):
+                break
+        elif isinstance(arg, ValueParam):
             break
     raise UserError(
         loc,
@@ -3438,38 +4453,43 @@ def check_orphan_impl(
 
 
 def unify_symmetric_many(
-    pairs: Iterable[tuple[Type, Type]], formals: frozenset[ParamType]
-) -> dict[ParamType, Type] | None:
-    sub: dict[ParamType, Type] = {}
+    pairs: Iterable[tuple[GenericArg, GenericArg]],
+    formals: frozenset[GenericParam],
+) -> dict[GenericParam, GenericArg] | None:
+    sub: dict[GenericParam, GenericArg] = {}
 
-    def resolve(ty: Type) -> Type:
-        while isinstance(ty, ParamType) and ty in sub:
-            ty = sub[ty]
-        return ty
+    def resolve(arg: GenericArg) -> GenericArg:
+        while isinstance(arg, ParamType | ValueParam) and arg in sub:
+            arg = sub[arg]
+        return arg
 
-    def apply(ty: Type) -> Type:
-        return map_types(
-            ty,
-            lambda t: apply(sub[t]) if isinstance(t, ParamType) and t in sub else t,
-        )
+    def apply(arg: GenericArg) -> GenericArg:
+        while (nxt := substitute_arg(arg, sub)) != arg:
+            arg = nxt
+        return arg
 
-    def bind(var: ParamType, target: Type) -> bool:
+    def bind(var: GenericParam, target: GenericArg) -> bool:
         target = apply(target)
         if var == target:
             return True
-        if var in free_params(target):
+        if isinstance(var, ParamType):
+            if not is_type(target) or var in free_params(target):
+                return False
+        elif is_type(target) or var.type != target.type:
             return False
         sub[var] = target
         return True
 
-    def go(a: Type, b: Type) -> bool:
+    def go(a: GenericArg, b: GenericArg) -> bool:
         a, b = resolve(a), resolve(b)
         if a == b:
             return True
-        if isinstance(a, ParamType) and a in formals:
+        if isinstance(a, ParamType | ValueParam) and a in formals:
             return bind(a, b)
-        if isinstance(b, ParamType) and b in formals:
+        if isinstance(b, ParamType | ValueParam) and b in formals:
             return bind(b, a)
+        if not (is_type(a) and is_type(b)):
+            return False
         children = type_children(a, b)
         if children is None:
             return False
@@ -3506,10 +4526,13 @@ def numeric_literal_matches(node: ast.ExprNode, target: Type) -> bool:
 
 def type_scope(
     module: Module,
-    formals: Iterable[ParamType] = (),
+    formals: Iterable[GenericParam] = (),
     self_type: Type | None = None,
-) -> dict[str, Type | Decl]:
-    scope: dict[str, Type | Decl] = {**module.visible, **{f.name: f for f in formals}}
+) -> dict[str, Type | Decl | ValueParam]:
+    scope: dict[str, Type | Decl | ValueParam] = {
+        **module.visible,
+        **{f.name: f for f in formals},
+    }
     if self_type is not None:
         scope["Self"] = self_type
     return scope
@@ -3530,7 +4553,7 @@ def auto_deref(expr: Expr) -> Expr:
 def call_hit(
     hit: ResolvedCall | BoundCall,
     owner: Type,
-    method_args: tuple[Type, ...],
+    method_args: tuple[GenericArg, ...],
     receiver: Expr | None,
     arguments: tuple[Expr, ...],
     res_type: Type,

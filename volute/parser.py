@@ -341,7 +341,10 @@ class Builder:
                 loc=data.loc,
                 name=data.name,
                 arguments=tuple(
-                    ast.IdType(loc=f.loc, name=f.name) for f in data.formals
+                    ast.LidExpr(loc=f.loc, name=f.name)
+                    if f.value_type is not None
+                    else ast.IdType(loc=f.loc, name=f.name)
+                    for f in data.formals
                 ),
             )
             out.append(
@@ -636,7 +639,7 @@ class Builder:
                 return ast.ArrayType(
                     loc=loc,
                     element=element,
-                    length=int(self._field_text(length, "value")),
+                    length=self.build_expr(length),
                 )
             case "ptr_type":
                 return ast.PtrType(
@@ -718,6 +721,11 @@ class Builder:
                     if (default_node := f.child_by_field_name("default")) is not None
                     else None
                 ),
+                value_type=(
+                    self.build_type(vt_node)
+                    if (vt_node := f.child_by_field_name("value_type")) is not None
+                    else None
+                ),
             )
             for f in node.children_by_field_name("formal")
         )
@@ -756,10 +764,18 @@ class Builder:
             out.append(ast.FieldPattern(loc=f_loc, name=name, pattern=pat))
         return tuple(out)
 
-    def _type_list(self, node: tree_sitter.Node | None) -> tuple[ast.TypeNode, ...]:
+    def _type_list(self, node: tree_sitter.Node | None) -> tuple[ast.GenericArg, ...]:
         if node is None:
             return ()
-        return tuple(self.build_type(c) for c in node.named_children if not c.is_extra)
+        out: list[ast.GenericArg] = []
+        for idx, child in enumerate(node.children):
+            if not child.is_named or child.is_extra:
+                continue
+            if node.field_name_for_child(idx) == "value":
+                out.append(self.build_expr(child))
+            else:
+                out.append(self.build_type(child))
+        return tuple(out)
 
     def _expr_list(self, node: tree_sitter.Node | None) -> tuple[ast.ExprNode, ...]:
         if node is None:
@@ -899,7 +915,9 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
         raise UserError(loc, "not-derivable", f"{trait_name} cannot be derived")
     trait_type = ast.IdType(loc=loc, name=trait_name)
     formals = tuple(
-        ast.Formal(
+        f
+        if f.value_type is not None
+        else ast.Formal(
             loc=f.loc,
             name=f.name,
             bounds=(*f.bounds, ast.IdType(loc=loc, name=trait_name)),
@@ -909,7 +927,12 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
     target = ast.IdType(
         loc=loc,
         name=data.name,
-        arguments=tuple(ast.IdType(loc=f.loc, name=f.name) for f in formals),
+        arguments=tuple(
+            ast.LidExpr(loc=f.loc, name=f.name)
+            if f.value_type is not None
+            else ast.IdType(loc=f.loc, name=f.name)
+            for f in formals
+        ),
     )
     if trait_name == "Eq":
         return ast.Impl(

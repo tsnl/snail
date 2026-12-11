@@ -509,13 +509,10 @@ export default grammar({
         // `[3]Int32` holds three; `[]Int32` is a span, a view of any count.
         array_type: $ => seq(
             "[",
-            optional(field("length", $.const)),
+            optional(field("length", $._value_expr)),
             "]",
             field("element", $.type),
         ),
-
-        // A constant known when the program is compiled. Only Int64 for now.
-        const: $ => field("value", $.int_literal),
 
         //
         // Terminals
@@ -546,13 +543,36 @@ export default grammar({
         //
 
         formal_list: $ => seq("<", comma1(field("formal", $.formal)), ">"),
-        // `T: Show + Eq = Int32`: bounds and optional default type argument.
-        formal: $ => seq(
-            field("name", $.tid),
-            optional(seq(":", sep1(field("bound", $.type), "+"))),
-            optional(seq("=", field("default", $.type))),
+        // `T: Show + Eq = Int32` (type parameter) or `n: USize` (compile-time value parameter).
+        formal: $ => choice(
+            seq(
+                field("name", $.tid),
+                optional(seq(":", sep1(field("bound", $.type), "+"))),
+                optional(seq("=", field("default", $.type))),
+            ),
+            seq(field("name", $.lid), ":", field("value_type", $.type)),
         ),
-        type_argument_list: $ => seq("<", comma1(field("type", $.type)), ">"),
+        // Scalar comptime value arguments (excluding array/pointer prefixes so `<...>` stays conflict-free LR(1)).
+        ...tier("arg_add", choice("+", "-"), "arg_mul"),
+        ...tier("arg_mul", choice("*", "/", "%"), "arg_unary"),
+        _arg_unary_expr: $ => choice(
+            $.int_expr,
+            $.bool_expr,
+            $.lid_expr,
+            $.paren_expr,
+            $.conversion_expr,
+            $.static_method_call_expr,
+            alias($._arg_unary_operation, $.unary_expr),
+        ),
+        _arg_unary_operation: $ => seq(
+            field("operator", choice("-", "!", "~")),
+            field("operand", $._arg_unary_expr),
+        ),
+        type_argument_list: $ => seq(
+            "<",
+            comma1(choice(field("type", $.type), field("value", $._arg_add_expr))),
+            ">",
+        ),
 
         param_list: $ => choice($.self_param_list, $.plain_param_list),
         self_param_list: $ => seq(

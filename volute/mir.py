@@ -471,8 +471,8 @@ class Spec:
     method: tir.MethodDecl
     impl: tir.ImplDecl
     receiver: tir.Type
-    impl_args: tuple[tir.Type, ...]
-    method_args: tuple[tir.Type, ...]
+    impl_args: tuple[tir.GenericArg, ...]
+    method_args: tuple[tir.GenericArg, ...]
 
     @property
     def name(self) -> str:
@@ -482,7 +482,9 @@ class Spec:
             via = f" as {tir.describe_trait(trait_ref, qualified=True)}"
         else:
             via = ""
-        spelled = ", ".join(tir.describe(a, qualified=True) for a in self.method_args)
+        spelled = ", ".join(
+            tir.describe_arg(a, qualified=True) for a in self.method_args
+        )
         suffix = f"<{spelled}>" if self.method_args else ""
         return (
             f"{tir.describe(self.receiver, qualified=True)}{via}"
@@ -615,12 +617,22 @@ class Lowerer:
             case tir.SpanType():
                 lay = Layout(ptr_size * 3, ptr_size, None, arc=ArcWord(ptr_size * 2))
             case tir.ArrayType(element=element, length=length):
-                elem = self.layout_of(element) if length > 0 else None
+                assert isinstance(length, tir.ValueConst) and isinstance(
+                    length.value, int
+                )
+                count = length.value
+                bits = vocab.ptr_bits(arch)
+                if count >= 1 << (bits - 1):
+                    raise UserError(
+                        self.program.entry.loc,
+                        "array-too-long",
+                        f"array {tir.describe(type_)} exceeds {bits}-bit size limit",
+                    )
+                elem = self.layout_of(element) if count > 0 else None
                 if elem is None or elem.zero_size:
                     lay = Layout(0, 1, None)
                 else:
-                    total = length * elem.stride
-                    bits = vocab.ptr_bits(arch)
+                    total = count * elem.stride
                     if total >= 1 << (bits - 1):
                         raise UserError(
                             self.program.entry.loc,
@@ -628,7 +640,7 @@ class Lowerer:
                             f"array {tir.describe(type_)} exceeds {bits}-bit size limit",
                         )
                     arc = (
-                        ArcArray(length, elem.stride, elem.arc)
+                        ArcArray(count, elem.stride, elem.arc)
                         if elem.arc is not None
                         else None
                     )
@@ -728,7 +740,7 @@ class Lowerer:
         self.started.add(spec.name)
         method = spec.method
         if method.owner is spec.impl:
-            env: dict[tir.ParamType, tir.Type] = {
+            env: dict[tir.GenericParam, tir.GenericArg] = {
                 **dict(zip(spec.impl.formals, spec.impl_args, strict=True)),
                 **dict(zip(method.formals, spec.method_args, strict=True)),
             }
@@ -807,7 +819,7 @@ class Diverged(Exception):
 @dataclass
 class FnLowerer:
     lowerer: Lowerer
-    env: Mapping[tir.ParamType, tir.Type]
+    env: Mapping[tir.GenericParam, tir.GenericArg]
     escaped: frozenset[int]
     addressed: frozenset[int]
     locals: list[LocalDecl] = field(default_factory=list)
@@ -1056,8 +1068,11 @@ class FnLowerer:
         return out
 
     def _index_array(self, base: int, arr_ty: tir.ArrayType, index: tir.Expr) -> int:
+        assert isinstance(arr_ty.length, tir.ValueConst) and isinstance(
+            arr_ty.length.value, int
+        )
         idx = self._lower_scalar(index)
-        self.emit(BoundsCheck(idx, arr_ty.length, const_limit=True))
+        self.emit(BoundsCheck(idx, arr_ty.length.value, const_limit=True))
         stride = self.layout_of(arr_ty.element).stride
         if stride == 0:
             return base
@@ -1083,6 +1098,11 @@ class FnLowerer:
                     and not isinstance(value, bytes)
                 )
                 self.emit(ConstScalar(dst, value))
+            case tir.ValueRef(param=param):
+                assert dst is not None
+                val = self.env[param]
+                assert isinstance(val, tir.ValueConst)
+                self.emit(ConstScalar(dst, val.value))
             case tir.Local(id=local_id):
                 self._lower_local_read(local_id, self.sub(node.type), dst)
             case tir.Var(local=local, init=init, rest=rest):
@@ -1113,14 +1133,18 @@ class FnLowerer:
             case tir.SpanOf(operand=operand):
                 assert dst is not None
                 recv_ty = self.sub(operand.type)
-                assert isinstance(recv_ty, tir.ArrayType)
+                assert (
+                    isinstance(recv_ty, tir.ArrayType)
+                    and isinstance(recv_ty.length, tir.ValueConst)
+                    and isinstance(recv_ty.length.value, int)
+                )
                 if self.layout_of(recv_ty).zero_size:
                     self._lower_dropped(operand)
-                    self._emit_span(dst, None, None, recv_ty.length)
+                    self._emit_span(dst, None, None, recv_ty.length.value)
                 else:
                     data, ctrl = self._lower_arc_place(operand)
                     self.consume_from_live(ctrl)
-                    self._emit_span(dst, data, ctrl, recv_ty.length)
+                    self._emit_span(dst, data, ctrl, recv_ty.length.value)
             case tir.RawAddrOf():
                 raise InternalError("RawAddrOf only appears as a call receiver")
             case tir.Deref() | tir.Field() | tir.Index():
@@ -1440,6 +1464,14 @@ class FnLowerer:
                 return struct.pack(
                     prim_pack(concrete.name, self.lowerer.program.arch), value
                 )
+            case tir.ValueRef(param=param):
+                val = self.env[param]
+                assert isinstance(val, tir.ValueConst) and isinstance(
+                    concrete, tir.PrimitiveType
+                )
+                return struct.pack(
+                    prim_pack(concrete.name, self.lowerer.program.arch), val.value
+                )
             case tir.Array(elements=elements):
                 assert isinstance(concrete, tir.ArrayType)
                 elem_lay = self.layout_of(concrete.element)
@@ -1471,10 +1503,10 @@ class FnLowerer:
                 return None
 
     def _lower_call(self, node: tir.Call | tir.TraitCall, dst: int | None) -> None:
-        method_args = tuple(self.sub(a) for a in node.method_args)
+        method_args = tuple(tir.substitute_arg(a, self.env) for a in node.method_args)
         if isinstance(node, tir.Call):
             impl = node.impl
-            impl_args = tuple(self.sub(a) for a in node.impl_args)
+            impl_args = tuple(tir.substitute_arg(a, self.env) for a in node.impl_args)
             impl_env = dict(zip(impl.formals, impl_args, strict=True))
             receiver_ty = tir.substitute(impl.target, impl_env)
             method = node.method
@@ -1523,7 +1555,7 @@ class FnLowerer:
     def _lower_intrinsic(
         self,
         link_name: str,
-        method_args: tuple[tir.Type, ...],
+        method_args: tuple[tir.GenericArg, ...],
         node: tir.Call | tir.TraitCall,
         dst: int | None,
     ) -> None:
@@ -1534,20 +1566,20 @@ class FnLowerer:
         )
         match link_name:
             case "size_of":
-                assert dst is not None
+                assert dst is not None and tir.is_type(method_args[0])
                 self.emit(ConstScalar(dst, self.layout_of(method_args[0]).size))
                 return
             case "align_of":
-                assert dst is not None
+                assert dst is not None and tir.is_type(method_args[0])
                 self.emit(ConstScalar(dst, self.layout_of(method_args[0]).align))
                 return
             case "span_type_id":
-                assert dst is not None
+                assert dst is not None and tir.is_type(method_args[0])
                 name = tir.describe(tir.SpanType(method_args[0]), qualified=True)
                 self.emit(ConstScalar(dst, self.lowerer.intern_type_name(name)))
                 return
             case "span_drop_fn":
-                assert dst is not None
+                assert dst is not None and tir.is_type(method_args[0])
                 elem_lay = self.layout_of(method_args[0])
                 if elem_lay.arc is None:
                     self.emit(ConstScalar(dst, 0))

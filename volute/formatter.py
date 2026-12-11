@@ -248,6 +248,9 @@ class Formatter:
 
     def format_formal(self, node: tree_sitter.Node) -> str:
         name = self.field_text(node, "name")
+        value_type = node.child_by_field_name("value_type")
+        if value_type is not None:
+            return f"{name}: {self.format_type(value_type)}"
         bounds = " + ".join(
             self.format_type(b) for b in node.children_by_field_name("bound")
         )
@@ -542,9 +545,7 @@ class Formatter:
                 return node_text(node)
             case "array_type":
                 length_node = node.child_by_field_name("length")
-                length = (
-                    "" if length_node is None else self.field_text(length_node, "value")
-                )
+                length = "" if length_node is None else self.format_expr(length_node)
                 return f"[{length}]{self.format_type(self.required(node, 'element'))}"
             case _:
                 return (
@@ -555,7 +556,14 @@ class Formatter:
     def format_type_args(self, node: tree_sitter.Node | None) -> str:
         if node is None:
             return ""
-        items = [self.format_type(c) for c in node.named_children if not c.is_extra]
+        items: list[str] = []
+        for idx, child in enumerate(node.children):
+            if not child.is_named or child.is_extra:
+                continue
+            if node.field_name_for_child(idx) == "value":
+                items.append(self.format_expr(child))
+            else:
+                items.append(self.format_type(child))
         return listed("<", items, ">", has_trailing(node))
 
     def node_comments(self, node: tree_sitter.Node) -> tuple[str, ...]:

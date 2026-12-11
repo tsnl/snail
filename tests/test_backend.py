@@ -3383,6 +3383,261 @@ class BackendTests(unittest.TestCase):
                     compile_text(bad)
                 self.assertEqual(raised.exception.id, "invalid-cfg")
 
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
+    def test_comptime_values_and_value_parameters(self) -> None:
+        # 1. Value-parameterized structs, enums, methods, traits, inference, derive(PartialEq),
+        #    and reading value parameters (and array `.len()`) at runtime.
+        value_param_decls = textwrap.dedent("""\
+            struct Buf<T, n: USize> { data: [n]T }
+              def size(self) noa -> USize = n
+              def data_len(self) noa -> USize = self.data.len()
+              def first(self) noa -> T = self.data[0]
+
+            derive(PartialEq, Eq)
+            struct Tagged<T, k: Int32> { value: T }
+              def tag(self) noa -> Int32 = k
+
+            enum MaybeArr<n: USize>
+              | Full { data: [n]Int32 }
+              | Empty
+
+              def total(self) noa -> Int32 =
+                match self with
+                  | MaybeArr::Empty -> 0
+                  | MaybeArr::Full { data } -> Math::sum(data)
+
+            trait Scale<factor: Int32> =
+              def scaled(self) noa -> Int32
+
+            trait AddBias<bias: Int32, Out = Self> =
+              def biased(self) noa -> Out
+
+            for<k: Int32>
+            impl Int32: Scale<k> =
+              def scaled(self) noa -> Int32 = self * k
+
+            for<b: Int32>
+            impl Int32: AddBias<b> =
+              def biased(self) noa -> Int32 = self + b
+
+            struct Flag<on: Bool>
+              def is_on() noa -> Bool = on
+              def add_const<k: Int32>(self) noa -> Int32 = k
+              def static_const<k: Int32>() noa -> Int32 = k
+
+            struct Math
+              def sum<n: USize>(xs: [n]Int32) noa -> Int32 =
+                var total = 0;
+                var i: USize = 0;
+                while i < n do
+                ( total <- total + xs[i];
+                  i <- i + 1 );
+                total
+
+              def dot<n: USize>(a: Buf<Int32, n>, b: Buf<Int32, n>) noa -> Int32 =
+                var total = 0;
+                var i: USize = 0;
+                while i < n do
+                ( total <- total + a.data[i] * b.data[i];
+                  i <- i + 1 );
+                total
+            """)
+        with self.subTest("value_params_inference_traits_and_derive"):
+            body = textwrap.dedent("""\
+                var a = Buf { data = [1, 2, 3] };
+                var b: Buf<Int32, 1 + 2> = Buf { data = [4, 5, 6] };
+                var t1: Tagged<Int32, 9> = Tagged { value = 5 };
+                var t2: Tagged<Int32, 4 + 5> = Tagged { value = 5 };
+                var t3: Tagged<Int32, 9> = Tagged { value = 6 };
+                var empty_buf: Buf<Int32, 0> = Buf { data = [] };
+                var m1: MaybeArr<3> = MaybeArr::Full { data = [7, 8, 9] };
+                var m2: MaybeArr<3> = MaybeArr::Empty;
+                show(fmt(
+                  "{} {} {} {} {} {} {} {} {} {} {} {}",
+                  a.size(),
+                  a.data_len(),
+                  a.first(),
+                  t1 == t2,
+                  t1 == t3,
+                  t1.tag(),
+                  empty_buf.size(),
+                  m1.total(),
+                  m2.total(),
+                  Math::sum([10, 20, 30, 40]),
+                  Math::dot(a, b),
+                  Scale<3 + 4>::scaled(6),
+                ));
+                show(fmt(
+                  "{} {} {} {}",
+                  Flag<true>::is_on(),
+                  Flag<true>::static_const<17>(),
+                  (Flag<true> {}).add_const::<25>(),
+                  AddBias<10>::biased(32),
+                ))
+                """)
+            self.assertEqual(
+                run(main_program(body, value_param_decls)),
+                "3 3 1 true false 9 0 24 0 100 32 42\ntrue 17 25 42\n",
+            )
+
+        # 2. Closed comptime scalar expressions: arithmetic, bitwise, conversions, loops,
+        #    mutable locals, `if`/`match`, and deep recursion (`H::f(900)` without RecursionError).
+        comptime_decls = textwrap.dedent("""\
+            struct K
+              def fib(n: USize) noa -> USize =
+                if n <= 1 then n else K::fib(n - 1) + K::fib(n - 2)
+
+              def sum_to(limit: USize) noa -> USize =
+                var i: USize = 0;
+                var acc: USize = 0;
+                while i <= limit do
+                ( acc <- acc + i;
+                  i <- i + 1 );
+                acc
+
+              def bits() noa -> USize =
+                var mask: USize = ((1 << 4) | 3) & (~1);
+                (mask >> 1) + USize(Int32(4) / Int32(2))
+
+              def deep(x: Int32) noa -> Int32 =
+                if x == 0 then 1 else K::deep(x - 1)
+
+              def deep_non_tail(x: Int32) noa -> Int32 =
+                if x == 0 then 0 else 1 + K::deep_non_tail(x - 1)
+
+            struct Tag<n: Int32>
+              def value() noa -> Int32 = n
+            """)
+        with self.subTest("comptime_eval_loops_bitwise_and_deep_recursion"):
+            body = textwrap.dedent("""\
+                var fib_arr: [K::fib(6)]Int32 = [1, 2, 3, 4, 5, 6, 7, 8];
+                var sum_arr: [K::sum_to(3)]Int32 = [1, 2, 3, 4, 5, 6];
+                var bit_arr: [K::bits()]UInt8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                show(fmt(
+                  "{} {} {} {} {}",
+                  fib_arr.len(),
+                  sum_arr.len(),
+                  bit_arr.len(),
+                  Tag<K::deep(900)>::value(),
+                  Tag<K::deep_non_tail(900)>::value(),
+                ))
+                """)
+            self.assertEqual(
+                run(main_program(body, comptime_decls)),
+                "8 6 11 1 900\n",
+            )
+
+        # 3. Order independence: impls and structs can reference later impls/structs/helpers,
+        #    sibling methods in the same impl, and trait impls on types with comptime arithmetic.
+        order_decls = textwrap.dedent("""\
+            struct Tag<n: Int32>
+            struct First<n: Int32>
+
+            impl First<Tag<1 + 1>::count()> =
+              def ok() noa -> Int32 = 77
+
+            impl Tag<1 + 1> =
+              def count() noa -> Int32 = 7
+              def make() noa -> First<Tag<1 + 1>::count()> = First {}
+
+            struct Frame { tiles: [K::probe()]UInt8 }
+            struct Helper
+            impl Helper =
+              def four() noa -> USize = 4
+            struct K
+            impl K =
+              def probe() noa -> USize = Helper::four()
+
+            struct Vec<n: USize> { data: [n]Int32 }
+            impl Vec<1 + 1>: Add =
+              def add(self, other: Self) -> Self =
+                Vec { data = [self.data[0] + other.data[0], self.data[1] + other.data[1]] }
+            """)
+        with self.subTest("order_independent_resolution"):
+            body = textwrap.dedent("""\
+                var f: First<7> = Tag<2>::make();
+                var frame = Frame { tiles = [1, 2, 3, 4] };
+                var v = Vec { data = [10, 20] } + Vec { data = [3, 4] };
+                show(fmt("{} {} {} {}", First<7>::ok(), frame.tiles.len(), v.data[0], v.data[1]))
+                """)
+            self.assertEqual(
+                run(main_program(body, order_decls)),
+                "77 4 13 24\n",
+            )
+
+        # 4. Checked integer overflow in comptime arithmetic and conversions.
+        overflow_cases = (
+            "struct Small<n: UInt8> struct Main def main() = var s: Small<255 + 1> = Small {}; ()",
+            "struct Small<n: USize> struct Main def main() = var s: Small<0 - 1> = Small {}; ()",
+            "struct Small<n: Int8> struct Main def main() = var s: Small<-(0 - 128)> = Small {}; ()",
+            "struct Small<n: Int8> struct Main def main() = var s: Small<((0 - 128) / (0 - 1))> = Small {}; ()",
+            "struct Small<n: UInt8> struct Main def main() = var s: Small<UInt8(256)> = Small {}; ()",
+            "struct Small<n: UInt8> struct Main def main() = var s: Small<(1 << 8)> = Small {}; ()",
+        )
+        for bad in overflow_cases:
+            with self.subTest(overflow=bad):
+                with self.assertRaises(UserError) as raised:
+                    compile_text(bad)
+                self.assertEqual(raised.exception.id, "literal-out-of-range")
+
+        # 5. Rejected non-comptime constructs (open param arithmetic, aggregates, floats,
+        #    non-noa calls, Mem::size_of, division by zero, bad value param type).
+        not_comptime_cases = (
+            "struct S<n: USize> { a: [n + 1]Int32 } struct Main def main() = ()",
+            "struct Box { x: USize } struct K def f() noa -> USize = var b = Box { x = 4 }; b.x struct Main def main() = var a: [K::f()]Int32 = [1, 2, 3, 4]; ()",
+            "struct K def f() -> USize = 3 struct Main def main() = var a: [K::f()]Int32 = [1, 2, 3]; ()",
+            "import { prelude.heap { Mem } } struct Main def main() = var a: [Mem::size_of<Int32>()]UInt8 = [0, 0, 0, 0]; ()",
+            "struct Main def main() = var a: [4 / 0]Int32 = []; ()",
+            "struct Bad<x: Float32> struct Main def main() = ()",
+            "struct K def f() noa -> USize = var x: Float64 = 1.0 + 2.0; 2 struct Main def main() = var a: [K::f()]Int32 = [1, 2]; ()",
+        )
+        for bad in not_comptime_cases:
+            with self.subTest(not_comptime=bad):
+                with self.assertRaises(UserError) as raised:
+                    compile_text(bad)
+                self.assertEqual(raised.exception.id, "not-comptime")
+
+        # 6. Comptime cycles are detected cleanly.
+        cycle_cases = (
+            "struct K def f(x: USize) noa -> USize = K::f(x) struct Main def main() = var a: [K::f(1)]Int32 = []; ()",
+            "struct A<n: Int32> struct B<n: Int32> impl A<B<1>::g()> = def f() noa -> Int32 = 1 impl B<A<1>::f()> = def g() noa -> Int32 = 1 struct Main def main() = ()",
+            "struct A { xs: [A::n()]Int32 } impl A = def n() noa -> USize = var a = A { xs = [] }; 0 struct Main def main() = ()",
+        )
+        for bad in cycle_cases:
+            with self.subTest(cycle=bad):
+                with self.assertRaises(UserError) as raised:
+                    compile_text(bad)
+                self.assertEqual(raised.exception.id, "comptime-cycle")
+
+        # 7. Type vs value argument mismatches and unconstrained value parameters.
+        kind_cases = (
+            (
+                "type-mismatch",
+                "struct Buf<T, n: USize> { data: [n]T } struct Main def main() = var b: Buf<Int32, Int32> = Buf { data = [] }; ()",
+            ),
+            (
+                "type-mismatch",
+                "struct Buf<T, n: USize> { data: [n]T } struct Main def main() = var b: Buf<3, 4> = Buf { data = [] }; ()",
+            ),
+            (
+                "type-mismatch",
+                "struct S<n: Int32> { a: [n]Int32 } struct Main def main() = ()",
+            ),
+            (
+                "unconstrained-type-parameter",
+                "struct S for<n: USize> impl S = def f(self) = () struct Main def main() = ()",
+            ),
+            (
+                "default-type-parameter",
+                "trait Bad<T = Int32, n: USize> struct Main def main() = ()",
+            ),
+        )
+        for err_id, bad in kind_cases:
+            with self.subTest(kind=bad):
+                with self.assertRaises(UserError) as raised:
+                    compile_text(bad)
+                self.assertEqual(raised.exception.id, err_id)
+
 
 #
 # Test helpers

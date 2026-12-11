@@ -170,6 +170,8 @@ class FormatterTests(unittest.TestCase):
               | Red
               | Rgb { r: UInt8, g: UInt8, b: UInt8 }
               def is_red(self) noa -> Bool = match self with Color::Red -> true | _ -> false
+            struct Buf<T, n: USize> { data: [n]T }
+            struct Grid { cells: [2 + 3]Buf<Int32, 2 * 2> }
             """,
             """
             struct extern GpuBuffer
@@ -197,6 +199,10 @@ class FormatterTests(unittest.TestCase):
                 match self with
                   | Color::Red -> true
                   | _ -> false
+
+            struct Buf<T, n: USize> { data: [n]T }
+
+            struct Grid { cells: [2 + 3]Buf<Int32, 2 * 2> }
             """,
         )
 
