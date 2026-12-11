@@ -7,9 +7,11 @@ their own lines directly above the node they belong to.
 """
 
 import math
+import os
 from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import tree_sitter
 
@@ -23,7 +25,7 @@ from .parser import (
     node_text,
 )
 
-__all__ = ["format_source"]
+__all__ = ["format_files", "format_source"]
 
 
 #
@@ -39,6 +41,25 @@ def format_source(
     root = engine.parse(file.text.encode("utf-8")).root_node
     check_syntax(root, file)
     return Formatter(file, place_comments(root)).format_file(root)
+
+
+def format_files(
+    paths: Sequence[Path],
+    ts_parser: tree_sitter.Parser | None = None,
+    *,
+    check: bool = False,
+) -> list[Path]:
+    """Format Volute files (or directories recursively), returning paths that changed."""
+    engine = make_ts_parser() if ts_parser is None else ts_parser
+    changed: list[Path] = []
+    for path in collect_volute_files(paths):
+        original = path.read_bytes().decode("utf-8")
+        formatted = format_source(source.File(path, original), engine)
+        if formatted != original:
+            changed.append(path)
+            if not check:
+                path.write_text(formatted, encoding="utf-8")
+    return changed
 
 
 #
@@ -828,3 +849,37 @@ ESCAPES: dict[str, str] = {
     "\\": "\\\\",
     '"': '\\"',
 }
+
+
+#
+# File discovery
+#
+
+
+def collect_volute_files(paths: Sequence[Path]) -> list[Path]:
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for root in paths:
+        candidates = walk_volute_files(root) if root.is_dir() else [root]
+        for candidate in candidates:
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                found.append(candidate)
+    return found
+
+
+def walk_volute_files(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(
+            d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS
+        )
+        base = Path(current)
+        for name in sorted(files):
+            if name.endswith(".volute"):
+                found.append(base / name)
+    return found
+
+
+SKIP_DIRS = frozenset({"build", "dist", "node_modules", "__pycache__"})

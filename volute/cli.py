@@ -1,16 +1,14 @@
 """Parse, check, lower, compile, and format Volute programs."""
 
 import argparse
-import os
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from pprint import pformat
 from typing import Literal, cast
 
-from . import dist, mir, source, tir, vocab
+from . import dist, formatter, mir, tir, vocab
 from .excepts import InternalError, UserError
-from .formatter import format_source
 from .parser import Parser
 
 __all__ = ["main"]
@@ -22,43 +20,15 @@ __all__ = ["main"]
 
 
 def main() -> None:
-    args_parser = argparse.ArgumentParser(
-        description="Compile or format Volute programs."
-    )
-    commands = args_parser.add_subparsers(dest="command", required=True)
-    for command in ("build", "run"):
-        subparser = commands.add_parser(
-            command, help=f"{command.capitalize()} a Volute program"
-        )
-        configure_arguments(subparser, is_build=command == "build")
-    formatting = commands.add_parser(
-        "format", help="Format Volute source files in place"
-    )
-    formatting.add_argument(
-        "paths",
-        nargs="*",
-        type=Path,
-        help="Volute source files or directories (defaults to current directory)",
-    )
-    formatting.add_argument(
-        "--check",
-        action="store_true",
-        help="Check whether files are formatted without modifying them",
-    )
-    args = args_parser.parse_args()
-    command = cast(str, args.command)
+    args_parser = build_arg_parser()
+    args = parse_cli_args(args_parser)
     parser = Parser()
     try:
-        if command == "format":
-            targets = collect_volute_files(cast(list[Path], args.paths))
-            check = cast(bool, args.check)
-            changed = format_files(parser, targets, check=check)
-            if check and changed:
-                for path in changed:
-                    print(path)
-                raise SystemExit(1)
-            return
-        run_compiler(parser, CliArgs.from_argparse_namespace(args))
+        match args:
+            case CompileArgs():
+                run_compiler(parser, args)
+            case FormatArgs():
+                run_formatter(parser, args)
     except UserError as error:
         args_parser.exit(
             1, f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
@@ -75,7 +45,7 @@ def main() -> None:
 #
 
 
-def run_compiler(parser: Parser, args: CliArgs) -> None:
+def run_compiler(parser: Parser, args: CompileArgs) -> None:
     src_root = Path.cwd() / "src"
     parsed = parser.parse_program(args.path, src_root)
     entry_file = parsed.modules[parsed.entry]
@@ -99,59 +69,26 @@ def run_compiler(parser: Parser, args: CliArgs) -> None:
     print(bundle.entry)
 
 
-def format_files(
-    parser: Parser, paths: list[Path], *, check: bool = False
-) -> list[Path]:
-    changed: list[Path] = []
-    for path in paths:
-        original = path.read_bytes().decode("utf-8")
-        formatted = format_source(
-            source.File(path, original), parser.tree_sitter_parser
-        )
-        if formatted != original:
-            changed.append(path)
-            if not check:
-                path.write_text(formatted, encoding="utf-8")
-    return changed
-
-
-def collect_volute_files(paths: list[Path]) -> list[Path]:
-    roots = paths or [Path(".")]
-    found: list[Path] = []
-    seen: set[Path] = set()
-    for root in roots:
-        candidates = walk_volute_files(root) if root.is_dir() else [root]
-        for candidate in candidates:
-            resolved = candidate.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                found.append(candidate)
-    return found
-
-
-def walk_volute_files(root: Path) -> list[Path]:
-    found: list[Path] = []
-    for current, dirs, files in os.walk(root):
-        dirs[:] = sorted(
-            d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS
-        )
-        base = Path(current)
-        for name in sorted(files):
-            if name.endswith(".volute"):
-                found.append(base / name)
-    return found
-
-
-SKIP_DIRS = frozenset({"build", "dist", "node_modules", "__pycache__"})
+def run_formatter(parser: Parser, args: FormatArgs) -> None:
+    changed = formatter.format_files(
+        args.paths, parser.tree_sitter_parser, check=args.check
+    )
+    if args.check and changed:
+        for path in changed:
+            print(path)
+        raise SystemExit(1)
 
 
 #
-# Shared command arguments
+# Arguments
 #
+
+
+type CliArgs = CompileArgs | FormatArgs
 
 
 @dataclass(frozen=True)
-class CliArgs:
+class CompileArgs:
     command: Literal["build", "run"]
     path: Path
     entry: str
@@ -163,7 +100,7 @@ class CliArgs:
     cc: str | None
 
     @staticmethod
-    def from_argparse_namespace(args: argparse.Namespace) -> CliArgs:
+    def from_argparse_namespace(args: argparse.Namespace) -> CompileArgs:
         command = cast(Literal["build", "run"], args.command)
         path = cast(Path, args.path)
         entry = cast(str, args.entry)
@@ -175,7 +112,7 @@ class CliArgs:
             output = Path("build/volute") / f"{path.stem}-{digest}-{entry}" / entry
         target = cast(vocab.Target, args.target)
         arch = cast(vocab.Arch | None, args.arch)
-        return CliArgs(
+        return CompileArgs(
             command=command,
             path=path,
             entry=entry,
@@ -188,7 +125,41 @@ class CliArgs:
         )
 
 
-def configure_arguments(
+@dataclass(frozen=True)
+class FormatArgs:
+    paths: tuple[Path, ...]
+    check: bool
+
+    @staticmethod
+    def from_argparse_namespace(args: argparse.Namespace) -> FormatArgs:
+        paths = tuple(cast(list[Path], args.paths)) or (Path("."),)
+        return FormatArgs(paths=paths, check=cast(bool, args.check))
+
+
+def parse_cli_args(args_parser: argparse.ArgumentParser) -> CliArgs:
+    raw = args_parser.parse_args()
+    if cast(str, raw.command) == "format":
+        return FormatArgs.from_argparse_namespace(raw)
+    return CompileArgs.from_argparse_namespace(raw)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    args_parser = argparse.ArgumentParser(
+        description="Compile or format Volute programs."
+    )
+    commands = args_parser.add_subparsers(dest="command", required=True)
+    for command in ("build", "run"):
+        subparser = commands.add_parser(
+            command, help=f"{command.capitalize()} a Volute program"
+        )
+        configure_compile_arguments(subparser, is_build=command == "build")
+    configure_format_arguments(
+        commands.add_parser("format", help="Format Volute source files in place")
+    )
+    return args_parser
+
+
+def configure_compile_arguments(
     parser: argparse.ArgumentParser, *, is_build: bool = False
 ) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
@@ -236,6 +207,20 @@ def configure_arguments(
             default=None,
             help="output path stem for generated artifacts",
         )
+
+
+def configure_format_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        type=Path,
+        help="Volute source files or directories (defaults to current directory)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Check whether files are formatted without modifying them",
+    )
 
 
 #
