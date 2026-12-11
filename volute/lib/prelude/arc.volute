@@ -1,9 +1,9 @@
 # ARC control blocks and built-in span / strong / weak pointer methods.
 
-export { Arc, Span }
+export { Arc, Span, SpanIterator }
 
 import {
-  prelude.core { Option, PartialEq, Eq }
+  prelude.core { Option, Iterator, PartialEq, Eq }
   prelude.heap { Heap, Mem, Ptr }
 }
 
@@ -118,11 +118,26 @@ struct Span
         i <- i + 1 );
       Arc::make_span<T>(data, count, ctrl) )
 
+# Cursor over the elements of a span.
+struct SpanIterator<T> { span: []T, index: USize }
+
+for<T>
+impl SpanIterator<T>: Iterator<T> =
+  def next(*self) noa -> Option<T> =
+    if self.index < self.span.len() then
+    ( var i = self.index;
+      self.index <- i + 1;
+      Option::Some { value = self.span[i] } )
+    else
+      Option::None
+
 for<T>
 impl []T =
   intrinsic def len(self) noa -> USize from "word1"
 
   intrinsic def raw(self) noa -> *T from "word0"
+
+  def iter(self) noa -> SpanIterator<T> = SpanIterator { span = self, index = 0 }
 
   def subspan(self, start: USize, count: USize) noa -> []T =
     var length = self.len();

@@ -228,8 +228,11 @@ are synthesized by the compiler and inlined to single instructions in MIR):
   `lt` provides the other three); `Ord: PartialOrd + Eq` adds total ordering.
 - `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>` call `Add::add`,
   `Sub::sub`, `Mul::mul`, `Div::div`, `Rem::rem`, `BitAnd::bit_and`,
-  `BitOr::bit_or`, `BitXor::bit_xor`, `Shl::shl`, and `Shr::shr`.
-- Unary `-`, `!`, `~` call `Neg::neg`, `Not::not`, and `BitNot::bit_not`.
+  `BitOr::bit_or`, `BitXor::bit_xor`, `Shl::shl`, and `Shr::shr` (each declared
+  with trailing default parameters `<Rhs = Self, Out = Self>`, allowing
+  mixed-operand arithmetic like `Vec2: Mul<Float32, Vec2>` and `Float32: Mul<Vec2, Vec2>`).
+- Unary `-`, `!`, `~` call `Neg::neg`, `Not::not`, and `BitNot::bit_not` (each
+  declared with `<Out = Self>`).
 
 `derive(PartialEq, Eq)` on a `struct` or `enum` generates field-by-field (or
 case-then-fields) impls, bounding each type parameter by the derived trait.
@@ -355,9 +358,11 @@ Each `.volute` file is a module:
 - **Standard library namespaces** (`prelude`, `std`, and their submodules) are
   reserved and loaded from `volute/lib/`. The prelude
   (`volute/lib/prelude.volute`) is imported automatically by every module and
-  exports `Option`, `Span`, `Text`, `Display`, `PartialEq`, `Eq`,
-  `PartialOrd`, `Ord`, and the operator traits (`Add`, `Sub`, `Mul`, `Div`,
-  `Rem`, `Neg`, `Not`, `BitNot`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`).
+  exports `Option`, `Span`, `SpanIterator`, `Text`, `Display`, `Iterator`,
+  `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and the operator traits (`Add`, `Sub`,
+  `Mul`, `Div`, `Rem`, `Neg`, `Not`, `BitNot`, `BitAnd`, `BitOr`, `BitXor`,
+  `Shl`, `Shr`). Spans provide `xs.iter() -> SpanIterator<T>` implementing
+  `Iterator<T>`.
 
 A file begins with an optional `export` list (which may re-export imported
 symbols), an optional `import` block, and then its declarations:
