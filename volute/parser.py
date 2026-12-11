@@ -48,14 +48,13 @@ class Parser:
         check_syntax(root, file)
         return Builder(file).build_file(root)
 
-    def parse_program(self, entry: Path, src_root: Path | None = None) -> ast.Program:
+    def parse_program(self, entry: Path, src_root: Path) -> ast.Program:
         """Parse the entry module, every module its imports reach, and the prelude."""
-        root = Path.cwd() / "src" if src_root is None else src_root
-        entry_name = entry_module_name(entry, root)
+        entry_name = entry_module_name(entry, src_root)
         if is_stdlib_module(entry_name):
             loc = self.read_file(entry, None).loc
             raise reserved_namespace_error(loc, entry_name)
-        loaded = load_graph(self, root, entry_name, entry, initial=prelude())
+        loaded = load_graph(self, src_root, entry_name, entry, initial=prelude())
         return ast.Program(entry_name, loaded)
 
     def program_from_file(self, name: str, file: ast.File) -> ast.Program:

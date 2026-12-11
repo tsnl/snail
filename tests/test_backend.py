@@ -1671,7 +1671,7 @@ class BackendTests(unittest.TestCase):
             for path in sorted(examples.glob("*.volute")):
                 with self.subTest(path=path.name):
                     entry, expected = entries[path.stem]
-                    parsed = parser.Parser().parse_program(path)
+                    parsed = parser.Parser().parse_program(path, examples)
                     program = mir.lower(tir.elaborate(parsed, entry))
                     output = Path(directory) / path.stem
                     bundle = dist.build(program, output, "native")
@@ -2507,7 +2507,9 @@ class BackendTests(unittest.TestCase):
         # 5. Hello World compiles cleanly under -Wall -Wextra -Werror (zero unused warnings).
         hello = Path(__file__).resolve().parents[1] / "examples/hello_world.volute"
         hello_prog = mir.lower(
-            tir.elaborate(parser.Parser().parse_program(hello), "HelloWorld")
+            tir.elaborate(
+                parser.Parser().parse_program(hello, hello.parent), "HelloWorld"
+            )
         )
         with tempfile.TemporaryDirectory() as directory:
             hb = dist.build(

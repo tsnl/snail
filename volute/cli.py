@@ -2,10 +2,11 @@
 
 import argparse
 import os
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from pprint import pformat
-from typing import cast
+from typing import Literal, cast
 
 from . import dist, mir, source, tir, vocab
 from .excepts import InternalError, UserError
@@ -57,7 +58,7 @@ def main() -> None:
                     print(path)
                 raise SystemExit(1)
             return
-        run_compiler(parser, args, command)
+        run_compiler(parser, CliArgs.from_argparse_namespace(args))
     except UserError as error:
         args_parser.exit(
             1, f"{error.loc.as_link()}: error[{error.id}]: {error.message}\n"
@@ -74,40 +75,26 @@ def main() -> None:
 #
 
 
-def run_compiler(parser: Parser, args: argparse.Namespace, command: str) -> None:
-    path = cast(Path, args.path)
-    entry = cast(str, args.entry)
-    custom_output = cast(Path | None, getattr(args, "output", None))
-    if custom_output is not None:
-        output = custom_output
-    else:
-        digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
-        directory = Path("build/volute") / f"{path.stem}-{digest}-{entry}"
-        output = directory / entry
-    parsed = parser.parse_program(path)
+def run_compiler(parser: Parser, args: CliArgs) -> None:
+    src_root = Path.cwd() / "src"
+    parsed = parser.parse_program(args.path, src_root)
     entry_file = parsed.modules[parsed.entry]
     write_output(
-        output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
+        args.output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
     )
-    target = cast(vocab.Target, args.target)
-    raw_arch = cast(vocab.Arch | None, args.arch)
-    config = vocab.build_config(target, raw_arch)
-    checked = tir.elaborate(parsed, entry, config)
+    checked = tir.elaborate(parsed, args.entry, args.config)
     lowered = mir.lower(checked)
-    emit_only = cast(bool, getattr(args, "emit_c", False))
-    extra_sources = tuple(cast(list[Path], args.link))
-    cc = cast(str | None, args.cc)
     bundle = dist.build(
         lowered,
-        output,
-        config.host,
-        cast(vocab.OptLevel, args.opt_level),
+        args.output,
+        args.config.host,
+        args.opt_level,
         entry_file.loc,
-        emit_only=emit_only,
-        extra_sources=extra_sources,
-        cc=cc,
+        emit_only=args.emit_c,
+        extra_sources=args.extra_sources,
+        cc=args.cc,
     )
-    if command == "run":
+    if args.command == "run":
         raise SystemExit(dist.execute(bundle, entry_file.loc))
     print(bundle.entry)
 
@@ -161,6 +148,44 @@ SKIP_DIRS = frozenset({"build", "dist", "node_modules", "__pycache__"})
 #
 # Shared command arguments
 #
+
+
+@dataclass(frozen=True)
+class CliArgs:
+    command: Literal["build", "run"]
+    path: Path
+    entry: str
+    output: Path
+    config: vocab.BuildConfig
+    opt_level: vocab.OptLevel
+    emit_c: bool
+    extra_sources: tuple[Path, ...]
+    cc: str | None
+
+    @staticmethod
+    def from_argparse_namespace(args: argparse.Namespace) -> CliArgs:
+        command = cast(Literal["build", "run"], args.command)
+        path = cast(Path, args.path)
+        entry = cast(str, args.entry)
+        custom_output = cast(Path | None, getattr(args, "output", None))
+        if custom_output is not None:
+            output = custom_output
+        else:
+            digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+            output = Path("build/volute") / f"{path.stem}-{digest}-{entry}" / entry
+        target = cast(vocab.Target, args.target)
+        arch = cast(vocab.Arch | None, args.arch)
+        return CliArgs(
+            command=command,
+            path=path,
+            entry=entry,
+            output=output,
+            config=vocab.build_config(target, arch),
+            opt_level=cast(vocab.OptLevel, args.opt_level),
+            emit_c=cast(bool, getattr(args, "emit_c", False)),
+            extra_sources=tuple(cast(list[Path], args.link)),
+            cc=cast(str | None, args.cc),
+        )
 
 
 def configure_arguments(
