@@ -1,0 +1,51 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+_NOT_EMSCRIPTEN = select({
+    "@platforms//os:emscripten": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
+cc_library(
+    name = "core",
+    srcs = ["volute_runtime_core.c"],
+    hdrs = ["volute_runtime.h"],
+    copts = ["-std=c11"],
+    includes = ["."],
+)
+
+cc_library(
+    name = "native",
+    srcs = ["volute_runtime_native.c"],
+    copts = ["-std=c11"],
+    linkopts = select({
+        "@platforms//os:linux": ["-lm"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = _NOT_EMSCRIPTEN,
+    deps = [":core"],
+)
+
+cc_library(
+    name = "browser",
+    srcs = ["volute_runtime_browser.c"],
+    copts = ["-std=c11"],
+    target_compatible_with = ["@platforms//os:emscripten"],
+    deps = [":core"],
+)
+
+cc_library(
+    name = "runtime",
+    deps = select({
+        "@platforms//os:emscripten": [":browser"],
+        "//conditions:default": [":native"],
+    }),
+)
+
+cc_library(
+    name = "main",
+    srcs = ["volute_main.c"],
+    copts = ["-std=c11"],
+    deps = [":core"],
+)

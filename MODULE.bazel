@@ -1,0 +1,14 @@
+module(
+    name = "volute",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.30")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+bazel_dep(name = "emsdk", version = "7.0.1")
+
+volute_python = use_extension("//bazel:repo.bzl", "volute_python_ext")
+use_repo(volute_python, "volute_python")
+
+register_toolchains("//bazel:volute_toolchain")

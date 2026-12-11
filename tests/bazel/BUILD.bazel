@@ -1,0 +1,125 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:defs.bzl", "volute_binary", "volute_browser_binary")
+
+# C libraries gated by cfg(host = ...) via Bazel select().
+cc_library(
+    name = "native_only_lib",
+    srcs = ["native_only.c"],
+    copts = ["-std=c11"],
+)
+
+cc_library(
+    name = "browser_only_lib",
+    srcs = ["browser_only.c"],
+    copts = ["-std=c11"],
+)
+
+CFG_DEPS = select({
+    "@platforms//os:emscripten": [":browser_only_lib"],
+    "//conditions:default": [":native_only_lib"],
+})
+
+volute_binary(
+    name = "cfg_dep_native",
+    src = "cfg_dep.volute",
+    entry = "Main",
+    deps = CFG_DEPS,
+)
+
+volute_browser_binary(
+    name = "cfg_dep_browser",
+    src = "cfg_dep.volute",
+    entry = "Main",
+    deps = CFG_DEPS,
+)
+
+sh_test(
+    name = "cfg_dep_native_test",
+    srcs = ["check_output.sh"],
+    args = [
+        "$(location :cfg_dep_native)",
+        "tag=101",
+    ],
+    data = [":cfg_dep_native"],
+)
+
+sh_test(
+    name = "cfg_dep_browser_bundle_test",
+    srcs = ["check_browser_bundle.sh"],
+    args = [
+        "tag=202",
+        "$(locations :cfg_dep_browser)",
+    ],
+    data = [":cfg_dep_browser"],
+)
+
+sh_test(
+    name = "hello_world_browser_bundle_test",
+    srcs = ["check_browser_bundle.sh"],
+    args = [
+        "'Hello, world!'",
+        "$(locations //examples:hello_world_browser)",
+    ],
+    data = ["//examples:hello_world_browser"],
+)
+
+sh_test(
+    name = "hello_world_test",
+    srcs = ["check_output.sh"],
+    args = [
+        "$(location //examples:hello_world)",
+        "Hello, world!",
+    ],
+    data = ["//examples:hello_world"],
+)
+
+sh_test(
+    name = "fibonacci_test",
+    srcs = ["check_output.sh"],
+    args = [
+        "$(location //examples:fibonacci)",
+        "969323029",
+    ],
+    data = ["//examples:fibonacci"],
+)
+
+sh_test(
+    name = "shapes_test",
+    srcs = ["check_output.sh"],
+    args = [
+        "$(location //examples:shapes)",
+        "total area 24",
+    ],
+    data = ["//examples:shapes"],
+)
+
+sh_test(
+    name = "traits_test",
+    srcs = ["check_output.sh"],
+    args = [
+        "$(location //examples:traits)",
+        "origin-ish (2, 3)",
+    ],
+    data = ["//examples:traits"],
+)
+
+sh_test(
+    name = "generics_test",
+    srcs = ["check_output.sh"],
+    args = [
+        "$(location //examples:generics)",
+        "42 hello",
+    ],
+    data = ["//examples:generics"],
+)
+
+sh_test(
+    name = "arrays_records_test",
+    srcs = ["check_output.sh"],
+    args = [
+        "$(location //examples:arrays_records)",
+        "first 10, total 60",
+    ],
+    data = ["//examples:arrays_records"],
+)

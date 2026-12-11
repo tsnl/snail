@@ -1,0 +1,11 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["cli.py"])
+
+filegroup(
+    name = "compiler_srcs",
+    srcs = glob([
+        "*.py",
+        "lib/**/*.volute",
+    ]),
+)

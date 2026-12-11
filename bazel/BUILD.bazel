@@ -1,0 +1,18 @@
+load(":toolchain.bzl", "volute_toolchain")
+
+package(default_visibility = ["//visibility:public"])
+
+toolchain_type(name = "toolchain_type")
+
+volute_toolchain(
+    name = "volute_toolchain_impl",
+    compiler_entry = "//volute:cli.py",
+    compiler_srcs = "//volute:compiler_srcs",
+    python = "@volute_python//:python",
+)
+
+toolchain(
+    name = "volute_toolchain",
+    toolchain = ":volute_toolchain_impl",
+    toolchain_type = ":toolchain_type",
+)

@@ -1,6 +1,10 @@
 # Volute generated
 build/
 
+# Bazel
+bazel-*
+MODULE.bazel.lock
+
 # Tree-sitter generated
 *.so
 
