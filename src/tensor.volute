@@ -1,0 +1,88 @@
+export { Tensor, TensorContext }
+
+import {
+  tensor.shape { Shape }
+}
+
+#
+# Public API
+#
+# Polymorphic Float32 tensor algebra implemented by eager CPU, eager GPU, and
+# symbolic traced backends.
+trait Tensor: Add + Add<Float32> + Sub + Sub<Float32> + Mul + Mul<Float32> + Div + Div<Float32> + Neg =
+  def shape(self) -> []USize
+
+  def exp(self) -> Self
+
+  def log(self) -> Self
+
+  def sqrt(self) -> Self
+
+  def tanh(self) -> Self
+
+  def relu(self) -> Self
+
+  def gt_mask(self, other: Self) -> Self
+
+  def eq_mask(self, other: Self) -> Self
+
+  def reshape(self, shape: []USize) -> Self
+
+  def transpose(self, dim0: USize, dim1: USize) -> Self
+
+  def broadcast_to(self, shape: []USize) -> Self
+
+  def sum_keepdim(self, axis: USize) -> Self
+
+  def sum_all(self) -> Self
+
+  def max_keepdim(self, axis: USize) -> Self
+
+  def matmul(self, other: Self) -> Self
+
+  def full_like(self, value: Float32) -> Self
+
+  def ndim(self) -> USize = self.shape().len()
+
+  def numel(self) -> USize = Shape::numel(self.shape())
+
+  def zeros_like(self) -> Self = self.full_like(0.0)
+
+  def ones_like(self) -> Self = self.full_like(1.0)
+
+  def square(self) -> Self = self * self
+
+  def sum(self, axis: USize) -> Self = self.sum_keepdim(axis).reshape(Shape::remove_axis(self.shape(), axis))
+
+  def max(self, axis: USize) -> Self = self.max_keepdim(axis).reshape(Shape::remove_axis(self.shape(), axis))
+
+  def mean_keepdim(self, axis: USize) -> Self = self.sum_keepdim(axis) / Float32(self.shape()[axis])
+
+  def mean(self, axis: USize) -> Self = self.sum(axis) / Float32(self.shape()[axis])
+
+  def mean_all(self) -> Self = self.sum_all() / Float32(self.numel())
+
+  def t(self) -> Self =
+    var n = self.ndim();
+    self.transpose(n - 2, n - 1)
+
+  def sigmoid(self) -> Self =
+    var one = self.ones_like();
+    one / (one + (-self).exp())
+
+  def softmax(self, axis: USize) -> Self =
+    var shifted = self - self.max_keepdim(axis);
+    var exps = shifted.exp();
+    exps / exps.sum_keepdim(axis)
+
+# Backend factory for creating root tensors from host data or constants.
+trait TensorContext<T: Tensor> =
+  def from_span(self, data: []Float32, shape: []USize) -> T
+
+  def full(self, shape: []USize, value: Float32) -> T
+
+  def zeros(self, shape: []USize) -> T = self.full(shape, 0.0)
+
+  def ones(self, shape: []USize) -> T = self.full(shape, 1.0)
+
+  def scalar(self, value: Float32) -> T = self.full(Span::alloc<USize>(0, 0), value)

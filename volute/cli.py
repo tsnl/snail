@@ -62,6 +62,8 @@ def run_compiler(parser: Parser, args: CompileArgs) -> None:
         entry_file.loc,
         emit_only=args.emit_c,
         extra_sources=args.extra_sources,
+        extra_cflags=args.extra_cflags,
+        extra_ldflags=args.extra_ldflags,
         cc=args.cc,
     )
     if args.command == "run":
@@ -97,6 +99,8 @@ class CompileArgs:
     opt_level: vocab.OptLevel
     emit_c: bool
     extra_sources: tuple[Path, ...]
+    extra_cflags: tuple[str, ...]
+    extra_ldflags: tuple[str, ...]
     cc: str | None
 
     @staticmethod
@@ -117,6 +121,8 @@ class CompileArgs:
             opt_level=cast(vocab.OptLevel, args.opt_level),
             emit_c=cast(bool, getattr(args, "emit_c", False)),
             extra_sources=tuple(cast(list[Path], args.link)),
+            extra_cflags=tuple(cast(list[str], args.cflag)),
+            extra_ldflags=tuple(cast(list[str], args.ldflag)),
             cc=cast(str | None, args.cc),
         )
 
@@ -189,6 +195,18 @@ def configure_compile_arguments(
         action="append",
         default=[],
         help="additional C source file to compile and link (repeatable)",
+    )
+    parser.add_argument(
+        "--cflag",
+        action="append",
+        default=[],
+        help="additional C compiler flag (repeatable)",
+    )
+    parser.add_argument(
+        "--ldflag",
+        action="append",
+        default=[],
+        help="additional linker flag (repeatable)",
     )
     parser.add_argument(
         "--cc",

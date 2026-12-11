@@ -47,6 +47,8 @@ def build(
     *,
     emit_only: bool = False,
     extra_sources: tuple[Path, ...] = (),
+    extra_cflags: tuple[str, ...] = (),
+    extra_ldflags: tuple[str, ...] = (),
     cc: str | None = None,
 ) -> Bundle:
     """Write `<output>.c`, `<output>.h`, and `build.ninja`, then invoke Ninja."""
@@ -68,6 +70,8 @@ def build(
         program.arch,
         opt_level,
         extra_sources,
+        extra_cflags,
+        extra_ldflags,
         cc,
         error_loc,
         require_compiler=not emit_only,
@@ -122,6 +126,8 @@ def render_ninja(
     arch: vocab.Arch,
     opt_level: vocab.OptLevel,
     extra_sources: tuple[Path, ...],
+    extra_cflags: tuple[str, ...],
+    extra_ldflags: tuple[str, ...],
     cc: str | None,
     loc: Loc,
     *,
@@ -131,16 +137,21 @@ def render_ninja(
     if target == "native":
         compiler = resolve_c_compiler(cc, loc, required=require_compiler)
         runtime_unit = rt / "volute_runtime_native.c"
-        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}"]
-        ldflags = ["-lm"]
+        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}", *extra_cflags]
+        ldflags = ["-lm", *extra_ldflags]
         entry = output.with_suffix(".exe") if os.name == "nt" else output
         link_outputs = escape_ninja_path(entry.name)
         default_target = escape_ninja_path(entry.name)
     else:
         compiler = cc or os.environ.get("EMCC") or "emcc"
         runtime_unit = rt / "volute_runtime_browser.c"
-        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}"]
-        ldflags = [f"-O{opt_level}", "-sJSPI=1", "-sALLOW_MEMORY_GROWTH=1"]
+        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}", *extra_cflags]
+        ldflags = [
+            f"-O{opt_level}",
+            "-sJSPI=1",
+            "-sALLOW_MEMORY_GROWTH=1",
+            *extra_ldflags,
+        ]
         if arch == "wasm64":
             cflags.append("-sMEMORY64=1")
             ldflags.append("-sMEMORY64=1")

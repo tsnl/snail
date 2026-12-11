@@ -1,0 +1,391 @@
+export { GpuContext, GpuTensor }
+
+import {
+  prelude.heap { Heap }
+  tensor { Tensor, TensorContext }
+  tensor.cpu { Cpu, CpuTensor }
+  tensor.shape { Shape }
+}
+
+#
+# Public API
+#
+# Immediate-mode WebGPU context backed by wgpu-native (ARC-managed device and
+# cached compute pipelines, enabling f16 and cooperative matrices when present).
+struct GpuContext { device: WgpuDevice }
+  def new() -> GpuContext =
+    var source = include_str("shaders/kernels.wgsl");
+    GpuContext { device = WgpuDevice::create(source) }
+
+  def has_f16(self) noa -> Bool = self.device.has_f16()
+
+  def has_cooperative_matrix(self) noa -> Bool = self.device.has_coop_matrix()
+
+  def from_cpu(self, t: CpuTensor) -> GpuTensor = self.from_span(t.to_span(), t.shape())
+
+impl GpuContext: TensorContext<GpuTensor> =
+  def from_span(self, data: []Float32, shape: []USize) -> GpuTensor =
+    var n = Shape::numel(shape);
+    if data.len() != n then Heap::trap() else ();
+    var buf = WgpuBuffer::upload(self.device, data.raw(), n);
+    GpuTensor::dense(self, buf, Shape::clone(shape))
+
+  def full(self, shape: []USize, value: Float32) -> GpuTensor =
+    var owned_shape = Shape::clone(shape);
+    var n = Shape::numel(owned_shape);
+    var buf = WgpuBuffer::alloc(self.device, n);
+    Wgpu::dispatch_fill(self.device, UInt32(n), value, buf);
+    GpuTensor::dense(self, buf, owned_shape)
+
+# Immediate strided Float32 tensor resident in a wgpu-native storage buffer.
+struct GpuTensor { ctx: GpuContext, buf: WgpuBuffer, shape: []USize, strides: []Int64, offset: USize }
+  def dense(ctx: GpuContext, buf: WgpuBuffer, shape: []USize) -> GpuTensor = GpuTensor { ctx = ctx, buf = buf, shape = shape, strides = Shape::contiguous_strides(shape), offset = 0 }
+
+  def contiguous(self) -> GpuTensor = if self.offset == 0 and Shape::is_contiguous(self.shape, self.strides) then self else GpuKernel::unary(self, GpuUnaryOp::Copy)
+
+  def to_cpu(self) -> CpuTensor =
+    var dense = self.contiguous();
+    var n = Shape::numel(dense.shape);
+    var host = Span::alloc<Float32>(n, 0.0);
+    Wgpu::readback(dense.ctx.device, dense.buf, host.raw(), n);
+    Cpu {}.from_span(host, dense.shape)
+
+#
+# Tensor Algebra Implementations
+#
+impl GpuTensor: Add =
+  def add(self, other: GpuTensor) -> GpuTensor = GpuKernel::binary(self, other, GpuBinaryOp::Add)
+
+impl GpuTensor: Add<Float32> =
+  def add(self, other: Float32) -> GpuTensor = GpuKernel::binary_scalar(self, other, GpuBinaryOp::Add)
+
+impl GpuTensor: Sub =
+  def sub(self, other: GpuTensor) -> GpuTensor = GpuKernel::binary(self, other, GpuBinaryOp::Sub)
+
+impl GpuTensor: Sub<Float32> =
+  def sub(self, other: Float32) -> GpuTensor = GpuKernel::binary_scalar(self, other, GpuBinaryOp::Sub)
+
+impl GpuTensor: Mul =
+  def mul(self, other: GpuTensor) -> GpuTensor = GpuKernel::binary(self, other, GpuBinaryOp::Mul)
+
+impl GpuTensor: Mul<Float32> =
+  def mul(self, other: Float32) -> GpuTensor = GpuKernel::binary_scalar(self, other, GpuBinaryOp::Mul)
+
+impl GpuTensor: Div =
+  def div(self, other: GpuTensor) -> GpuTensor = GpuKernel::binary(self, other, GpuBinaryOp::Div)
+
+impl GpuTensor: Div<Float32> =
+  def div(self, other: Float32) -> GpuTensor = GpuKernel::binary_scalar(self, other, GpuBinaryOp::Div)
+
+impl GpuTensor: Neg =
+  def neg(self) -> GpuTensor = GpuKernel::unary(self, GpuUnaryOp::Neg)
+
+impl GpuTensor: Display =
+  def display(self) -> Text = self.to_cpu().display()
+
+impl GpuTensor: Tensor =
+  def shape(self) -> []USize = Shape::clone(self.shape)
+
+  def exp(self) -> GpuTensor = GpuKernel::unary(self, GpuUnaryOp::Exp)
+
+  def log(self) -> GpuTensor = GpuKernel::unary(self, GpuUnaryOp::Log)
+
+  def sqrt(self) -> GpuTensor = GpuKernel::unary(self, GpuUnaryOp::Sqrt)
+
+  def tanh(self) -> GpuTensor = GpuKernel::unary(self, GpuUnaryOp::Tanh)
+
+  def relu(self) -> GpuTensor = GpuKernel::unary(self, GpuUnaryOp::Relu)
+
+  def gt_mask(self, other: GpuTensor) -> GpuTensor = GpuKernel::binary(self, other, GpuBinaryOp::GtMask)
+
+  def eq_mask(self, other: GpuTensor) -> GpuTensor = GpuKernel::binary(self, other, GpuBinaryOp::EqMask)
+
+  def reshape(self, shape: []USize) -> GpuTensor =
+    if Shape::numel(shape) != Shape::numel(self.shape) then Heap::trap() else ();
+    var base = if Shape::is_contiguous(self.shape, self.strides) then self else self.contiguous();
+    var owned_shape = Shape::clone(shape);
+    GpuTensor { ctx = base.ctx, buf = base.buf, shape = owned_shape, strides = Shape::contiguous_strides(owned_shape), offset = base.offset }
+
+  def transpose(self, dim0: USize, dim1: USize) -> GpuTensor = GpuTensor { ctx = self.ctx, buf = self.buf, shape = Shape::swap_axes(self.shape, dim0, dim1), strides = Shape::swap_strides(self.strides, dim0, dim1), offset = self.offset }
+
+  def broadcast_to(self, shape: []USize) -> GpuTensor =
+    var owned_shape = Shape::clone(shape);
+    var strides = Shape::broadcast_strides(self.shape, self.strides, owned_shape);
+    GpuTensor { ctx = self.ctx, buf = self.buf, shape = owned_shape, strides = strides, offset = self.offset }
+
+  def sum_keepdim(self, axis: USize) -> GpuTensor = GpuKernel::reduce_axis(self, axis, GpuReduceOp::Sum)
+
+  def sum_all(self) -> GpuTensor = GpuKernel::sum_all(self)
+
+  def max_keepdim(self, axis: USize) -> GpuTensor = GpuKernel::reduce_axis(self, axis, GpuReduceOp::Max)
+
+  def matmul(self, other: GpuTensor) -> GpuTensor = GpuKernel::matmul(self, other)
+
+  def full_like(self, value: Float32) -> GpuTensor = self.ctx.full(self.shape, value)
+
+#
+# Kernel Dispatch
+#
+enum GpuPipeline
+  | Unary
+  | Binary
+  | ReduceAxis
+  | SumAll
+  | MatMul
+
+  def id(self) noa -> UInt32 =
+    match self with
+      | GpuPipeline::Unary -> 1
+      | GpuPipeline::Binary -> 2
+      | GpuPipeline::ReduceAxis -> 4
+      | GpuPipeline::SumAll -> 5
+      | GpuPipeline::MatMul -> 6
+
+enum GpuUnaryOp
+  | Copy
+  | Neg
+  | Exp
+  | Log
+  | Sqrt
+  | Tanh
+  | Relu
+
+  def code(self) noa -> Int32 =
+    match self with
+      | GpuUnaryOp::Copy -> 0
+      | GpuUnaryOp::Neg -> 1
+      | GpuUnaryOp::Exp -> 2
+      | GpuUnaryOp::Log -> 3
+      | GpuUnaryOp::Sqrt -> 4
+      | GpuUnaryOp::Tanh -> 5
+      | GpuUnaryOp::Relu -> 6
+
+enum GpuBinaryOp
+  | Add
+  | Sub
+  | Mul
+  | Div
+  | GtMask
+  | EqMask
+
+  def code(self) noa -> Int32 =
+    match self with
+      | GpuBinaryOp::Add -> 0
+      | GpuBinaryOp::Sub -> 1
+      | GpuBinaryOp::Mul -> 2
+      | GpuBinaryOp::Div -> 3
+      | GpuBinaryOp::GtMask -> 4
+      | GpuBinaryOp::EqMask -> 5
+
+enum GpuReduceOp
+  | Sum
+  | Max
+
+  def code(self) noa -> Int32 =
+    match self with
+      | GpuReduceOp::Sum -> 0
+      | GpuReduceOp::Max -> 1
+
+struct GpuKernel
+  def unary(x: GpuTensor, op: GpuUnaryOp) -> GpuTensor =
+    var rank = x.shape.len();
+    if rank > 8 then Heap::trap() else ();
+    var n = Shape::numel(x.shape);
+    var out_buf = WgpuBuffer::alloc(x.ctx.device, n);
+    if n > 0 then
+    ( var params = Span::alloc<Int32>(20, 0);
+      params[0] = Int32(n);
+      params[1] = op.code();
+      params[2] = Int32(rank);
+      params[3] = Int32(x.offset);
+      GpuKernel::pack_shape(params, 4, x.shape);
+      GpuKernel::pack_strides(params, 12, x.strides);
+      Wgpu::dispatch2(x.ctx.device, GpuPipeline::Unary.id(), params.raw(), 20, x.buf, out_buf, GpuKernel::groups(n, 64), 1, 1) )
+    else
+      ();
+    GpuTensor::dense(x.ctx, out_buf, Shape::clone(x.shape))
+
+  def binary(a: GpuTensor, b: GpuTensor, op: GpuBinaryOp) -> GpuTensor =
+    if !WgpuDevice::same(a.ctx.device, b.ctx.device) then Heap::trap() else ();
+    var out_shape = Shape::broadcast(a.shape, b.shape);
+    var rank = out_shape.len();
+    if rank > 8 then Heap::trap() else ();
+    var sa = Shape::broadcast_strides(a.shape, a.strides, out_shape);
+    var sb = Shape::broadcast_strides(b.shape, b.strides, out_shape);
+    var n = Shape::numel(out_shape);
+    var out_buf = WgpuBuffer::alloc(a.ctx.device, n);
+    if n > 0 then
+    ( var params = Span::alloc<Int32>(29, 0);
+      params[0] = Int32(n);
+      params[1] = op.code();
+      params[2] = Int32(rank);
+      params[3] = Int32(a.offset);
+      params[4] = Int32(b.offset);
+      GpuKernel::pack_shape(params, 5, out_shape);
+      GpuKernel::pack_strides(params, 13, sa);
+      GpuKernel::pack_strides(params, 21, sb);
+      Wgpu::dispatch3(a.ctx.device, GpuPipeline::Binary.id(), params.raw(), 29, a.buf, b.buf, out_buf, GpuKernel::groups(n, 64), 1, 1) )
+    else
+      ();
+    GpuTensor::dense(a.ctx, out_buf, out_shape)
+
+  def binary_scalar(a: GpuTensor, s: Float32, op: GpuBinaryOp) -> GpuTensor =
+    var rank = a.shape.len();
+    if rank > 8 then Heap::trap() else ();
+    var n = Shape::numel(a.shape);
+    var out_buf = WgpuBuffer::alloc(a.ctx.device, n);
+    if n > 0 then
+    ( var params = Span::alloc<Int32>(21, 0);
+      params[0] = Int32(n);
+      params[1] = op.code();
+      params[2] = Int32(rank);
+      params[3] = Int32(a.offset);
+      GpuKernel::pack_shape(params, 5, a.shape);
+      GpuKernel::pack_strides(params, 13, a.strides);
+      Wgpu::dispatch_scalar(a.ctx.device, params.raw(), 21, s, a.buf, out_buf, GpuKernel::groups(n, 64)) )
+    else
+      ();
+    GpuTensor::dense(a.ctx, out_buf, Shape::clone(a.shape))
+
+  def reduce_axis(x: GpuTensor, axis: USize, op: GpuReduceOp) -> GpuTensor =
+    var rank = x.shape.len();
+    if rank > 8 or axis >= rank or x.shape[axis] == 0 then Heap::trap() else ();
+    var out_shape = Shape::replace_axis(x.shape, axis, 1);
+    var out_n = Shape::numel(out_shape);
+    var out_buf = WgpuBuffer::alloc(x.ctx.device, out_n);
+    if out_n > 0 then
+    ( var params = Span::alloc<Int32>(22, 0);
+      params[0] = Int32(out_n);
+      params[1] = op.code();
+      params[2] = Int32(rank);
+      params[3] = Int32(x.offset);
+      params[4] = Int32(x.shape[axis]);
+      params[5] = Int32(x.strides[axis]);
+      GpuKernel::pack_shape(params, 6, out_shape);
+      GpuKernel::pack_strides(params, 14, x.strides);
+      Wgpu::dispatch2(x.ctx.device, GpuPipeline::ReduceAxis.id(), params.raw(), 22, x.buf, out_buf, GpuKernel::groups(out_n, 64), 1, 1) )
+    else
+      ();
+    GpuTensor::dense(x.ctx, out_buf, out_shape)
+
+  def sum_all(x: GpuTensor) -> GpuTensor =
+    var rank = x.shape.len();
+    if rank > 8 then Heap::trap() else ();
+    var n = Shape::numel(x.shape);
+    var out_buf = WgpuBuffer::alloc(x.ctx.device, 1);
+    var params = Span::alloc<Int32>(19, 0);
+    params[0] = Int32(n);
+    params[1] = Int32(rank);
+    params[2] = Int32(x.offset);
+    GpuKernel::pack_shape(params, 3, x.shape);
+    GpuKernel::pack_strides(params, 11, x.strides);
+    Wgpu::dispatch2(x.ctx.device, GpuPipeline::SumAll.id(), params.raw(), 19, x.buf, out_buf, 1, 1, 1);
+    GpuTensor::dense(x.ctx, out_buf, Span::alloc<USize>(0, 0))
+
+  def matmul(a: GpuTensor, b: GpuTensor) -> GpuTensor =
+    if !WgpuDevice::same(a.ctx.device, b.ctx.device) then Heap::trap() else ();
+    var out_shape = Shape::matmul(a.shape, b.shape);
+    var na = a.shape.len();
+    var nb = b.shape.len();
+    var batch_dims = out_shape.len() - 2;
+    if batch_dims > 6 then Heap::trap() else ();
+    var batch_shape = out_shape.subspan(0, batch_dims);
+    var batch_n = Shape::numel(batch_shape);
+    var sa_batch = Shape::broadcast_strides(a.shape.subspan(0, na - 2), a.strides.subspan(0, na - 2), batch_shape);
+    var sb_batch = Shape::broadcast_strides(b.shape.subspan(0, nb - 2), b.strides.subspan(0, nb - 2), batch_shape);
+    var m = a.shape[na - 2];
+    var k_len = a.shape[na - 1];
+    var n = b.shape[nb - 1];
+    var out_n = batch_n * m * n;
+    var out_buf = WgpuBuffer::alloc(a.ctx.device, out_n);
+    if out_n > 0 then
+    ( var params = Span::alloc<Int32>(29, 0);
+      params[0] = Int32(batch_n);
+      params[1] = Int32(m);
+      params[2] = Int32(k_len);
+      params[3] = Int32(n);
+      params[4] = Int32(a.offset);
+      params[5] = Int32(b.offset);
+      params[6] = Int32(a.strides[na - 2]);
+      params[7] = Int32(a.strides[na - 1]);
+      params[8] = Int32(b.strides[nb - 2]);
+      params[9] = Int32(b.strides[nb - 1]);
+      params[10] = Int32(batch_dims);
+      GpuKernel::pack_shape(params, 11, batch_shape);
+      GpuKernel::pack_strides(params, 17, sa_batch);
+      GpuKernel::pack_strides(params, 23, sb_batch);
+      Wgpu::dispatch3(a.ctx.device, GpuPipeline::MatMul.id(), params.raw(), 29, a.buf, b.buf, out_buf, GpuKernel::groups(n, 16), GpuKernel::groups(m, 16), UInt32(batch_n)) )
+    else
+      ();
+    GpuTensor::dense(a.ctx, out_buf, out_shape)
+
+  def pack_shape(dst: []Int32, base: USize, shape: []USize) noa =
+    var i: USize = 0;
+    while i < shape.len() do
+    ( dst[base + i] = Int32(shape[i]);
+      i = i + 1 )
+
+  def pack_strides(dst: []Int32, base: USize, strides: []Int64) noa =
+    var i: USize = 0;
+    while i < strides.len() do
+    ( dst[base + i] = Int32(strides[i]);
+      i = i + 1 )
+
+  def groups(n: USize, wg: USize) noa -> UInt32 = UInt32((n + wg - 1) / wg)
+
+#
+# wgpu-native FFI
+#
+struct extern WgpuDevice
+  extern def create(wgsl: Text) -> WgpuDevice from "volute_wgpu__device_create"
+
+  extern def same(a: WgpuDevice, b: WgpuDevice) noa -> Bool from "volute_wgpu__device_same"
+
+  extern def has_f16(self) noa -> Bool from "volute_wgpu__device_has_f16"
+
+  extern def has_coop_matrix(self) noa -> Bool from "volute_wgpu__device_has_coop_matrix"
+
+struct extern WgpuBuffer
+  extern def alloc(dev: WgpuDevice, count: USize) -> WgpuBuffer from "volute_wgpu__buffer_alloc"
+
+  extern def upload(dev: WgpuDevice, data: *Float32, count: USize) -> WgpuBuffer from "volute_wgpu__buffer_upload"
+
+struct Wgpu
+  extern def readback(dev: WgpuDevice, buf: WgpuBuffer, dst: *Float32, count: USize) noa from "volute_wgpu__buffer_readback"
+
+  extern def dispatch_fill(dev: WgpuDevice, count: UInt32, value: Float32, out: WgpuBuffer) noa from "volute_wgpu__dispatch_fill"
+
+  extern def dispatch2(
+    dev: WgpuDevice,
+    pipeline_id: UInt32,
+    params: *Int32,
+    params_len: USize,
+    in_a: WgpuBuffer,
+    out: WgpuBuffer,
+    gx: UInt32,
+    gy: UInt32,
+    gz: UInt32,
+  ) noa from "volute_wgpu__dispatch2"
+
+  extern def dispatch_scalar(
+    dev: WgpuDevice,
+    params: *Int32,
+    params_len: USize,
+    scalar: Float32,
+    in_a: WgpuBuffer,
+    out: WgpuBuffer,
+    gx: UInt32,
+  ) noa from "volute_wgpu__dispatch_scalar"
+
+  extern def dispatch3(
+    dev: WgpuDevice,
+    pipeline_id: UInt32,
+    params: *Int32,
+    params_len: USize,
+    in_a: WgpuBuffer,
+    in_b: WgpuBuffer,
+    out: WgpuBuffer,
+    gx: UInt32,
+    gy: UInt32,
+    gz: UInt32,
+  ) noa from "volute_wgpu__dispatch3"
