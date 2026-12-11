@@ -136,7 +136,7 @@ class ParserTests(unittest.TestCase):
         impl = expect(file.definitions[1], ast.Impl)
         trait = expect(file.definitions[2], ast.Trait)
         array = expect(struct.cases[0].fields[0].type, ast.ArrayType)
-        self.assertEqual(array.length, 3)
+        self.assertEqual(expect(array.length, ast.LiteralExpr).value, 3)
         self.assertEqual(expect(array.element, ast.IdType).name, "Text")
         self.assertEqual(expect(impl.trait, ast.IdType).name, "J")
         self.assertEqual(expect(impl.type, ast.IdType).name, "Pair")
@@ -149,6 +149,51 @@ class ParserTests(unittest.TestCase):
             expect(impl.defs[0].return_type, ast.PrimitiveType).name, "Bool"
         )
         self.assertIsNone(expect(trait.body[0], ast.Def).body)
+
+    def test_value_parameters_and_comptime_type_args(self) -> None:
+        file = parse_text(
+            textwrap.dedent("""\
+            derive(PartialEq)
+            struct Buf<T, n: USize> { data: [n]T }
+              def len(self) noa -> USize = n
+            struct Holder { grid: [2 + 3]Buf<Int32, 2 * 2>, tag: Tag<K::count() + 1> }
+            """)
+        )
+        buf = expect(file.definitions[0], ast.Data)
+        self.assertEqual(buf.formals[0].name, "T")
+        self.assertIsNone(buf.formals[0].value_type)
+        self.assertEqual(buf.formals[1].name, "n")
+        self.assertEqual(
+            expect(buf.formals[1].value_type, ast.PrimitiveType).name, "USize"
+        )
+        # Inherent impl and derived PartialEq impl pass value formals as LidExpr without trait bounds.
+        inherent = expect(file.definitions[1], ast.Impl)
+        self.assertEqual(
+            expect(expect(inherent.type, ast.IdType).arguments[1], ast.LidExpr).name,
+            "n",
+        )
+        derived = expect(file.definitions[2], ast.Impl)
+        self.assertEqual(len(derived.formals[0].bounds), 1)
+        self.assertEqual(derived.formals[1].bounds, ())
+        self.assertEqual(
+            expect(derived.formals[1].value_type, ast.PrimitiveType).name, "USize"
+        )
+        self.assertEqual(
+            expect(expect(derived.type, ast.IdType).arguments[1], ast.LidExpr).name,
+            "n",
+        )
+        holder = expect(file.definitions[3], ast.Data)
+        grid = expect(holder.cases[0].fields[0].type, ast.ArrayType)
+        self.assertEqual(expect(grid.length, ast.StaticMethodCallExpr).method, "add")
+        elem = expect(grid.element, ast.IdType)
+        self.assertEqual(expect(elem.arguments[0], ast.PrimitiveType).name, "Int32")
+        self.assertEqual(
+            expect(elem.arguments[1], ast.StaticMethodCallExpr).method, "mul"
+        )
+        tag = expect(holder.cases[0].fields[1].type, ast.IdType)
+        self.assertEqual(
+            expect(tag.arguments[0], ast.StaticMethodCallExpr).method, "add"
+        )
 
     def test_operator_desugaring_and_grouping(self) -> None:
         node = expression("var x = 1; 2 + 3 * 4; -x", ast.VarExpr)

@@ -217,6 +217,25 @@ Inherent and trait methods can also be called with uniform function call syntax
 arguments follow `::` on method calls (`x.f::<Int32>(y)`, since `x.f < y`
 compares) and `<...>` or `::<...>` on static calls (`T::f<U>()`, `T::f::<U>()`).
 
+### Compile-time value parameters and expressions
+
+Structs, enums, traits, impls, and methods may also take compile-time value
+parameters of any integer type or `Bool` (`struct Buf<T, n: USize> { data: [n]T }`).
+A value parameter is in scope as a constant of its type inside the declaration
+and its method bodies, and can stand as an array length (`[n]T`) or generic
+argument (`Buf<Int32, n>`). Value parameters cannot carry trait bounds or
+defaults.
+
+Array lengths (`[expr]T`) and value generic arguments (`Buf<Int32, expr>`) accept
+either a single value parameter in scope or a closed compile-time scalar
+expression—literals, local bindings, `if`/`match`, loops, integer/`Bool`
+operators and conversions, and calls to `noa` functions over integers, `Bool`,
+and `Unit`. Compile-time evaluation is order-independent across declarations,
+checks integer arithmetic and conversions for overflow, and rejects cyclic
+calls. Open arithmetic on value parameters (such as `[n + 1]Int32`), aggregates,
+floats, strings, non-`noa` functions, and intrinsics including `Mem::size_of`
+and `Mem::align_of` are not supported in compile-time expressions.
+
 ### Operator overloading, equality, and `derive`
 
 All value operators desugar directly to prelude trait calls (primitive impls
@@ -263,7 +282,8 @@ integers drop high bits.
 
 ### Arrays and spans
 
-`[N]T` is a fixed-length array whose count `N` is part of the type. `[]T` is a
+`[N]T` is a fixed-length array whose count `N` (a `USize` value parameter or
+compile-time expression) is part of the type. `[]T` is a
 bounds-checked span over elements of an array or a heap-allocated buffer. Call
 `xs.span()` explicitly to create a span over an array, `Span::alloc(count, fill)`
 to allocate a runtime-sized ARC-backed span of `count` elements initialized from
