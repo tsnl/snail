@@ -950,6 +950,12 @@ class ParserTests(unittest.TestCase):
             tuple((p.key, p.value) for p in expect(extra_impl, ast.Impl).cfgs),
             (("host", "native"), ("arch", "wasm64")),
         )
+        for bad in (
+            "derive(PartialEq)\ncfg(host = browser)\nstruct S { x: Int32 }",
+            "derive(PartialEq)\ncfg(host = browser)\nenum E | A",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(UserError):
+                parse_text(bad)
 
 
 #

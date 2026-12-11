@@ -70,7 +70,7 @@ export default grammar({
         // `derive(PartialEq, Eq)` asks for the impls a trait can write
         // itself, from the fields or cases. `derive` is reserved, so it can
         // never continue an expression.
-        attribute: $ => seq(
+        derive_attribute: $ => seq(
             "derive",
             "(",
             comma(field("trait", $.tid)),
@@ -93,14 +93,22 @@ export default grammar({
             field("value", $.lid),
         ),
 
+        // Prefix attributes on a data definition: `cfg(...)` before `derive(...)`.
+        _attributes_prefix: $ => choice(
+            seq(
+                field("cfg", $.cfg_list),
+                repeat(field("derive", $.derive_attribute)),
+            ),
+            repeat1(field("derive", $.derive_attribute)),
+        ),
+
         // A struct is its fields, in braces like a record type:
         // `struct Vec2 { x: Float32, y: Float32 }`, optionally followed by
         // its inherent methods. One with no fields has no braces: `struct Marker`.
         // An opaque host handle has no fields or type parameters:
         // `struct extern GpuBuffer`.
         struct: $ => seq(
-            optional(field("cfg", $.cfg_list)),
-            repeat(field("attribute", $.attribute)),
+            optional($._attributes_prefix),
             "struct",
             choice(
                 seq(field("extern", "extern"), field("name", $.tid)),
@@ -116,8 +124,7 @@ export default grammar({
         // `enum Color | Red | Green | Rgb { r: UInt8, g: UInt8, b: UInt8 }`,
         // optionally followed by its inherent methods.
         enum: $ => seq(
-            optional(field("cfg", $.cfg_list)),
-            repeat(field("attribute", $.attribute)),
+            optional($._attributes_prefix),
             "enum",
             field("name", $.tid),
             optional(field("formals", $.formal_list)),

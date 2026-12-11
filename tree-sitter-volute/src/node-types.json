@@ -638,32 +638,6 @@
     }
   },
   {
-    "type": "attribute",
-    "named": true,
-    "fields": {
-      "trailing_comma": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": ",",
-            "named": false
-          }
-        ]
-      },
-      "trait": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "tid",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
     "type": "binary_expr",
     "named": true,
     "fields": {
@@ -1415,6 +1389,32 @@
     }
   },
   {
+    "type": "derive_attribute",
+    "named": true,
+    "fields": {
+      "trailing_comma": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": ",",
+            "named": false
+          }
+        ]
+      },
+      "trait": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "tid",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "dot_expr",
     "named": true,
     "fields": {
@@ -1504,16 +1504,6 @@
     "type": "enum",
     "named": true,
     "fields": {
-      "attribute": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "attribute",
-            "named": true
-          }
-        ]
-      },
       "case": {
         "multiple": true,
         "required": true,
@@ -1548,6 +1538,16 @@
           },
           {
             "type": "intrinsic_def",
+            "named": true
+          }
+        ]
+      },
+      "derive": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "derive_attribute",
             "named": true
           }
         ]
@@ -3988,16 +3988,6 @@
     "type": "struct",
     "named": true,
     "fields": {
-      "attribute": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "attribute",
-            "named": true
-          }
-        ]
-      },
       "cfg": {
         "multiple": false,
         "required": false,
@@ -4022,6 +4012,16 @@
           },
           {
             "type": "intrinsic_def",
+            "named": true
+          }
+        ]
+      },
+      "derive": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "derive_attribute",
             "named": true
           }
         ]

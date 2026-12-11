@@ -167,7 +167,7 @@ class Formatter:
         return "".join(lines)
 
     def format_derives(self, node: tree_sitter.Node) -> str:
-        attrs = node.children_by_field_name("attribute")
+        attrs = node.children_by_field_name("derive")
         traits = [
             node_text(t) for a in attrs for t in a.children_by_field_name("trait")
         ]

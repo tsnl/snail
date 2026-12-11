@@ -289,7 +289,7 @@
         }
       ]
     },
-    "attribute": {
+    "derive_attribute": {
       "type": "SEQ",
       "members": [
         {
@@ -461,11 +461,11 @@
         }
       ]
     },
-    "struct": {
-      "type": "SEQ",
+    "_attributes_prefix": {
+      "type": "CHOICE",
       "members": [
         {
-          "type": "CHOICE",
+          "type": "SEQ",
           "members": [
             {
               "type": "FIELD",
@@ -476,20 +476,45 @@
               }
             },
             {
-              "type": "BLANK"
+              "type": "REPEAT",
+              "content": {
+                "type": "FIELD",
+                "name": "derive",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "derive_attribute"
+                }
+              }
             }
           ]
         },
         {
-          "type": "REPEAT",
+          "type": "REPEAT1",
           "content": {
             "type": "FIELD",
-            "name": "attribute",
+            "name": "derive",
             "content": {
               "type": "SYMBOL",
-              "name": "attribute"
+              "name": "derive_attribute"
             }
           }
+        }
+      ]
+    },
+    "struct": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_attributes_prefix"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",
@@ -653,28 +678,13 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "FIELD",
-              "name": "cfg",
-              "content": {
-                "type": "SYMBOL",
-                "name": "cfg_list"
-              }
+              "type": "SYMBOL",
+              "name": "_attributes_prefix"
             },
             {
               "type": "BLANK"
             }
           ]
-        },
-        {
-          "type": "REPEAT",
-          "content": {
-            "type": "FIELD",
-            "name": "attribute",
-            "content": {
-              "type": "SYMBOL",
-              "name": "attribute"
-            }
-          }
         },
         {
           "type": "STRING",

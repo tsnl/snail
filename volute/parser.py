@@ -359,7 +359,7 @@ class Builder:
             )
         derives = tuple(
             (self.loc(t), node_text(t))
-            for a in node.children_by_field_name("attribute")
+            for a in node.children_by_field_name("derive")
             for t in a.children_by_field_name("trait")
         )
         if data.is_extern and derives:
