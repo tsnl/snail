@@ -1,4 +1,4 @@
-# Raw memory intrinsics, `*T` pointer methods, and the coalescing free-list heap.
+# Raw memory intrinsics, `*T` pointer methods, and heap allocation intrinsics.
 
 export { Mem, Ptr, Heap }
 
@@ -33,135 +33,14 @@ impl *T: PartialEq =
 for<T>
 impl *T: Eq
 
-# Coalescing free-list heap allocator over linear memory with power-of-two alignment.
+# Tracked aligned heap allocator supplied by the C runtime.
 struct Heap
-  intrinsic def base() noa -> USize from "heap_base"
+  intrinsic def alloc(payload_size: USize, align: USize, type_id: UInt32) -> USize from "heap_alloc"
 
-  intrinsic def end() noa -> USize from "heap_end"
-
-  intrinsic def set_end(addr: USize) noa from "set_heap_end"
-
-  intrinsic def free_head() noa -> USize from "free_head"
-
-  intrinsic def set_free_head(addr: USize) noa from "set_free_head"
-
-  intrinsic def memory_size() noa -> USize from "memory_size"
-
-  intrinsic def memory_grow(pages: USize) noa -> USize from "memory_grow"
+  intrinsic def free(ptr: USize) noa from "heap_free"
 
   intrinsic def trap() noa -> Never from "trap"
 
   intrinsic def word(addr: USize) noa -> *USize from "id"
 
   intrinsic def u32(addr: USize) noa -> *UInt32 from "id"
-
-  def hdr_size() noa -> USize = Mem::size_of<USize>() * 2
-
-  def min_blk() noa -> USize = Mem::size_of<USize>() * 4
-
-  def link_prev(prev: USize, next: USize) noa = if prev == 0 then Heap::set_free_head(next) else *(Heap::word(prev).offset(1)) <- next
-
-  def align_prefix(blk: USize, eff_align: USize) noa -> USize =
-    var hdr = Heap::hdr_size();
-    if ((blk + hdr) & (eff_align - 1)) == 0 then 0 else (((blk + Heap::min_blk() + hdr) + (eff_align - 1)) & ~(eff_align - 1)) - hdr - blk
-
-  def alloc(payload_size: USize, align: USize, type_id: UInt32) -> USize =
-    var hdr = Heap::hdr_size();
-    var min_blk = Heap::min_blk();
-    var eff_align: USize = if align < hdr then hdr else align;
-    if (eff_align & (eff_align - 1)) != 0 then Heap::trap() else ();
-    var aligned = ((payload_size + hdr - 1) & ~(hdr - 1)) + hdr;
-    var total: USize = if aligned < min_blk then min_blk else aligned;
-    var prev: USize = 0;
-    var cur = Heap::free_head();
-    var found: USize = 0;
-    while cur != 0 do
-    ( var w = Heap::word(cur);
-      var blk_size = *w;
-      var prefix = Heap::align_prefix(cur, eff_align);
-      if blk_size >= prefix + total then
-      ( var next = *(w.offset(1));
-        var link = prev;
-        var ab = cur;
-        var rem_size = blk_size;
-        if prefix > 0 then
-        ( *w <- prefix;
-          ab <- cur + prefix;
-          rem_size <- blk_size - prefix;
-          link <- cur )
-        else
-          ();
-        var aw = Heap::word(ab);
-        if rem_size - total >= min_blk then
-        ( var suf = ab + total;
-          var sw = Heap::word(suf);
-          *sw <- rem_size - total;
-          *(sw.offset(1)) <- next;
-          Heap::link_prev(link, suf);
-          *aw <- total | 1;
-          *(aw.offset(1)) <- USize(type_id) )
-        else
-        ( Heap::link_prev(link, next);
-          *aw <- rem_size | 1;
-          *(aw.offset(1)) <- USize(type_id) );
-        found <- ab + hdr;
-        break )
-      else
-      ( prev <- cur;
-        cur <- *(w.offset(1)) ) );
-    if found != 0 then
-      found
-    else
-    ( var blk = Heap::end();
-      var prefix = Heap::align_prefix(blk, eff_align);
-      var new_end = blk + prefix + total;
-      var cur_bytes = Heap::memory_size() << 16;
-      if new_end > cur_bytes then
-      ( var pages = ((new_end - cur_bytes) + 65535) >> 16;
-        if Heap::memory_grow(pages) == ~USize(0) then Heap::trap() else () )
-      else
-        ();
-      Heap::set_end(new_end);
-      var ab = blk + prefix;
-      if prefix > 0 then
-      ( *Heap::word(blk) <- prefix | 1;
-        Heap::free(blk + hdr) )
-      else
-        ();
-      var aw = Heap::word(ab);
-      *aw <- total | 1;
-      *(aw.offset(1)) <- USize(type_id);
-      ab + hdr )
-
-  def free(ptr: USize) noa =
-    if ptr == 0 then
-      ()
-    else
-    ( var blk = ptr - Heap::hdr_size();
-      var bw = Heap::word(blk);
-      var blk_size = *bw & ~USize(1);
-      *bw <- blk_size;
-      var prev: USize = 0;
-      var cur = Heap::free_head();
-      while cur != 0 and cur < blk do
-      ( prev <- cur;
-        cur <- *(Heap::word(cur).offset(1)) );
-      *(bw.offset(1)) <- cur;
-      Heap::link_prev(prev, blk);
-      if cur != 0 and blk + blk_size == cur then
-      ( var cw = Heap::word(cur);
-        blk_size <- blk_size + *cw;
-        *bw <- blk_size;
-        *(bw.offset(1)) <- *(cw.offset(1)) )
-      else
-        ();
-      if prev != 0 then
-      ( var pw = Heap::word(prev);
-        var prev_size = *pw;
-        if prev + prev_size == blk then
-        ( *pw <- prev_size + blk_size;
-          *(pw.offset(1)) <- *(bw.offset(1)) )
-        else
-          () )
-      else
-        () )

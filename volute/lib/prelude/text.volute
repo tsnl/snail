@@ -17,7 +17,7 @@ struct Text { bytes: []UInt8 }
 
   def utf8(self) -> []UInt8 =
     var n = self.bytes.len();
-    var ctrl = Arc::alloc(n, 8, 0, Arc::bytes_type_id());
+    var ctrl = Arc::alloc(n, 8, 0, Arc::span_type_id<UInt8>());
     var dst = ctrl + 16;
     Mem::copy(dst, self.bytes.raw().addr(), n);
     Arc::make_span<UInt8>(dst, n, ctrl)
@@ -30,7 +30,7 @@ struct Text { bytes: []UInt8 }
     else if b == 0 then
       self
     else
-    ( var ctrl = Arc::alloc(a + b, 8, 0, Arc::bytes_type_id());
+    ( var ctrl = Arc::alloc(a + b, 8, 0, Arc::span_type_id<UInt8>());
       var dst = ctrl + 16;
       Mem::copy(dst, self.bytes.raw().addr(), a);
       Mem::copy(dst + a, other.bytes.raw().addr(), b);
@@ -45,7 +45,7 @@ struct Text { bytes: []UInt8 }
     if total == 0 then
       ""
     else
-    ( var ctrl = Arc::alloc(total, 8, 0, Arc::bytes_type_id());
+    ( var ctrl = Arc::alloc(total, 8, 0, Arc::span_type_id<UInt8>());
       var dst = ctrl + 16;
       var cur = dst;
       i <- 0;
@@ -242,7 +242,7 @@ struct Digits
     else
       ();
     var n = 21 - pos;
-    var ctrl = Arc::alloc(n, 8, 0, Arc::bytes_type_id());
+    var ctrl = Arc::alloc(n, 8, 0, Arc::span_type_id<UInt8>());
     var dst = ctrl + 16;
     var i: USize = 0;
     while i < n do
@@ -263,7 +263,7 @@ struct DecimalBuf { bytes: [32]UInt8, len: USize }
 
   def to_text(*self) -> Text =
     var n = self.len;
-    var ctrl = Arc::alloc(n, 8, 0, Arc::bytes_type_id());
+    var ctrl = Arc::alloc(n, 8, 0, Arc::span_type_id<UInt8>());
     var dst = ctrl + 16;
     var i: USize = 0;
     while i < n do

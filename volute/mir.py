@@ -2,7 +2,7 @@
 
 Resolves monomorphization, memory layouts, ARC plans, extern ABI, zero-size
 erasure, place addressing, and explicit ARC retain/release/drop placement so
-`wasm.py` never imports `tir`. Every lowered function is statically verified
+`c.py` never imports `tir`. Every lowered function is statically verified
 for ARC balance across all exits, branches, and loop jumps.
 """
 
@@ -196,6 +196,8 @@ class IntrinsicFunc:
 @dataclass(frozen=True)
 class ExternDirect:
     valtype: ValType
+    pointer_sized: bool = False
+    prim: vocab.PrimitiveType | None = None
 
 
 @dataclass(frozen=True)
@@ -228,7 +230,7 @@ class Program:
     intrinsics: tuple[IntrinsicFunc, ...]
     externs: tuple[ExternFunc, ...]
     type_names: tuple[str, ...]
-    arch: vocab.Arch = "wasm32"
+    arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
 
 
 #
@@ -508,18 +510,14 @@ class Lowerer:
 
     @property
     def ptr_vt(self) -> ValType:
-        return "i64" if self.program.arch == "wasm64" else "i32"
+        return "i32" if self.ptr_size == 4 else "i64"
 
     def lower(self) -> Program:
         main = self.program.entry
         assert isinstance(main.owner, tir.ImplDecl)
         root = Spec(main, main.owner, main.self_type, (), ())
-        bytes_new = self._arc_spec("bytes_new")
-        exports: dict[str, str] = {
-            root.name: "main",
-            bytes_new.name: "volute_bytes_new",
-        }
-        self.pending.extend((root, bytes_new))
+        exports: dict[str, str] = {root.name: "main"}
+        self.pending.append(root)
         while self.pending:
             spec = self.pending.pop()
             if spec.name not in self.started:
@@ -540,14 +538,22 @@ class Lowerer:
         for name in methods:
             self.request(self._arc_spec(name))
 
-    def request_arc_ops(self, plan: ArcPlan | None) -> None:
+    def request_arc_ops(
+        self, plan: ArcPlan | None, *, retain: bool = False, release: bool = False
+    ) -> None:
         if plan is None:
             return
         strong, weak = arc_plan_kinds(plan)
         if strong:
-            self.need_arc("retain_strong", "release_strong")
+            if retain:
+                self.need_arc("retain_strong")
+            if release:
+                self.need_arc("release_strong")
         if weak:
-            self.need_arc("retain_weak", "release_weak")
+            if retain:
+                self.need_arc("retain_weak")
+            if release:
+                self.need_arc("release_weak")
 
     def request(self, spec: Spec) -> str:
         if spec.name not in self.started:
@@ -584,7 +590,7 @@ class Lowerer:
                 span_drop=span_drop,
             )
             if span_drop is not None:
-                self.request_arc_ops(span_drop[2])
+                self.request_arc_ops(span_drop[2], release=True)
         return self.intrinsics[key].name
 
     def layout_of(self, type_: tir.Type) -> Layout:
@@ -645,7 +651,6 @@ class Lowerer:
             case _:
                 raise InternalError(f"cannot lay out {type_}")
         self.layouts[type_] = lay
-        self.request_arc_ops(lay.arc)
         return lay
 
     def _pack_fields(
@@ -703,7 +708,11 @@ class Lowerer:
             return ExternRef(self.intern_type(ty))
         if (inner := tir.extern_option_inner(ty)) is not None:
             return ExternOptionRef(self.intern_type(inner), lay.case_offsets[1][0])
-        return ExternDirect(lay.scalar or self.ptr_vt)
+        return ExternDirect(
+            lay.scalar or self.ptr_vt,
+            pointer_sized=lay.prim == "USize" or lay.is_aggregate,
+            prim=lay.prim,
+        )
 
     def _specialize(self, spec: Spec, export: str | None = None) -> None:
         count = self.method_counts.get(spec.method, 0)
@@ -752,6 +761,8 @@ class Lowerer:
                 result = self._extern_abi(res_ty)
                 if isinstance(result, ExternDirect) and res_lay.is_aggregate:
                     result = None
+                elif isinstance(result, ExternRef | ExternOptionRef):
+                    self.need_arc("alloc")
                 self.externs.append(
                     ExternFunc(
                         name=spec.name,
@@ -777,6 +788,10 @@ class Lowerer:
                     escaped=method.escaped,
                     addressed=method.addressed,
                 ).lower_function(spec.name, tuple(param_types), res_ty, body, export)
+                if export is not None and fn.ret_slot is not None:
+                    self.request_arc_ops(
+                        fn.locals[fn.ret_slot].layout.arc, release=True
+                    )
                 self.functions.append(fn)
 
 
@@ -832,6 +847,25 @@ class FnLowerer:
         return decl.storage == "arc" or (decl.storage == "slot" and decl.layout.has_arc)
 
     def emit(self, stmt: Stmt) -> None:
+        match stmt:
+            case CloneMem(dst=d):
+                self.lowerer.request_arc_ops(self.locals[d].layout.arc, retain=True)
+            case OverwriteMem(src=s):
+                self.lowerer.request_arc_ops(self.locals[s].layout.arc, release=True)
+            case BoxArc(dst_ctrl=d):
+                self.lowerer.need_arc("alloc")
+                self.lowerer.request_arc_ops(self.locals[d].layout.arc, release=True)
+            case RetainCtrl():
+                self.lowerer.need_arc("retain_strong")
+            case Drop(local=s):
+                if self.locals[s].storage == "arc":
+                    self.lowerer.need_arc("release_strong")
+                else:
+                    self.lowerer.request_arc_ops(
+                        self.locals[s].layout.arc, release=True
+                    )
+            case _:
+                pass
         self.stmts.append(stmt)
 
     def emit_drops_from(self, depth: int) -> None:
@@ -890,7 +924,6 @@ class FnLowerer:
         return out
 
     def _box_into_arc(self, name: str, ty: tir.Type, src: int | None) -> int:
-        self.lowerer.need_arc("retain_strong", "release_strong")
         ctrl = self.new_arc(ty, name)
         self.emit(BoxArc(ctrl, src, self.lowerer.intern_type(ty)))
         return ctrl
@@ -1508,10 +1541,6 @@ class FnLowerer:
                 assert dst is not None
                 self.emit(ConstScalar(dst, self.layout_of(method_args[0]).align))
                 return
-            case "bytes_type_id":
-                assert dst is not None
-                self.emit(ConstScalar(dst, self.lowerer.intern_type_name("[]UInt8")))
-                return
             case "span_type_id":
                 assert dst is not None
                 name = tir.describe(tir.SpanType(method_args[0]), qualified=True)
@@ -1554,17 +1583,17 @@ class FnLowerer:
 
         res_ty = self.sub(node.type)
         res_lay = self.layout_of(res_ty)
-        wasm_params: tuple[ValType, ...] = tuple(
+        intr_params: tuple[ValType, ...] = tuple(
             lay.scalar if lay.scalar is not None else self.lowerer.ptr_vt
             for a in all_args
             if not (lay := self.layout_of(self.sub(a.type))).zero_size
         )
-        key = (link_name, wasm_params, res_lay.scalar, res_lay.is_aggregate)
+        key = (link_name, intr_params, res_lay.scalar, res_lay.is_aggregate)
         callee = self.lowerer.request_intrinsic(
             key,
             f"__intrinsic.{link_name}",
             link_name,
-            wasm_params,
+            intr_params,
             res_lay.scalar,
             returns_aggregate=res_lay.is_aggregate,
         )
@@ -1850,13 +1879,13 @@ PRIM_PACK: Mapping[vocab.PrimitiveType, str] = {
 
 def prim_layout(name: vocab.PrimitiveType, arch: vocab.Arch) -> tuple[ValType, int]:
     if name == "USize":
-        return ("i64", 8) if arch == "wasm64" else ("i32", 4)
+        return ("i32", 4) if vocab.ptr_bytes(arch) == 4 else ("i64", 8)
     return PRIM_LAYOUT[name]
 
 
 def prim_pack(name: vocab.PrimitiveType, arch: vocab.Arch) -> str:
     if name == "USize":
-        return "<Q" if arch == "wasm64" else "<I"
+        return "<I" if vocab.ptr_bytes(arch) == 4 else "<Q"
     return PRIM_PACK[name]
 
 

@@ -1,9 +1,7 @@
-"""Write browser/Node bundles and execute them."""
+"""Emit C11 sources and compile native or browser executables."""
 
 import html
-import json
 import os
-import re
 import shutil
 import subprocess
 import textwrap
@@ -15,11 +13,11 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
 
-from . import vocab
+from . import c, mir, vocab
 from .excepts import UserError
 from .source import Cursor, File, Loc, Span
 
-__all__ = ["FEATURES", "Bundle", "build", "ensure_node_modules", "execute"]
+__all__ = ["Bundle", "build", "execute", "runtime_dir"]
 
 
 #
@@ -29,192 +27,183 @@ __all__ = ["FEATURES", "Bundle", "build", "ensure_node_modules", "execute"]
 
 @dataclass(frozen=True)
 class Bundle:
-    wasm: Path
+    c_source: Path
+    header: Path
     entry: Path
 
 
+def runtime_dir() -> Path:
+    return Path(__file__).with_name("runtime")
+
+
 def build(
-    binary: bytes,
+    program: mir.Program,
     output: Path,
     target: vocab.Target,
     opt_level: vocab.OptLevel = "0",
     loc: Loc | None = None,
+    *,
+    emit_only: bool = False,
+    extra_sources: tuple[Path, ...] = (),
+    cc: str | None = None,
 ) -> Bundle:
-    """Write `<output>.wasm`, the target's runtime modules, and an entry beside them.
-
-    The entry is `main.mjs` (plus `package.json` and `build-sea.mjs`) for NodeJS
-    and `<output>.html` for the browser. When `opt_level` is not `"0"`, optimizes
-    `<output>.wasm` in place with `wasm-opt`.
-    """
+    """Write `<output>.c` and `<output>.h`, and optionally compile and link them."""
     output.parent.mkdir(parents=True, exist_ok=True)
-    wasm_path = output.with_suffix(".wasm")
-    wasm_path.write_bytes(binary)
-    if opt_level != "0":
-        optimize(wasm_path, opt_level, loc)
-    runtime_dir = Path(__file__).with_name("runtime")
-    for stem in ("volute_runtime", f"volute_runtime_{target}"):
-        for ext in (".js", ".d.ts"):
-            name = stem + ext
-            shutil.copyfile(runtime_dir / name, output.with_name(name))
-    start = START.format(target=target, wasm=json.dumps("./" + wasm_path.name))
-    if target == "nodejs":
-        entry = output.with_name("main.mjs")
-        entry.write_text(start, encoding="utf-8")
-        package = {
-            "name": package_name(output.name),
-            "private": True,
-            "type": "module",
-            "scripts": {
-                "start": "node main.mjs",
-                "sea": "node build-sea.mjs",
-            },
-            "dependencies": {
-                "webgpu": WEBGPU_VERSION,
-            },
-        }
-        output.with_name("package.json").write_text(
-            json.dumps(package, indent=2) + "\n", encoding="utf-8"
-        )
-        output.with_name("build-sea.mjs").write_text(
-            BUILD_SEA.format(
-                wasm=json.dumps(wasm_path.name),
-                binary=json.dumps(output.stem),
-            ),
-            encoding="utf-8",
-        )
-    else:
-        entry = output.with_suffix(".html")
-        entry.write_text(
-            PAGE.format(title=html.escape(output.name), start=start), encoding="utf-8"
-        )
-    return Bundle(wasm_path, entry)
-
-
-def ensure_node_modules(directory: Path, loc: Loc | None = None) -> None:
-    """Ensure `node_modules` is present next to a NodeJS bundle's `package.json`."""
-    target = directory / "node_modules"
-    if target.exists() or target.is_symlink():
-        return
-    shared = shared_node_modules()
-    if shared is not None:
-        target.symlink_to(shared, target_is_directory=True)
-        return
-    zero = Cursor(0, 0, 0)
-    error_loc = loc or Loc(File(directory / "package.json", ""), Span(zero, zero))
+    c_path = output.with_suffix(".c")
+    h_path = output.with_suffix(".h")
+    error_loc = default_loc(c_path, loc)
     try:
-        result = subprocess.run(
-            ("npm", "install", "--no-audit", "--no-fund"),
-            cwd=directory,
-            capture_output=True,
-            text=True,
-            check=False,
+        unit = c.emit(program)
+    except ValueError as error:
+        raise UserError(error_loc, "extern-signature", str(error)) from error
+    c_path.write_text(unit.source, encoding="utf-8")
+    h_path.write_text(unit.header, encoding="utf-8")
+    if emit_only:
+        return Bundle(c_path, h_path, c_path)
+    if target == "native":
+        entry = compile_native(c_path, output, opt_level, extra_sources, cc, error_loc)
+    else:
+        entry = compile_browser(
+            c_path, output, program.arch, opt_level, extra_sources, cc, error_loc
         )
-    except OSError as error:
-        raise UserError(error_loc, "tool-failed", f"cannot run npm: {error}") from error
-    if result.returncode:
-        raise UserError(
-            error_loc,
-            "tool-failed",
-            f"npm install failed:\n{result.stderr.strip() or result.stdout.strip()}",
-        )
+    return Bundle(c_path, h_path, entry)
 
 
 def execute(bundle: Bundle, loc: Loc) -> int:
-    if bundle.entry.suffix == ".mjs":
-        ensure_node_modules(bundle.entry.parent, loc)
-        try:
-            return subprocess.run(
-                ("node", str(bundle.entry.resolve())),
-                check=False,
-            ).returncode
-        except OSError as error:
-            raise UserError(loc, "tool-failed", f"cannot run node: {error}") from error
-        except KeyboardInterrupt:
-            return 130
-    handler = partial(
-        SimpleHTTPRequestHandler, directory=str(bundle.entry.parent.resolve())
-    )
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
-        print(f"Serving {url} (Ctrl-C to stop)", flush=True)
-        webbrowser.open(url)
-        with suppress(KeyboardInterrupt):
-            server.serve_forever()
-    return 0
+    if bundle.entry.suffix == ".html":
+        handler = partial(
+            SimpleHTTPRequestHandler, directory=str(bundle.entry.parent.resolve())
+        )
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
+            print(f"Serving {url} (Ctrl-C to stop)", flush=True)
+            webbrowser.open(url)
+            with suppress(KeyboardInterrupt):
+                server.serve_forever()
+        return 0
+    try:
+        return subprocess.run((str(bundle.entry.resolve()),), check=False).returncode
+    except OSError as error:
+        raise UserError(
+            loc, "tool-failed", f"cannot run {bundle.entry}: {error}"
+        ) from error
+    except KeyboardInterrupt:
+        return 130
 
 
 #
-# Tool invocation and package helpers
+# C and Emscripten compilation
 #
 
 
-# Every Wasm feature Node and browsers run: not custom descriptors, whose exact
-# references they reject, nor the compact import section they cannot read.
-FEATURES = (
-    "--all-features",
-    "--disable-custom-descriptors",
-    "--disable-compact-imports",
-)
-
-WEBGPU_VERSION = "^0.6.2"
-
-
-def package_name(stem: str) -> str:
-    cleaned = re.sub(r"[^a-z0-9._-]+", "-", stem.lower()).strip("-.")
-    return cleaned or "volute-program"
-
-
-def shared_node_modules() -> Path | None:
-    env_path = os.environ.get("VOLUTE_NODE_MODULES")
-    if env_path:
-        candidate = Path(env_path)
-        if candidate.is_dir():
-            return candidate.resolve()
-    repo_runtime = Path(__file__).resolve().parents[1] / "runtime" / "node_modules"
-    if (repo_runtime / "webgpu").is_dir():
-        return repo_runtime
-    return None
-
-
-def optimize(wasm_path: Path, level: vocab.OptLevel, loc: Loc | None) -> None:
-    zero = Cursor(0, 0, 0)
-    error_loc = loc or Loc(File(wasm_path, ""), Span(zero, zero))
+def compile_native(
+    c_path: Path,
+    output: Path,
+    opt_level: vocab.OptLevel,
+    extra_sources: tuple[Path, ...],
+    cc: str | None,
+    loc: Loc,
+) -> Path:
+    compiler = resolve_c_compiler(cc, loc)
+    rt = runtime_dir()
+    entry = output.with_suffix(".exe") if os.name == "nt" else output
     command = (
-        "wasm-opt",
-        str(wasm_path),
+        compiler,
+        "-std=c11",
+        f"-O{opt_level}",
+        f"-I{rt}",
+        str(c_path),
+        str(rt / "volute_runtime_core.c"),
+        str(rt / "volute_runtime_native.c"),
+        str(rt / "volute_main.c"),
+        *(str(src) for src in extra_sources),
+        "-lm",
         "-o",
-        str(wasm_path),
-        f"-O{level}",
-        *FEATURES,
+        str(entry),
     )
+    run_tool(command, compiler, loc)
+    return entry
+
+
+def compile_browser(
+    c_path: Path,
+    output: Path,
+    arch: vocab.Arch,
+    opt_level: vocab.OptLevel,
+    extra_sources: tuple[Path, ...],
+    cc: str | None,
+    loc: Loc,
+) -> Path:
+    compiler = cc or os.environ.get("EMCC") or "emcc"
+    rt = runtime_dir()
+    js_path = output.with_suffix(".js")
+    flags: list[str] = [
+        "-std=c11",
+        f"-O{opt_level}",
+        f"-I{rt}",
+        "-sJSPI=1",
+        "-sALLOW_MEMORY_GROWTH=1",
+    ]
+    if arch == "wasm64":
+        flags.append("-sMEMORY64=1")
+    command = (
+        compiler,
+        *flags,
+        str(c_path),
+        str(rt / "volute_runtime_core.c"),
+        str(rt / "volute_runtime_browser.c"),
+        str(rt / "volute_main.c"),
+        *(str(src) for src in extra_sources),
+        "-o",
+        str(js_path),
+    )
+    run_tool(command, compiler, loc)
+    entry = output.with_suffix(".html")
+    entry.write_text(
+        PAGE.format(title=html.escape(output.name), script=html.escape(js_path.name)),
+        encoding="utf-8",
+    )
+    return entry
+
+
+def resolve_c_compiler(cc: str | None, loc: Loc) -> str:
+    if cc is not None:
+        return cc
+    env_cc = os.environ.get("CC")
+    if env_cc:
+        return env_cc
+    for candidate in ("clang", "cc", "gcc"):
+        found = shutil.which(candidate)
+        if found is not None:
+            return found
+    raise UserError(
+        loc,
+        "tool-failed",
+        "no C compiler found (tried clang, cc, gcc; set CC to override)",
+    )
+
+
+def run_tool(command: tuple[str, ...], name: str, loc: Loc) -> None:
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as error:
-        raise UserError(
-            error_loc, "tool-failed", f"cannot run wasm-opt: {error}"
-        ) from error
+        raise UserError(loc, "tool-failed", f"cannot run {name}: {error}") from error
     if result.returncode:
-        raise UserError(
-            error_loc,
-            "tool-failed",
-            f"wasm-opt failed:\n{result.stderr.strip() or result.stdout.strip()}",
-        )
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise UserError(loc, "tool-failed", f"{name} failed:\n{detail}")
+
+
+def default_loc(path: Path, loc: Loc | None) -> Loc:
+    if loc is not None:
+        return loc
+    zero = Cursor(0, 0, 0)
+    return Loc(File(path, ""), Span(zero, zero))
 
 
 #
-# Entry points and Node 26 SEA builder
+# Browser shell
 #
 
-
-START = textwrap.dedent(
-    """\
-    import {{ instantiate, reportLeaks, runProgram }} from "./volute_runtime_{target}.js";
-
-    const exports = await instantiate(new URL({wasm}, import.meta.url));
-    await runProgram(exports);
-    reportLeaks(exports);
-    """
-)
 
 PAGE = textwrap.dedent(
     """\
@@ -222,82 +211,13 @@ PAGE = textwrap.dedent(
     <meta charset="utf-8">
     <title>{title}</title>
     <pre id="output"></pre>
-    <script type="module">
-    {start}</script>
-    """
-)
-
-BUILD_SEA = textwrap.dedent(
-    """\
-    import {{ execFileSync }} from "node:child_process";
-    import {{ readFile, rm, writeFile }} from "node:fs/promises";
-    import {{ createRequire }} from "node:module";
-    import {{ dirname, join }} from "node:path";
-    import {{ fileURLToPath }} from "node:url";
-
-    const dir = dirname(fileURLToPath(import.meta.url));
-    const require = createRequire(import.meta.url);
-    const webgpuDir = dirname(require.resolve("webgpu/package.json"));
-    const arch = process.platform === "darwin" ? "universal" : process.arch;
-    const dawnNode = join(webgpuDir, "dist", `${{process.platform}}-${{arch}}`, "dawn.node");
-
-    const runtimeSrc = (await readFile(join(dir, "volute_runtime.js"), "utf8"))
-        .replace(/^export /gm, "");
-    const nodejsSrc = (await readFile(join(dir, "volute_runtime_nodejs.js"), "utf8"))
-        .replace(
-            /^import\\s*\\{{([^;]*?)\\}}\\s*from\\s*"\\.\\/volute_runtime\\.js";\\s*/m,
-            (_, names) => `const {{${{names.replace(/\\bas\\b/g, ":")}}}} = __voluteRuntime;\\n`,
-        )
-        .replace(/^export\\s*\\{{[^}}]*\\}};\\s*/gm, "")
-        .replace(/^export /gm, "");
-    const mainSrc = (await readFile(join(dir, "main.mjs"), "utf8"))
-        .replace(/^import\\s*\\{{[^;]*?\\}}\\s*from\\s*"\\.\\/volute_runtime_nodejs\\.js";\\s*/m, "");
-
-    const imports = [];
-    const nodejsBody = nodejsSrc.replace(/^import\\s+.*?;\\s*$/gm, (line) => {{
-        imports.push(line.trim());
-        return "";
-    }});
-
-    const bundled = [
-        ...imports,
-        "const __voluteRuntime = (() => {{",
-        runtimeSrc,
-        "return {{ instantiate, runProgram, createRuntimeHost, reportLeaks, bindMethod }};",
-        "}})();",
-        nodejsBody,
-        mainSrc,
-    ].join("\\n");
-
-    const entryPath = join(dir, "_sea_entry.mjs");
-    const configPath = join(dir, "sea-config.json");
-    const outputName = process.platform === "win32" ? {binary} + ".exe" : {binary};
-
-    await writeFile(entryPath, bundled, "utf8");
-    await writeFile(
-        configPath,
-        JSON.stringify(
-            {{
-                main: entryPath,
-                mainFormat: "module",
-                output: join(dir, outputName),
-                disableExperimentalSEAWarning: true,
-                assets: {{
-                    "program.wasm": join(dir, {wasm}),
-                    "dawn.node": dawnNode,
-                }},
-            }},
-            null,
-            2,
-        ) + "\\n",
-        "utf8",
-    );
-
-    try {{
-        execFileSync(process.execPath, ["--build-sea", configPath], {{ stdio: "inherit" }});
-    }} finally {{
-        await rm(entryPath, {{ force: true }});
-        await rm(configPath, {{ force: true }});
-    }}
+    <script>
+    var Module = {{
+      voluteWrite: function(text) {{
+        document.getElementById("output").append(text);
+      }},
+    }};
+    </script>
+    <script src="{script}"></script>
     """
 )

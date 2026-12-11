@@ -1,6 +1,5 @@
 # Volute generated
 build/
-volute/runtime/
 
 # Tree-sitter generated
 *.so

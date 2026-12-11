@@ -13,14 +13,14 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
-from volute import ast, dist, mir, parser, source, tir, vocab, wasm
+from volute import ast, c, dist, mir, parser, source, tir, vocab
 from volute.excepts import InternalError, UserError
 
 __all__ = ["BackendTests"]
 
 
-NODE = shutil.which("node")
-HAS_TOOLS = NODE is not None
+CC = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
+HAS_TOOLS = CC is not None
 
 #
 # Compiler and integration tests
@@ -30,7 +30,9 @@ HAS_TOOLS = NODE is not None
 class BackendTests(unittest.TestCase):
     def test_browser_runner(self) -> None:
         loc = parse("struct Main def main() = 0").loc
-        bundle = dist.Bundle(Path("build/main.wasm"), Path("build/main.html"))
+        bundle = dist.Bundle(
+            Path("build/main.c"), Path("build/main.h"), Path("build/main.html")
+        )
         serve = Mock(side_effect=KeyboardInterrupt)
         instance = SimpleNamespace(server_port=12345, serve_forever=serve)
         with (
@@ -45,46 +47,59 @@ class BackendTests(unittest.TestCase):
             open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
             serve.assert_called_once()
 
-    def test_wasm_opt_flag(self) -> None:
+    def test_opt_flag_and_browser_emcc(self) -> None:
         loc = parse("struct Main def main() = 0").loc
-        binary = b"\x00asm\x01\x00\x00\x00"
+        program = compile_text("struct Main def main() = ()")
+        browser32 = compile_text("struct Main def main() = ()", "wasm32")
+        browser64 = compile_text("struct Main def main() = ()", "wasm64")
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "Main"
             with patch.object(dist.subprocess, "run") as run_mock:
-                dist.build(binary, out, "nodejs")
+                bundle = dist.build(program, out, "native", emit_only=True)
                 run_mock.assert_not_called()
+                self.assertEqual(bundle.entry, out.with_suffix(".c"))
+                self.assertTrue(bundle.c_source.is_file())
+                self.assertTrue(bundle.header.is_file())
             ok = SimpleNamespace(returncode=0, stdout="", stderr="")
             with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
-                bundle = dist.build(binary, out, "nodejs", "2", loc)
-                run_mock.assert_called_once_with(
-                    (
-                        "wasm-opt",
-                        str(bundle.wasm),
-                        "-o",
-                        str(bundle.wasm),
-                        "-O2",
-                        *dist.FEATURES,
-                    ),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                dist.build(program, out, "native", "2", loc, cc="clang")
+                cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
+                self.assertEqual(cmd[0], "clang")
+                self.assertIn("-std=c11", cmd)
+                self.assertIn("-O2", cmd)
+                self.assertIn(str(dist.runtime_dir() / "volute_runtime_core.c"), cmd)
+                self.assertIn(str(dist.runtime_dir() / "volute_runtime_native.c"), cmd)
+            with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
+                b32 = dist.build(browser32, out, "browser", "s", loc, cc="emcc")
+                cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
+                self.assertEqual(cmd[0], "emcc")
+                self.assertIn("-Os", cmd)
+                self.assertIn("-sJSPI=1", cmd)
+                self.assertNotIn("-sMEMORY64=1", cmd)
+                self.assertIn(str(dist.runtime_dir() / "volute_runtime_browser.c"), cmd)
+                self.assertEqual(b32.entry, out.with_suffix(".html"))
+                self.assertIn('<script src="Main.js"></script>', b32.entry.read_text())
+            with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
+                dist.build(browser64, out, "browser", "z", loc, cc="emcc")
+                cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
+                self.assertIn("-Oz", cmd)
+                self.assertIn("-sMEMORY64=1", cmd)
             with (
                 patch.object(
-                    dist.subprocess, "run", side_effect=FileNotFoundError("no wasm-opt")
+                    dist.subprocess, "run", side_effect=FileNotFoundError("no cc")
                 ),
                 self.assertRaises(UserError) as raised,
             ):
-                dist.build(binary, out, "nodejs", "s", loc)
+                dist.build(program, out, "native", "s", loc, cc="missing-cc")
             self.assertEqual(raised.exception.id, "tool-failed")
-            bad = SimpleNamespace(returncode=1, stdout="", stderr="invalid module")
+            bad = SimpleNamespace(returncode=1, stdout="", stderr="compile error")
             with (
                 patch.object(dist.subprocess, "run", return_value=bad),
                 self.assertRaises(UserError) as raised,
             ):
-                dist.build(binary, out, "nodejs", "1", loc)
+                dist.build(program, out, "native", "1", loc, cc="clang")
             self.assertEqual(raised.exception.id, "tool-failed")
-            self.assertIn("invalid module", raised.exception.message)
+            self.assertIn("compile error", raised.exception.message)
 
     def test_static_calls_and_extern_signatures(self) -> None:
         file = parse(
@@ -98,13 +113,12 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(print_impl.defs[0].link_name, "print")
         self.assertIsNone(print_impl.defs[0].body)
         self.assertIsInstance(main_impl.defs[0].body, ast.StaticMethodCallExpr)
-        binary = wasm.emit(
+        src = c.emit(
             mir.lower(
                 tir.elaborate(parser.Parser().program_from_file("main", file), "Main")
             )
-        )
-        self.assertTrue(binary.startswith(b"\x00asm"))
-        self.assertIn(b"print", binary)
+        ).source
+        self.assertIn("void print(", src)
         # Fields stay in braces, and a trait declares no imports.
         for text in (
             'struct A { extern def f() from "f" }',
@@ -137,7 +151,7 @@ class BackendTests(unittest.TestCase):
                 compile_text(text + " struct Main def main() = ()")
             self.assertEqual(raised.exception.id, "intrinsic-outside-stdlib")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_an_extern_def_is_a_method(self) -> None:
         # It may take `self`, sit beside defined methods, and satisfy a trait.
         declarations = textwrap.dedent("""\
@@ -156,13 +170,11 @@ class BackendTests(unittest.TestCase):
         text = main_program('G::twice(Null {}, "to a trait")', declarations)
         self.assertEqual(run(text), "to a trait\nto a trait\n")
         # `self` is handed to the host first, unless it has no size.
-        binary = compile_text(
-            main_program('Console { tag = 1 }.line("x")', declarations)
-        )
-        self.assertTrue(binary.startswith(b"\x00asm"))
-        self.assertIn(b"volute_runtime__write_to", binary)
-        self.assertIn(b"main.Console as main.Sink.write", binary)
-        self.assertIn(b"main.Console", binary)
+        src = c.emit(
+            compile_text(main_program('Console { tag = 1 }.line("x")', declarations))
+        ).source
+        self.assertIn("volute_runtime__write_to", src)
+        self.assertIn("main_Console_as_main_Sink_write", src)
         failures = {
             # An extern def is held to the trait's signature like any method.
             'trait Tr =\n    def f(self) -> Int32\nstruct S\nimpl S: Tr =\n    extern def f(self) -> Text from "f"': "signature-mismatch",
@@ -175,20 +187,21 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
 
     def test_only_reachable_specializations_are_lowered(self) -> None:
-        binary = compile_text(
-            textwrap.dedent("""\
-            struct Main
-              def main() -> Int32 = Identity::id(1) + Identity::id(2)
-              def unused() -> Text = Identity::id("never lowered")
-            struct Identity
-              def id<T>(value: T) -> T = value
-            """)
-        )
-        self.assertTrue(binary.startswith(b"\x00asm"))
-        self.assertIn(b"main.Main.main", binary)
-        self.assertIn(b"main.Identity.id<Int32>", binary)
-        self.assertNotIn(b"unused", binary)
-        self.assertNotIn(b"never lowered", binary)
+        src = c.emit(
+            compile_text(
+                textwrap.dedent("""\
+                struct Main
+                  def main() -> Int32 = Identity::id(1) + Identity::id(2)
+                  def unused() -> Text = Identity::id("never lowered")
+                struct Identity
+                  def id<T>(value: T) -> T = value
+                """)
+            )
+        ).source
+        self.assertIn("volute_main", src)
+        self.assertIn("main_Identity_id_Int32", src)
+        self.assertNotIn("unused", src)
+        self.assertNotIn("never lowered", src)
 
     def test_rule_diagnostics(self) -> None:
         cases = (
@@ -345,7 +358,7 @@ class BackendTests(unittest.TestCase):
             ),
             (
                 # Array whose byte size overflows 32-bit linear memory is rejected.
-                "struct Main def main() = var a: Option<[1073741824]Int64> = Option::None; ()",
+                "struct Main def main() = var a: Option<[1152921504606846976]Int64> = Option::None; ()",
                 "array-too-long",
             ),
             (
@@ -460,7 +473,7 @@ class BackendTests(unittest.TestCase):
             "struct Main def main() = var p = Pair { left = 1, right = List::Nil }; ()"
         )
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_numeric_control_flow_and_recursion(self) -> None:
         cases = (
             (
@@ -537,7 +550,7 @@ class BackendTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(execute(compile_text(text)), expected)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_zero_size_types_are_erased(self) -> None:
         program = textwrap.dedent("""\
             struct Marker
@@ -560,13 +573,14 @@ class BackendTests(unittest.TestCase):
                 var none: [0]Int32 = [];
                 m.sum() * 1000 + Main::count(units.span()) * 100 + Main::payload(Maybe::Some { value = () }) * 10 + Int32(none.len())
             """)
-        binary = compile_text(program)
-        self.assertEqual(execute(binary), "7370")
-        self.assertNotIn(b"main.Wrapped", binary)
-        self.assertNotIn(b"main.Marker", binary)
-        self.assertIn(b"main.Mixed", binary)
+        compiled = compile_text(program)
+        self.assertEqual(execute(compiled), "7370")
+        src = c.emit(compiled).source
+        self.assertNotIn("main_Wrapped", src)
+        self.assertNotIn("main_Marker", src)
+        self.assertIn("main_Mixed", src)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_assignment(self) -> None:
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
@@ -634,7 +648,7 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program("()", bad))
             self.assertEqual(raised.exception.id, "missing-symbol")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_loops(self) -> None:
         declarations = textwrap.dedent("""\
             struct Spin
@@ -678,7 +692,7 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_equality_and_derive(self) -> None:
         program = textwrap.dedent("""\
             derive(PartialEq, Eq)
@@ -724,13 +738,13 @@ class BackendTests(unittest.TestCase):
         # Each comparison that holds sets its bit; the 8 and 32 ones must not.
         self.assertEqual(execute(compile_text(program)), "4055")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_span_index_is_checked(self) -> None:
         program = "struct Main def main() -> Int32 = var a = [1].span(); a[1]"
         with self.assertRaises(subprocess.CalledProcessError):
             execute(compile_text(program))
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_subspans(self) -> None:
         prefix = "struct Main def main() -> Int32 = var a = [1, 2, 3, 4, 5].span(); "
         cases = (
@@ -752,7 +766,7 @@ class BackendTests(unittest.TestCase):
             ):
                 execute(compile_text(prefix + main))
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_records_arrays_and_specializations(self) -> None:
         cases = (
             (
@@ -796,7 +810,7 @@ class BackendTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(execute(compile_text(text)), expected)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_traits_and_impls(self) -> None:
         shapes = textwrap.dedent("""\
             trait Shape =
@@ -843,7 +857,7 @@ class BackendTests(unittest.TestCase):
                     execute(compile_text(shapes + "    " + main)), expected
                 )
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_enums_and_match(self) -> None:
         enums = textwrap.dedent("""\
             enum Color
@@ -896,7 +910,7 @@ class BackendTests(unittest.TestCase):
                 program = enums + "    def main() -> Int32 = " + main
                 self.assertEqual(execute(compile_text(program)), expected)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_modules(self) -> None:
         files = {
             "src/geo/points.volute": """\
@@ -1059,7 +1073,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(raised.exception.id, "duplicate-name")
         self.assertEqual(raised.exception.loc.span.beg.line, 2)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_floats_are_formatted_in_volute(self) -> None:
         program = textwrap.dedent("""\
             import { prelude.heap { Ptr } }
@@ -1200,12 +1214,13 @@ class BackendTests(unittest.TestCase):
 
         # No number's text comes from the host, and a program that prints no
         # float does not carry the powers of ten, of which `10^0` is `2^127`.
-        binary = compile_text(main_program(body))
-        self.assertNotIn(b"volute_runtime__format", binary)
-        self.assertIn(b"\x00" * 15 + b"\x80", binary)
-        without = compile_text(main_program("show(1)"))
-        self.assertNotIn(b"\x00" * 15 + b"\x80", without)
-        self.assertLess(len(without), len(binary) - 9872)
+        src = c.emit(compile_text(main_program(body))).source
+        power_zero = ", ".join(["0"] * 15 + ["128"])
+        self.assertNotIn("volute_runtime__format", src)
+        self.assertIn(power_zero, src)
+        without = c.emit(compile_text(main_program("show(1)"))).source
+        self.assertNotIn(power_zero, without)
+        self.assertLess(len(without), len(src) - 9872)
 
         # Every entry of `prelude.powers` is `10^e` scaled into `[2^127, 2^128)`.
         powers = parser.prelude()["prelude.powers"]
@@ -1240,7 +1255,7 @@ class BackendTests(unittest.TestCase):
 
         self.assertEqual(found, [ten(e) for e in range(-292, 325)])
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_constant_array_lowering(self) -> None:
         declarations = textwrap.dedent("""\
             struct Pair { a: UInt16, b: Int64 }
@@ -1270,7 +1285,7 @@ class BackendTests(unittest.TestCase):
             run(main_program(body, declarations)), "42 999999999999 9 9 2\n"
         )
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_fmt(self) -> None:
         program = textwrap.dedent("""\
             struct P { x: Int32, y: Int32 }
@@ -1336,7 +1351,7 @@ class BackendTests(unittest.TestCase):
             compile_text("struct S struct Main def main() = var x = S {} << 1; ()")
         self.assertEqual(raised.exception.id, "unsatisfied-bound")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_include_str(self) -> None:
         files = {
             "app/main.volute": """\
@@ -1363,7 +1378,7 @@ class BackendTests(unittest.TestCase):
                 """,
             "src/gfx/frag.wgsl": "@fragment\nfn fs() -> @location(0) vec4f { return vec4f(1.0); }\n",
         }
-        stdout, stderr = run_binary(load_program(files))
+        stdout, stderr = run_program(load_program(files))
         self.assertEqual(stderr, "")
         self.assertEqual(
             stdout,
@@ -1395,7 +1410,7 @@ class BackendTests(unittest.TestCase):
                 tir.elaborate(parsed, "Main")
             self.assertEqual(raised.exception.id, "include-failed")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_bindings_stay_apart(self) -> None:
         # Expressions that start at one place bind locals of one name.
         cases = {
@@ -1407,7 +1422,7 @@ class BackendTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(run(main_program(body)), expected)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_arrays_that_are_not_stored_check_their_index(self) -> None:
         self.assertEqual(
             run(
@@ -1425,13 +1440,15 @@ class BackendTests(unittest.TestCase):
             ):
                 run(main_program(body))
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_text_literals(self) -> None:
         # Longer than an instruction can list; equal literals share their data.
         long = "x" * 20000
         text = main_program(f'Print::print("{long}\\n"); Print::print("{long}\\n")')
         self.assertEqual(run(text), (long + "\n") * 2)
-        self.assertEqual(compile_text(text).count(long.encode()), 1)
+        self.assertEqual(
+            c.emit(compile_text(text)).source.count(", ".join(["120"] * 20000)), 1
+        )
         escapes = r'Print::print("\t|\\|\"|\u{e9}|\u{1F41A}|\0|\n")'
         self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐚|\0|\n')
         for literal in (
@@ -1449,7 +1466,7 @@ class BackendTests(unittest.TestCase):
             parse(r'struct E extern def f() from "\x"')
         self.assertEqual(raised.exception.id, "invalid-escape")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_number_rules(self) -> None:
         cases = {
             # A sign written on a literal is part of the literal.
@@ -1503,7 +1520,7 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program(body))
             self.assertEqual(raised.exception.id, id_)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_patterns_are_checked(self) -> None:
         declarations = textwrap.dedent("""\
             enum E
@@ -1564,7 +1581,7 @@ class BackendTests(unittest.TestCase):
             run(main_program("1 + 2; E::A { value = 3 }; show(4)", declarations)), "4\n"
         )
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_a_trait_names_its_method(self) -> None:
         declarations = textwrap.dedent("""\
             trait A =
@@ -1593,7 +1610,7 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_methods_are_checked_where_they_are_declared(self) -> None:
         # Nothing here is called by `main`, which only prints.
         failures = {
@@ -1638,7 +1655,7 @@ class BackendTests(unittest.TestCase):
         body = "show(G::twice(S { n = 2 })); show(S { n = 2 }.pick(3))"
         self.assertEqual(run(main_program(body, declarations)), "s!s\n3\n")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_examples(self) -> None:
         examples = Path(__file__).parent.parent / "examples"
         entries = {
@@ -1649,78 +1666,38 @@ class BackendTests(unittest.TestCase):
             "traits": ("TraitDemo", "origin-ish (2, 3)\n"),
             "shapes": ("ShapeDemo", "total area 24\n"),
         }
-        assert NODE is not None
+        assert CC is not None
         with tempfile.TemporaryDirectory() as directory:
             for path in sorted(examples.glob("*.volute")):
                 with self.subTest(path=path.name):
                     entry, expected = entries[path.stem]
                     parsed = parser.Parser().parse_program(path)
-                    binary = wasm.emit(mir.lower(tir.elaborate(parsed, entry)))
+                    program = mir.lower(tir.elaborate(parsed, entry))
                     output = Path(directory) / path.stem
-                    bundle = dist.build(binary, output, "nodejs")
-                    dist.ensure_node_modules(bundle.entry.parent)
+                    bundle = dist.build(program, output, "native")
                     result = subprocess.run(
-                        (NODE, str(bundle.entry)),
+                        (str(bundle.entry),),
                         capture_output=True,
                         text=True,
                         check=True,
                     )
                     self.assertEqual(result.stdout, expected)
+                    self.assertEqual(result.stderr, "")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
         text = 'struct Main def main() = Print::print_utf8("héllo 🌍\\n".utf8()); Print::print_utf8("done".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
-        binary = compile_text(text)
-        assert NODE is not None
+        program = compile_text(text)
         with tempfile.TemporaryDirectory() as directory:
-            targets: tuple[vocab.Target, ...] = ("nodejs", "browser")
-            for target in targets:
-                bundle = dist.build(binary, Path(directory) / target, target)
-                command = (NODE, str(bundle.entry))
-                if target == "nodejs":
-                    dist.ensure_node_modules(bundle.entry.parent)
-                    pkg = bundle.entry.with_name("package.json").read_text()
-                    self.assertIn('"webgpu"', pkg)
-                    self.assertIn('"sea"', pkg)
-                    self.assertTrue(bundle.entry.with_name("build-sea.mjs").is_file())
-                    self.assertTrue(
-                        bundle.entry.with_name("volute_runtime.d.ts").is_file()
-                    )
-                if target == "browser":
-                    runtime = bundle.entry.with_name("volute_runtime_browser.js")
-                    harness = (
-                        'const {readFile} = await import("node:fs/promises");'
-                        "globalThis.fetch = async url => new Response(await readFile(url));"
-                        "globalThis.Node = class { appendChild(c) { return c; } insertBefore(c) { return c; } removeChild(c) { return c; } replaceChild(c) { return c; } };"
-                        "globalThis.Element = class extends globalThis.Node { remove() {} };"
-                        "globalThis.GPUDevice = class { destroy() {} createCommandEncoder() {} };"
-                        "globalThis.GPURenderPipeline = class { getBindGroupLayout() {} };"
-                        "globalThis.GPUComputePipeline = class { getBindGroupLayout() {} };"
-                        "globalThis.GPUBuffer = class { unmap() {} destroy() {} };"
-                        "globalThis.GPUTexture = class { createView() {} destroy() {} };"
-                        "globalThis.GPUCommandEncoder = class { beginComputePass() {} copyBufferToBuffer() {} clearBuffer() {} resolveQuerySet() {} popDebugGroup() {} finish() {} };"
-                        "globalThis.GPURenderPassEncoder = class { setPipeline() {} setBindGroup() {} setVertexBuffer() {} draw() {} drawIndexed() {} drawIndirect() {} drawIndexedIndirect() {} setViewport() {} setScissorRect() {} setStencilReference() {} beginOcclusionQuery() {} endOcclusionQuery() {} popDebugGroup() {} end() {} };"
-                        "globalThis.GPUComputePassEncoder = class { setPipeline() {} setBindGroup() {} dispatchWorkgroups() {} dispatchWorkgroupsIndirect() {} popDebugGroup() {} end() {} };"
-                        "globalThis.GPURenderBundleEncoder = class { setPipeline() {} setBindGroup() {} setVertexBuffer() {} draw() {} drawIndexed() {} finish() {} };"
-                        "globalThis.GPUQuerySet = class { destroy() {} };"
-                        "globalThis.GPUCanvasContext = class { unconfigure() {} getCurrentTexture() {} };"
-                        "Object.defineProperty(globalThis, 'navigator', { value: { gpu: { requestAdapter: async () => null, getPreferredCanvasFormat: () => 'bgra8unorm' } }, configurable: true });"
-                        "globalThis.document = { body: {}, getElementById: () => ({append: text => process.stdout.write(text)}), createTextNode: text => text, createElement: tag => ({ tag }) };"
-                        f"const {{instantiate, runProgram}} = await import({str(runtime)!r});"
-                        f"const exports = await instantiate({str(bundle.wasm)!r});"
-                        "await runProgram(exports);"
-                    )
-                    command = (NODE, "--input-type=module", "-e", harness)
-                    self.assertIn(
-                        'from "./volute_runtime_browser.js"', bundle.entry.read_text()
-                    )
-                result = subprocess.run(
-                    command, capture_output=True, text=True, check=True
-                )
-                self.assertEqual(result.stdout, "héllo 🌍\ndone")
+            bundle = dist.build(program, Path(directory) / "native", "native")
+            result = subprocess.run(
+                (str(bundle.entry),), capture_output=True, text=True, check=True
+            )
+            self.assertEqual(result.stdout, "héllo 🌍\ndone")
+            self.assertEqual(result.stderr, "")
             path = Path(directory) / "hello.volute"
             path.write_text(text)
-            result = subprocess.run(
+            cli_native = subprocess.run(
                 (
                     sys.executable,
                     "-m",
@@ -1729,17 +1706,18 @@ class BackendTests(unittest.TestCase):
                     str(path),
                     "Main",
                     "--target",
-                    "nodejs",
+                    "native",
                 ),
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(
-                Path(result.stdout.strip()).with_name("Main.wasm").is_file()
-            )
+            self.assertEqual(cli_native.returncode, 0, cli_native.stderr)
+            native_bin = Path(cli_native.stdout.strip())
+            self.assertTrue(native_bin.is_file())
+            self.assertTrue(native_bin.with_name("Main.c").is_file())
+            self.assertTrue(native_bin.with_name("Main.h").is_file())
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_run_command(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.volute"
@@ -1757,9 +1735,8 @@ class BackendTests(unittest.TestCase):
                 command, cwd=directory, capture_output=True, text=True
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("RuntimeError", result.stderr)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_pointers_arc_and_leaks(self) -> None:
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
@@ -1840,7 +1817,7 @@ class BackendTests(unittest.TestCase):
         self.assertIn("leak:", stderr)
         self.assertIn("main.Node", stderr)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_noa_and_alignment(self) -> None:
         # `noa` functions can call `noa` methods, inspect text/spans/weak pointers,
         # and take interior addresses of already-heap-backed `&T`.
@@ -1937,7 +1914,7 @@ class BackendTests(unittest.TestCase):
             """)
         self.assertEqual(execute(compile_text(aligned)), "7")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_places_and_raw_self(self) -> None:
         declarations = textwrap.dedent("""\
             struct Point { x: Int32, y: Int32 }
@@ -2098,7 +2075,7 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program("()", decl))
             self.assertEqual(raised.exception.id, id_)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_extern_structs_and_jspi(self) -> None:
         # Diagnostics: extern structs cannot be constructed, derived, destructured,
         # or returned from `noa` extern methods.
@@ -2163,59 +2140,96 @@ class BackendTests(unittest.TestCase):
                   i <- i + 1 );
                 p.first.value() + p.second.value() + from_some + from_none + opt_some + opt_none + sum
             """)
-        assert NODE is not None
-        runtime = (
-            Path(__file__).resolve().parents[1] / "volute/runtime/volute_runtime.js"
-        )
-        arches: tuple[vocab.Arch, ...] = ("wasm32", "wasm64")
-        for arch in arches:
-            with self.subTest(arch=arch):
-                binary = compile_text(program, arch)
-                with tempfile.TemporaryDirectory() as directory:
-                    wasm_path = Path(directory) / "extern.wasm"
-                    wasm_path.write_bytes(binary)
-                    harness = textwrap.dedent(
-                        f"""\
-                        import {{ readFile }} from "node:fs/promises";
-                        import {{ bindMethod, reportLeaks, runProgram }} from {runtime.as_uri()!r};
+        assert CC is not None
+        host_c_code = textwrap.dedent("""\
+            #include <inttypes.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include "extern.h"
 
-                        class Counter {{
-                            constructor(n) {{ this.n = n; }}
-                            add(d) {{ this.n += d; }}
-                            value() {{ return this.n; }}
-                        }}
+            typedef struct { int32_t n; } Counter;
+            static int live_counters = 0;
 
-                        const imports = {{
-                            volute_runtime: {{
-                                counter__create: (n) => new Counter(n),
-                                counter__create_async: new WebAssembly.Suspending(
-                                    async (n) => new Counter(n),
-                                ),
-                                counter__maybe: (flag, n) => (flag ? new Counter(n) : null),
-                                counter__read_opt: (c) => (c === null ? -7 : c.value()),
-                                counter__add: bindMethod(Counter.prototype, "add"),
-                                counter__value: bindMethod(Counter.prototype, "value"),
-                            }},
-                        }};
-                        const {{ instance }} = await WebAssembly.instantiate(
-                            await readFile({str(wasm_path)!r}),
-                            imports,
-                        );
-                        const out = await runProgram(instance.exports);
-                        const leaks = reportLeaks(instance.exports, (m) => process.stderr.write(m));
-                        if (leaks !== 0) process.exit(2);
-                        console.log(out);
-                        """
-                    )
-                    result = subprocess.run(
-                        (NODE, "--input-type=module", "-e", harness),
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                    )
-                    # 20 + 10 + 100 + 4 + 30 - 7 + sum(1..64 = 2080) = 2237
-                    self.assertEqual(result.stdout.strip(), "2237")
-                    self.assertEqual(result.stderr, "")
+            static void release_counter(void *p) {
+                live_counters -= 1;
+                free(p);
+            }
+
+            VoluteHostRef counter__create(uint32_t initial) {
+                Counter *c = (Counter *)malloc(sizeof *c);
+                c->n = (int32_t)initial;
+                live_counters += 1;
+                return (VoluteHostRef){c, release_counter};
+            }
+
+            VoluteHostRef counter__create_async(uint32_t initial) {
+                return counter__create(initial);
+            }
+
+            VoluteHostRef counter__maybe(uint32_t flag, uint32_t initial) {
+                if (!flag) return (VoluteHostRef){NULL, NULL};
+                return counter__create(initial);
+            }
+
+            uint32_t counter__read_opt(void *c) {
+                if (!c) return (uint32_t)(int32_t)-7;
+                return (uint32_t)((Counter *)c)->n;
+            }
+
+            void counter__add(void *c, uint32_t delta) {
+                ((Counter *)c)->n += (int32_t)delta;
+            }
+
+            uint32_t counter__value(void *c) {
+                return (uint32_t)((Counter *)c)->n;
+            }
+
+            int main(void) {
+                int32_t out = (int32_t)volute_main();
+                size_t leaks = volute_report_leaks();
+                if (leaks != 0 || live_counters != 0) {
+                    fprintf(stderr, "leaks=%zu live=%d\\n", leaks, live_counters);
+                    return 2;
+                }
+                printf("%" PRId32 "\\n", out);
+                return 0;
+            }
+            """)
+        compiled = compile_text(program)
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "extern"
+            bundle = dist.build(compiled, out, "native", emit_only=True)
+            host_c = Path(directory) / "host.c"
+            host_c.write_text(host_c_code, encoding="utf-8")
+            exe = Path(directory) / "extern_test"
+            rt = dist.runtime_dir()
+            subprocess.run(
+                (
+                    CC,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f"-I{directory}",
+                    f"-I{rt}",
+                    str(bundle.c_source),
+                    str(rt / "volute_runtime_core.c"),
+                    str(rt / "volute_runtime_native.c"),
+                    str(host_c),
+                    "-lm",
+                    "-o",
+                    str(exe),
+                ),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            result = subprocess.run(
+                (str(exe),), capture_output=True, text=True, check=True
+            )
+            # 20 + 10 + 100 + 4 + 30 - 7 + sum(1..64 = 2080) = 2237
+            self.assertEqual(result.stdout.strip(), "2237")
+            self.assertEqual(result.stderr, "")
 
         # Leaked extern struct inside a cyclic ARC node is reported by its type name.
         leaked = textwrap.dedent("""\
@@ -2228,32 +2242,34 @@ class BackendTests(unittest.TestCase):
                 n.next <- Option::Some { value = n };
                 ()
             """)
-        leaked_binary = compile_text(leaked)
+        leaked_prog = compile_text(leaked)
         with tempfile.TemporaryDirectory() as directory:
-            wasm_path = Path(directory) / "leak.wasm"
-            wasm_path.write_bytes(leaked_binary)
-            harness = textwrap.dedent(
-                f"""\
-                import {{ readFile }} from "node:fs/promises";
-                import {{ reportLeaks, runProgram }} from {runtime.as_uri()!r};
-                const {{ instance }} = await WebAssembly.instantiate(
-                    await readFile({str(wasm_path)!r}),
-                    {{ volute_runtime: {{ counter__create: (n) => ({{ n }}) }} }},
-                );
-                await runProgram(instance.exports);
-                reportLeaks(instance.exports, (m) => process.stderr.write(m));
-                """
+            host_c = Path(directory) / "leak_host.c"
+            host_c.write_text(
+                textwrap.dedent("""\
+                    #include <stdlib.h>
+                    #include "volute_runtime.h"
+                    VoluteHostRef counter__create(uint32_t initial) {
+                        int *p = (int *)malloc(sizeof *p);
+                        *p = (int)initial;
+                        return (VoluteHostRef){p, free};
+                    }
+                    """),
+                encoding="utf-8",
+            )
+            bundle = dist.build(
+                leaked_prog,
+                Path(directory) / "leak",
+                "native",
+                extra_sources=(host_c,),
             )
             result = subprocess.run(
-                (NODE, "--input-type=module", "-e", harness),
-                capture_output=True,
-                text=True,
-                check=True,
+                (str(bundle.entry),), capture_output=True, text=True, check=True
             )
             self.assertIn("main.Node", result.stderr)
             self.assertIn("main.Counter", result.stderr)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_operator_overloading(self) -> None:
         declarations = textwrap.dedent("""\
             derive(PartialEq, Eq)
@@ -2332,40 +2348,233 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
-    def test_nodejs_sea_bundle(self) -> None:
-        text = 'struct Main def main() = Print::print("sea ok\\n") struct Print extern def print(text: Text) noa from "volute_runtime__print_utf8"'
-        binary = compile_text(text)
-        assert NODE is not None
-        with (
-            tempfile.TemporaryDirectory() as build_dir,
-            tempfile.TemporaryDirectory() as run_dir,
-        ):
-            bundle = dist.build(binary, Path(build_dir) / "SeaDemo", "nodejs")
-            dist.ensure_node_modules(bundle.entry.parent)
-            subprocess.run(
-                (NODE, str(bundle.entry.with_name("build-sea.mjs"))),
-                cwd=build_dir,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            built_bin = Path(build_dir) / (
-                "SeaDemo.exe" if sys.platform == "win32" else "SeaDemo"
-            )
-            standalone = Path(run_dir) / built_bin.name
-            shutil.copy2(built_bin, standalone)
-            result = subprocess.run(
-                (str(standalone),),
-                cwd=run_dir,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            self.assertEqual(result.stdout, "sea ok\n")
-            self.assertEqual(result.stderr, "")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
+    def test_c_backend_abi_and_multi_library(self) -> None:
+        assert CC is not None
+        rt = dist.runtime_dir()
 
-    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+        # 1. Narrow integer and Bool extern returns normalize dirty high bits.
+        narrow_prog = compile_text(
+            main_program(
+                textwrap.dedent("""\
+                    var i8 = Narrow::get_i8();
+                    var u8 = Narrow::get_u8();
+                    var i16 = Narrow::get_i16();
+                    var u16 = Narrow::get_u16();
+                    var b = Narrow::get_bool();
+                    show(fmt("{} {} {} {} {}", i8, u8, i16, u16, b))
+                    """),
+                textwrap.dedent("""\
+                    struct Narrow
+                      extern def get_i8() noa -> Int8 from "host_i8"
+                      extern def get_u8() noa -> UInt8 from "host_u8"
+                      extern def get_i16() noa -> Int16 from "host_i16"
+                      extern def get_u16() noa -> UInt16 from "host_u16"
+                      extern def get_bool() noa -> Bool from "host_bool"
+                    """),
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            host = Path(directory) / "narrow_host.c"
+            host.write_text(
+                textwrap.dedent("""\
+                    #include <stdint.h>
+                    uint32_t host_i8(void) { return 0x123456FB; }
+                    uint32_t host_u8(void) { return 0x123456FA; }
+                    uint32_t host_i16(void) { return 0x1234FFFE; }
+                    uint32_t host_u16(void) { return 0x1234FFFD; }
+                    uint32_t host_bool(void) { return 42; }
+                    """),
+                encoding="utf-8",
+            )
+            bundle = dist.build(
+                narrow_prog, Path(directory) / "narrow", "native", extra_sources=(host,)
+            )
+            res = subprocess.run(
+                (str(bundle.entry),), capture_output=True, text=True, check=True
+            )
+            self.assertEqual(res.stdout, "-5 250 -2 65533 true\n")
+            self.assertEqual(res.stderr, "")
+
+        # 2. Typed aggregate return (`volute_main_result` + `volute_main_drop_result`)
+        #    and strict `-Wall -Wextra -Werror` compilation.
+        agg_prog = compile_text('struct Main def main() -> Text = fmt("hello {}", 42)')
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = dist.build(
+                agg_prog, Path(directory) / "agg", "native", emit_only=True
+            )
+            header_text = bundle.header.read_text()
+            self.assertIn("volute_main_result", header_text)
+            self.assertIn("volute_main_drop_result", header_text)
+            driver = Path(directory) / "driver.c"
+            driver.write_text(
+                textwrap.dedent("""\
+                    #include <stdio.h>
+                    #include "agg.h"
+                    #include "volute_runtime.h"
+                    int main(void) {
+                        volute_main_result res;
+                        volute_main(&res);
+                        volute_runtime__print_utf8((uintptr_t)&res);
+                        volute_main_drop_result(&res);
+                        return volute_report_leaks() == 0 ? 0 : 2;
+                    }
+                    """),
+                encoding="utf-8",
+            )
+            exe = Path(directory) / "agg_exe"
+            subprocess.run(
+                (
+                    CC,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f"-I{directory}",
+                    f"-I{rt}",
+                    str(bundle.c_source),
+                    str(rt / "volute_runtime_core.c"),
+                    str(rt / "volute_runtime_native.c"),
+                    str(driver),
+                    "-lm",
+                    "-o",
+                    str(exe),
+                ),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            res = subprocess.run(
+                (str(exe),), capture_output=True, text=True, check=True
+            )
+            self.assertEqual(res.stdout, "hello 42")
+            self.assertEqual(res.stderr, "")
+
+        # 3. Linking two Volute C translation units together shares `volute_runtime_core.c`
+        #    without duplicate symbols.
+        lib_prog = compile_text("struct Main def main() -> Int32 = 10 + 20")
+        lib_fn = mir.Function(
+            name=lib_prog.functions[0].name,
+            param_locals=lib_prog.functions[0].param_locals,
+            result_scalar=lib_prog.functions[0].result_scalar,
+            ret_slot=lib_prog.functions[0].ret_slot,
+            locals=lib_prog.functions[0].locals,
+            body=lib_prog.functions[0].body,
+            export="volute_lib_thirty",
+        )
+        lib_unit = mir.Program(
+            functions=(lib_fn, *lib_prog.functions[1:]),
+            intrinsics=lib_prog.intrinsics,
+            externs=lib_prog.externs,
+            type_names=lib_prog.type_names,
+            arch=lib_prog.arch,
+        )
+        app_prog = compile_text(
+            main_program(
+                "show(Lib::thirty() + 12)",
+                'struct Lib extern def thirty() noa -> Int32 from "volute_lib_thirty"',
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            lib_bundle = dist.build(
+                lib_unit, Path(directory) / "lib", "native", emit_only=True
+            )
+            app_bundle = dist.build(
+                app_prog,
+                Path(directory) / "app",
+                "native",
+                extra_sources=(lib_bundle.c_source,),
+            )
+            res = subprocess.run(
+                (str(app_bundle.entry),), capture_output=True, text=True, check=True
+            )
+            self.assertEqual(res.stdout, "42\n")
+            self.assertEqual(res.stderr, "")
+
+        # 4. Reserved C link names are rejected cleanly.
+        for bad_name in ("main", "volute_main", "vl_alloc", "foo_result", "int"):
+            with (
+                self.subTest(bad_name=bad_name),
+                self.assertRaises(UserError) as raised,
+            ):
+                prog = compile_text(
+                    f'struct E extern def f() from "{bad_name}" struct Main def main() = E::f()'
+                )
+                with tempfile.TemporaryDirectory() as directory:
+                    dist.build(prog, Path(directory) / "bad", "native", emit_only=True)
+            self.assertEqual(raised.exception.id, "extern-signature")
+
+        # 5. Hello World compiles cleanly under -Wall -Wextra -Werror (zero unused warnings).
+        hello = Path(__file__).resolve().parents[1] / "examples/hello_world.volute"
+        hello_prog = mir.lower(
+            tir.elaborate(parser.Parser().parse_program(hello), "HelloWorld")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            hb = dist.build(
+                hello_prog, Path(directory) / "hello", "native", emit_only=True
+            )
+            hello_exe = Path(directory) / "hello_strict"
+            subprocess.run(
+                (
+                    CC,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f"-I{rt}",
+                    str(hb.c_source),
+                    str(rt / "volute_runtime_core.c"),
+                    str(rt / "volute_runtime_native.c"),
+                    str(rt / "volute_main.c"),
+                    "-lm",
+                    "-o",
+                    str(hello_exe),
+                ),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            res = subprocess.run(
+                (str(hello_exe),), capture_output=True, text=True, check=True
+            )
+            self.assertEqual(res.stdout, "Hello, world!\n")
+            self.assertEqual(res.stderr, "")
+
+        # 6. CLI `--link` links an external C host adapter end-to-end.
+        with tempfile.TemporaryDirectory() as directory:
+            vol_file = Path(directory) / "app.volute"
+            vol_file.write_text(
+                main_program(
+                    "show(Host::answer())",
+                    'struct Host extern def answer() noa -> Int32 from "cli_host_answer"',
+                ),
+                encoding="utf-8",
+            )
+            adapter = Path(directory) / "adapter.c"
+            adapter.write_text(
+                "#include <stdint.h>\nuint32_t cli_host_answer(void) { return 77u; }\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                (
+                    sys.executable,
+                    "-m",
+                    "volute.cli",
+                    "run",
+                    str(vol_file),
+                    "Main",
+                    "--link",
+                    str(adapter),
+                ),
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout, "77\n")
+            self.assertEqual(res.stderr, "")
+
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_span_alloc(self) -> None:
         self.assertEqual(
             run(
@@ -2492,7 +2701,9 @@ class BackendTests(unittest.TestCase):
         # Overflow traps instead of wrapping allocation size.
         with self.assertRaises(subprocess.CalledProcessError):
             run(
-                main_program("var s = Span::alloc<Int64>(1073741824, 0); show(s.len())")
+                main_program(
+                    "var s = Span::alloc<Int64>(1152921504606846976, 0); show(s.len())"
+                )
             )
         # Span::alloc allocates on the heap and is rejected inside `noa`.
         with self.assertRaises(UserError) as raised:
@@ -2592,8 +2803,8 @@ class BackendTests(unittest.TestCase):
                 mir.verify(mir.Program((fn,), (), (), ()))
             self.assertIn(expected, str(raised.exception))
 
-    @unittest.skipUnless(HAS_TOOLS, "node is not installed")
-    def test_wasm64_arch(self) -> None:
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
+    def test_pointer_widths_and_native_arch(self) -> None:
         sizes_prog = textwrap.dedent("""\
             import { prelude.heap { Mem } }
             struct Print
@@ -2610,14 +2821,17 @@ class BackendTests(unittest.TestCase):
                   )
                 )
             """)
-        self.assertEqual(run(sizes_prog, "wasm32"), "4 4 8 12\n")
-        self.assertEqual(run(sizes_prog, "wasm64"), "8 8 16 24\n")
+        c32 = c.emit(compile_text(sizes_prog, "wasm32")).source
+        self.assertIn("sizeof(uintptr_t) == 4", c32)
+        c64 = c.emit(compile_text(sizes_prog, "wasm64")).source
+        self.assertIn("sizeof(uintptr_t) == 8", c64)
+        self.assertEqual(run(sizes_prog), "8 8 16 24\n")
 
         wide_literal = main_program("var big: USize = 5000000000; show(big + 7)")
         with self.assertRaises(UserError) as raised:
             compile_text(wide_literal, "wasm32")
         self.assertEqual(raised.exception.id, "literal-out-of-range")
-        self.assertEqual(run(wide_literal, "wasm64"), "5000000007\n")
+        self.assertEqual(run(wide_literal), "5000000007\n")
 
         declarations = textwrap.dedent("""\
             import { prelude.heap { Heap } }
@@ -2649,33 +2863,24 @@ class BackendTests(unittest.TestCase):
             show(fmt("{} {} {} {} {} {} {} {} {} {} {}", p.x, p.y, up, s[0], a[2], const_u[1], dyn_nums[2], dyn_arc[1], f32, f64, aligned))
             """)
         self.assertEqual(
-            run(main_program(body, declarations), "wasm64"),
+            run(main_program(body, declarations)),
             "5 8 8 20 99 5000000002 11 n=42 0.1 1.5 true\n",
         )
 
-        # Leak reporting decodes 64-bit heap block headers and type names.
+        # Leak reporting decodes heap block headers and type names.
         leaked = main_program(
             "var n = &Node { value = 1, next = Option::None }; n.next <- Option::Some { value = n }; ()",
             "struct Node { value: Int32, next: Option<&Node> }",
         )
-        stdout, stderr = run_both(leaked, "wasm64")
+        stdout, stderr = run_both(leaked)
         self.assertEqual(stdout, "")
         self.assertIn("leak:", stderr)
         self.assertIn("main.Node", stderr)
 
-        # CLI `--arch wasm64` builds and runs cleanly.
+        # CLI `run` builds and runs cleanly on the native host.
         example = Path(__file__).resolve().parents[1] / "examples/shapes.volute"
         result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "volute.cli",
-                "run",
-                str(example),
-                "ShapeDemo",
-                "--arch",
-                "wasm64",
-            ],
+            [sys.executable, "-m", "volute.cli", "run", str(example), "ShapeDemo"],
             capture_output=True,
             text=True,
             check=True,
@@ -2683,7 +2888,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(result.stdout, "total area 24\n")
         self.assertEqual(result.stderr, "")
 
-    @unittest.skipUnless(HAS_TOOLS, "Node is required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_ufcs_inherent_impls_and_turbofish(self) -> None:
         declarations = textwrap.dedent("""\
             struct Counter { n: Int32 }
@@ -2710,7 +2915,6 @@ class BackendTests(unittest.TestCase):
             show(fmt("{} {} {} {}", v, p, u, q))
             """)
         self.assertEqual(run(main_program(body, declarations)), "14 9 5 11\n")
-        self.assertEqual(run(main_program(body, declarations), "wasm64"), "14 9 5 11\n")
         # Duplicate inherent method across inline def and standalone impl is rejected.
         with self.assertRaises(UserError) as raised:
             compile_text(
@@ -2718,7 +2922,7 @@ class BackendTests(unittest.TestCase):
             )
         self.assertEqual(raised.exception.id, "duplicate-name")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_parameterized_traits_and_defaults(self) -> None:
         convert_decls = textwrap.dedent("""\
             trait Convert<To> =
@@ -2957,7 +3161,7 @@ class BackendTests(unittest.TestCase):
                     )
                 self.assertEqual(raised.exception.id, "orphan-impl")
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_iterator_and_span_iterator(self) -> None:
         declarations = textwrap.dedent("""\
             struct Range { cur: Int32, end: Int32 }
@@ -3019,7 +3223,7 @@ class BackendTests(unittest.TestCase):
             "100 15 3 a 50 10 -1\n",
         )
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_mixed_operand_arithmetic_traits(self) -> None:
         declarations = textwrap.dedent("""\
             struct Vec2 { x: Float32, y: Float32 }
@@ -3078,66 +3282,62 @@ class BackendTests(unittest.TestCase):
             "4 6 4 6 6 9 23\n8 18 12 23 17 36 4 0.5 -1\n",
         )
 
-    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_prefix_cfg_selection_and_validation(self) -> None:
-        declarations = textwrap.dedent("""\
-            cfg(host = nodejs)
+        native_arch = vocab.host_arch()
+        declarations = textwrap.dedent(f"""\
+            cfg(host = native)
             derive(PartialEq)
-            struct HostTag { code: Int32 }
+            struct HostTag {{ code: Int32 }}
 
-            cfg(host = nodejs, arch = wasm32)
-            impl HostTag =
-              def bits() -> Int32 = 32
-
-            cfg(host = nodejs, arch = wasm64)
+            cfg(host = native, arch = {native_arch})
             impl HostTag =
               def bits() -> Int32 = 64
 
+            cfg(host = native, arch = wasm32)
+            impl HostTag =
+              def bits() -> Int32 = 32
+
             cfg(host = browser)
-            struct HostTag { missing: NoSuchType }
+            struct HostTag {{ missing: NoSuchType }}
               def absent() -> Text = include_str("does_not_exist.wgsl")
 
             struct Clock
 
-            cfg(host = nodejs, arch = wasm32)
+            cfg(host = native, arch = {native_arch})
             impl Clock =
-              def kind() -> Text = "node32"
+              def kind() -> Text = "native64"
 
-            cfg(host = nodejs, arch = wasm64)
+            cfg(host = native, arch = wasm32)
             impl Clock =
-              def kind() -> Text = "node64"
+              def kind() -> Text = "native32"
 
             cfg(host = browser)
             impl Clock =
               extern def kind() -> Text from "browser_kind"
             """)
         body = 'var t = HostTag { code = 7 }; show(fmt("{} {} {}", t == t, HostTag::bits(), Clock::kind()))'
-        self.assertEqual(
-            run(main_program(body, declarations), "wasm32"), "true 32 node32\n"
-        )
-        self.assertEqual(
-            run(main_program(body, declarations), "wasm64"), "true 64 node64\n"
-        )
+        self.assertEqual(run(main_program(body, declarations)), "true 64 native64\n")
 
         # Browser config selects the browser extern link name.
         browser_src = main_program(
             "show(Clock::kind())",
             textwrap.dedent("""\
                 struct Clock
-                cfg(host = nodejs)
+                cfg(host = native)
                 impl Clock =
-                  extern def kind() -> Text from "node_kind"
+                  extern def kind() -> Text from "native_kind"
                 cfg(host = browser)
                 impl Clock =
                   extern def kind() -> Text from "browser_kind"
             """),
         )
         parsed = parser.Parser().program_from_file("main", parse(browser_src))
-        browser_wasm = wasm.emit(
-            mir.lower(tir.elaborate(parsed, "Main", vocab.BuildConfig(host="browser")))
-        )
-        self.assertIn(b"browser_kind", browser_wasm)
-        self.assertNotIn(b"node_kind", browser_wasm)
+        browser_c = c.emit(
+            mir.lower(tir.elaborate(parsed, "Main", vocab.build_config("browser")))
+        ).source
+        self.assertIn("browser_kind", browser_c)
+        self.assertNotIn("native_kind", browser_c)
 
         # Inactive cfg-gated imports can name modules absent from disk or with host-only errors.
         load_program(
@@ -3189,27 +3389,59 @@ class BackendTests(unittest.TestCase):
 #
 
 
-def execute(binary: bytes) -> str:
-    assert NODE is not None
-    runtime = Path(__file__).resolve().parents[1] / "volute/runtime/volute_runtime.js"
+def execute(program: mir.Program) -> str:
+    assert CC is not None
+    main_fn = next(f for f in program.functions if f.export == "main")
+    match main_fn.result_scalar:
+        case "i32":
+            body = 'int32_t out = (int32_t)volute_main();\n    printf("%" PRId32 "\\n", out);'
+        case "i64":
+            body = 'int64_t out = (int64_t)volute_main();\n    printf("%" PRId64 "\\n", out);'
+        case "f32" | "f64":
+            body = 'double out = (double)volute_main();\n    printf("%.17g\\n", out);'
+        case None:
+            body = "volute_main();"
+        case _:
+            raise AssertionError(f"unexpected result scalar {main_fn.result_scalar}")
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "input.wasm"
-        path.write_bytes(binary)
-        script = (
-            'const fs = await import("node:fs/promises");'
-            f"const {{ reportLeaks }} = await import({runtime.as_uri()!r});"
-            f"const {{instance}} = await WebAssembly.instantiate(await fs.readFile({str(path)!r}), {{volute_runtime: {{volute_runtime__print_utf8() {{}}}}}});"
-            "const out = instance.exports.main();"
-            "const leaks = reportLeaks(instance.exports, (msg) => process.stderr.write(msg));"
-            "if (leaks !== 0) { process.exit(2); }"
-            "console.log(out);"
+        bundle = dist.build(
+            program, Path(directory) / "input", "native", emit_only=True
         )
-        result = subprocess.run(
-            (NODE, "--input-type=module", "-e", script),
+        driver = Path(directory) / "driver.c"
+        driver.write_text(
+            textwrap.dedent(f"""\
+                #include <inttypes.h>
+                #include <stdio.h>
+                #include "input.h"
+                int main(void) {{
+                    {body}
+                    if (volute_report_leaks() != 0) return 2;
+                    return 0;
+                }}
+                """),
+            encoding="utf-8",
+        )
+        exe = Path(directory) / "input_exe"
+        rt = dist.runtime_dir()
+        subprocess.run(
+            (
+                CC,
+                "-std=c11",
+                f"-I{directory}",
+                f"-I{rt}",
+                str(bundle.c_source),
+                str(rt / "volute_runtime_core.c"),
+                str(rt / "volute_runtime_native.c"),
+                str(driver),
+                "-lm",
+                "-o",
+                str(exe),
+            ),
             check=True,
             capture_output=True,
             text=True,
         )
+        result = subprocess.run((str(exe),), check=True, capture_output=True, text=True)
         return result.stdout.strip()
 
 
@@ -3261,25 +3493,25 @@ def spell_float(value: float, bits: int) -> str:
     return ("-" if value < 0 else "") + body
 
 
-def run_binary(binary: bytes) -> tuple[str, str]:
-    """Build a Wasm binary for Node with its runtime, run it, and answer `(stdout, stderr)`."""
-    assert NODE is not None
+def run_program(program: mir.Program) -> tuple[str, str]:
+    """Compile a lowered program to a native binary, run it, and answer `(stdout, stderr)`."""
     with tempfile.TemporaryDirectory() as directory:
-        bundle = dist.build(binary, Path(directory) / "main", "nodejs")
-        dist.ensure_node_modules(bundle.entry.parent)
+        bundle = dist.build(program, Path(directory) / "main", "native")
         result = subprocess.run(
-            (NODE, str(bundle.entry)), capture_output=True, text=True, check=True
+            (str(bundle.entry),), capture_output=True, text=True, check=True
         )
         return result.stdout, result.stderr
 
 
-def run_both(text: str, arch: vocab.Arch = "wasm32") -> tuple[str, str]:
-    """Build a program for Node with its runtime, run it, and answer `(stdout, stderr)`."""
-    return run_binary(compile_text(text, arch))
+def run_both(
+    text: str, arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
+) -> tuple[str, str]:
+    """Compile a program to a native binary, run it, and answer `(stdout, stderr)`."""
+    return run_program(compile_text(text, arch))
 
 
-def run(text: str, arch: vocab.Arch = "wasm32") -> str:
-    """Build a program for Node with its runtime, run it, and assert zero leaks."""
+def run(text: str, arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch) -> str:
+    """Compile a program to a native binary, run it, and assert zero leaks."""
     stdout, stderr = run_both(text, arch)
     assert stderr == "", f"unexpected stderr (memory leak?):\n{stderr}"
     return stdout
@@ -3299,22 +3531,22 @@ def main_program(body: str, declarations: str = "") -> str:
     )
 
 
-def compile_text(text: str, arch: vocab.Arch = "wasm32") -> bytes:
+def compile_text(
+    text: str, arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
+) -> mir.Program:
     parsed = parser.Parser().program_from_file("main", parse(text))
-    return wasm.emit(
-        mir.lower(tir.elaborate(parsed, "Main", vocab.BuildConfig(arch=arch)))
-    )
+    return mir.lower(tir.elaborate(parsed, "Main", vocab.build_config("native", arch)))
 
 
-def load_program(files: dict[str, str], entry: str = "app/main.volute") -> bytes:
-    """Write the files to a workspace (`src/` + entry), then emit Wasm."""
+def load_program(files: dict[str, str], entry: str = "app/main.volute") -> mir.Program:
+    """Write the files to a workspace (`src/` + entry), then lower to MIR."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         for name, text in files.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(textwrap.dedent(text))
         parsed = parser.Parser().parse_program(root / entry, root / "src")
-        return wasm.emit(mir.lower(tir.elaborate(parsed, "Main")))
+        return mir.lower(tir.elaborate(parsed, "Main"))
 
 
 def parse(text: str) -> ast.File:

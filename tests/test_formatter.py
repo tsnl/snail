@@ -500,7 +500,7 @@ class FormatterTests(unittest.TestCase):
             derive(PartialEq)
             struct Clock
               extern def now() noa -> Float64 from "perf_now"
-            cfg(host=nodejs)
+            cfg(host=native)
             impl Clock =
               def tag() -> Int32 = 1
             """,
@@ -515,7 +515,7 @@ class FormatterTests(unittest.TestCase):
             struct Clock
               extern def now() noa -> Float64 from "perf_now"
 
-            cfg(host = nodejs)
+            cfg(host = native)
             impl Clock =
               def tag() -> Int32 = 1
             """,

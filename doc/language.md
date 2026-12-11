@@ -15,7 +15,7 @@ A reference for Volute's syntax, type system, memory model, and toolchain.
 ## Values, structs, and enums
 
 Structs, enums, and fixed arrays are densely packed value types in
-linear memory (`wasm32` by default, or `wasm64` via `--arch wasm64`). Copying a
+memory (`x86_64`/`aarch64` on native, `wasm32`/`wasm64` on browser). Copying a
 value copies its data (`var q = p; q.x <- 0`
 leaves `p.x` unchanged), and a type that contains itself directly has infinite
 size and is rejected. Zero-sized types—`Unit`, empty structs, or arrays of
@@ -244,7 +244,7 @@ case-then-fields) impls, bounding each type parameter by the derived trait.
 | Category | Types |
 | --- | --- |
 | Signed integers | `Int8`, `Int16`, `Int32`, `Int64` |
-| Unsigned integers | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize` (32-bit on `wasm32`, 64-bit on `wasm64`) |
+| Unsigned integers | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize` (32-bit on `wasm32`, 64-bit on `x86_64`, `aarch64`, and `wasm64`) |
 | Floating-point | `Float32`, `Float64` |
 | Other | `Bool`, `Unit`, `Never` |
 
@@ -321,10 +321,11 @@ operator operand or receiver.
 
 Use prefix `cfg(...)` attributes before a top-level `struct`, `enum`, `trait`,
 `impl`, or `import` group to select definitions for a build. `host` comes from
-`--target` (`nodejs` or `browser`), and `arch` comes from `--arch` (`wasm32` or
-`wasm64`). The defaults are `nodejs` and `wasm32`. Comma-separated predicates
-(and multiple stacked `cfg(...)` attributes) must all match. To gate individual
-methods on a type, place them in a `cfg(...) impl` block:
+`--target` (`native` or `browser`), and `arch` comes from `--arch` (`x86_64`,
+`aarch64`, `wasm32`, or `wasm64`). The default host is `native` with the
+machine's native architecture (or `wasm32` for `browser`). Comma-separated
+predicates (and multiple stacked `cfg(...)` attributes) must all match. To gate
+individual methods on a type, place them in a `cfg(...) impl` block:
 
 ```volute
 struct Clock
@@ -333,9 +334,9 @@ cfg(host = browser)
 impl Clock =
   extern def now() noa -> Float64 from "performance_now"
 
-cfg(host = nodejs)
+cfg(host = native)
 impl Clock =
-  extern def now() noa -> Float64 from "node_now"
+  extern def now() noa -> Float64 from "native_now"
 ```
 
 Place `cfg(...)` directly before each top-level declaration (and before
@@ -361,18 +362,19 @@ declared signatures (missing imports fail at instantiation).
 
 Compiler-supplied intrinsics use the parallel `intrinsic def` form (allowed
 only in the standard library namespaces `prelude` and `std`), which may take
-type parameters and binds to built-in Wasm lowering rather than a host import:
+type parameters and binds to built-in compiler lowering rather than a host import:
 
 ```volute
 struct Mem
   intrinsic def size_of<T>() noa -> USize from "size_of"
 ```
 
-Opaque host handles—backed by a Wasm `externref` table slot with ARC lifetime
+Opaque host handles—represented in the C ABI as `VoluteHostRef` (`{ void *value; void (*release)(void *); }`) with ARC lifetime
 tracking—are declared as `struct extern GpuBuffer`. They have no fields or type
-parameters, cannot be constructed directly in Volute, and pass their underlying
-`externref` directly across `extern def` calls (`Option<GpuBuffer>` bridges
-symmetrically to nullable `externref` in both parameters and return types).
+parameters, cannot be constructed directly in Volute, and pass their `void *`
+handle directly across `extern def` calls (`Option<GpuBuffer>` bridges
+symmetrically to nullable `void *` in parameters and nullable `VoluteHostRef` in
+return types).
 
 ## Modules, exports, and imports
 
@@ -431,21 +433,18 @@ set of impls. Method calls only consider impls in scope at the call site.
   layouts, structural `ArcPlan`s, and resolved extern ABIs, lowers function
   bodies to ANF structured MIR with explicit ARC ownership (`mir.Program`), and
   statically verifies balanced ARC ownership on every path (`mir.verify`).
-- `volute/wasm.py` — encodes `mir.Program` (without importing `tir`) directly
-  to a Wasm32 or Wasm64 linear-memory `.wasm` binary with liveness-colored
-  shadow stack frames, ARC glue, externref thunks, and leak exports.
-- `volute/dist.py` — emits runnable NodeJS and browser bundles and drives
-  `volute build` / `volute run`.
+- `volute/c.py` — emits portable C11 and a C ABI header from `mir.Program`
+  (without importing `tir`), with typed aggregate result structs, ARC helpers,
+  and `VoluteHostRef` host bridges.
+- `volute/dist.py` — writes `.c`/`.h`, invokes `clang`/`gcc` (native) or `emcc`
+  (browser), and drives `volute build` / `volute run`.
 
-### TypeScript runtime
+### C runtimes
 
-The runtime lives under `runtime/src/` (`volute_runtime.ts`,
-`volute_runtime_nodejs.ts`, `volute_runtime_browser.ts`) and compiles via `make`
-into `volute/runtime/` (`.js` + `.d.ts`). `ProgramImports` supplies core
-linear-memory helpers and WebGPU bindings on both NodeJS (`webgpu`/Dawn) and
-browsers, using `Function.prototype.call.bind` for hot WebIDL calls and JSPI
-(`WebAssembly.Suspending` / `WebAssembly.promising`) for async host calls.
-`BrowserProgramImports` adds DOM, `<canvas>`, and `requestAnimationFrame`
-bindings. NodeJS bundles emit `main.mjs`, `package.json` (with `npm run sea`
-using Node 26's `--build-sea` to package `.wasm` and `dawn.node`), and
-`build-sea.mjs`; browser bundles emit `<entry>.html`.
+Two C11 runtime libraries live under `volute/runtime/`, sharing
+`volute_runtime.h` and `volute_runtime_core.c` (tracked aligned heap allocation
+and leak reporting) plus `volute_main.c` (executable entry point):
+
+- `volute_runtime_native.c` — native stdout UTF-8 output.
+- `volute_runtime_browser.c` — Emscripten C runtime using `EM_JS` for UTF-8
+  output to `Module.voluteWrite` / stdout.

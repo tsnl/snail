@@ -11,8 +11,6 @@ import {
 struct Arc
   intrinsic def call_drop(ptr: USize, fn_idx: UInt32) noa from "call_drop"
 
-  intrinsic def bytes_type_id() noa -> UInt32 from "bytes_type_id"
-
   intrinsic def span_drop_fn<T>() noa -> UInt32 from "span_drop_fn"
 
   intrinsic def span_type_id<T>() noa -> UInt32 from "span_type_id"
@@ -77,15 +75,6 @@ struct Arc
         () )
     else
       ()
-
-  def bytes_new(ret_ptr: USize, length: USize) -> USize =
-    var ctrl = Arc::alloc(length, 8, 0, Arc::bytes_type_id());
-    var data = ctrl + 16;
-    var out = Heap::word(ret_ptr);
-    *out <- data;
-    *(out.offset(1)) <- length;
-    *(out.offset(2)) <- ctrl;
-    data
 
 # Heap-allocated runtime-sized spans backed by ARC.
 struct Span

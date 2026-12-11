@@ -7,7 +7,7 @@ from pathlib import Path
 from pprint import pformat
 from typing import cast
 
-from . import dist, mir, source, tir, vocab, wasm
+from . import dist, mir, source, tir, vocab
 from .excepts import InternalError, UserError
 from .formatter import format_source
 from .parser import Parser
@@ -29,7 +29,7 @@ def main() -> None:
         subparser = commands.add_parser(
             command, help=f"{command.capitalize()} a Volute program"
         )
-        configure_arguments(subparser)
+        configure_arguments(subparser, is_build=command == "build")
     formatting = commands.add_parser(
         "format", help="Format Volute source files in place"
     )
@@ -77,27 +77,35 @@ def main() -> None:
 def run_compiler(parser: Parser, args: argparse.Namespace, command: str) -> None:
     path = cast(Path, args.path)
     entry = cast(str, args.entry)
-    digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
-    directory = Path("build/volute") / f"{path.stem}-{digest}-{entry}"
-    output = directory / entry
+    custom_output = cast(Path | None, getattr(args, "output", None))
+    if custom_output is not None:
+        output = custom_output
+    else:
+        digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
+        directory = Path("build/volute") / f"{path.stem}-{digest}-{entry}"
+        output = directory / entry
     parsed = parser.parse_program(path)
     entry_file = parsed.modules[parsed.entry]
     write_output(
         output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
     )
-    config = vocab.BuildConfig(
-        host=cast(vocab.Target, args.target),
-        arch=cast(vocab.Arch, args.arch),
-    )
+    target = cast(vocab.Target, args.target)
+    raw_arch = cast(vocab.Arch | None, args.arch)
+    config = vocab.build_config(target, raw_arch)
     checked = tir.elaborate(parsed, entry, config)
     lowered = mir.lower(checked)
-    binary = wasm.emit(lowered)
+    emit_only = cast(bool, getattr(args, "emit_c", False))
+    extra_sources = tuple(cast(list[Path], args.link))
+    cc = cast(str | None, args.cc)
     bundle = dist.build(
-        binary,
+        lowered,
         output,
         config.host,
         cast(vocab.OptLevel, args.opt_level),
         entry_file.loc,
+        emit_only=emit_only,
+        extra_sources=extra_sources,
+        cc=cc,
     )
     if command == "run":
         raise SystemExit(dist.execute(bundle, entry_file.loc))
@@ -155,23 +163,54 @@ SKIP_DIRS = frozenset({"build", "dist", "node_modules", "__pycache__"})
 #
 
 
-def configure_arguments(parser: argparse.ArgumentParser) -> None:
+def configure_arguments(
+    parser: argparse.ArgumentParser, *, is_build: bool = False
+) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
     parser.add_argument("entry", help="struct containing static main()")
-    parser.add_argument("--target", choices=("nodejs", "browser"), default="nodejs")
+    parser.add_argument(
+        "--target",
+        choices=vocab.TARGETS,
+        default="native",
+        help="target host platform (default: native)",
+    )
     parser.add_argument(
         "--arch",
-        choices=("wasm32", "wasm64"),
-        default="wasm32",
-        help="target WebAssembly architecture (default: wasm32)",
+        choices=vocab.ARCHES,
+        default=None,
+        help="target architecture (defaults to host arch for native, wasm32 for browser)",
     )
     parser.add_argument(
         "-O",
         dest="opt_level",
-        choices=("0", "1", "2", "3", "4", "s", "z"),
+        choices=("0", "1", "2", "3", "s", "z"),
         default="0",
-        help="optimization level forwarded to wasm-opt (0 skips wasm-opt)",
+        help="optimization level forwarded to the C/Emscripten compiler",
     )
+    parser.add_argument(
+        "--link",
+        type=Path,
+        action="append",
+        default=[],
+        help="additional C source file to compile and link (repeatable)",
+    )
+    parser.add_argument(
+        "--cc",
+        default=None,
+        help="override C / Emscripten compiler executable",
+    )
+    if is_build:
+        parser.add_argument(
+            "--emit-c",
+            action="store_true",
+            help="emit <output>.c and <output>.h without invoking a C compiler",
+        )
+        parser.add_argument(
+            "--output",
+            type=Path,
+            default=None,
+            help="output path stem for generated artifacts",
+        )
 
 
 #

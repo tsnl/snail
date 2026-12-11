@@ -1,6 +1,7 @@
 """Built-in type names, operators, architectures, and primitive type rules."""
 
 import math
+import platform
 import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -29,8 +30,11 @@ __all__ = [
     "Target",
     "UnaryOperator",
     "binary_result",
+    "build_config",
     "can_convert",
+    "default_arch",
     "float_fits",
+    "host_arch",
     "limits",
     "literal_fits",
     "ptr_bits",
@@ -86,23 +90,36 @@ type BinaryOperator = Literal[
     "%",
 ]
 
-type Arch = Literal["wasm32", "wasm64"]
+type Arch = Literal["x86_64", "aarch64", "wasm32", "wasm64"]
 
-type Target = Literal["browser", "nodejs"]
+type Target = Literal["native", "browser"]
 
-type OptLevel = Literal["0", "1", "2", "3", "4", "s", "z"]
+type OptLevel = Literal["0", "1", "2", "3", "s", "z"]
 
-ARCHES: tuple[Arch, ...] = ("wasm32", "wasm64")
-TARGETS: tuple[Target, ...] = ("nodejs", "browser")
+ARCHES: tuple[Arch, ...] = ("x86_64", "aarch64", "wasm32", "wasm64")
+TARGETS: tuple[Target, ...] = ("native", "browser")
+
+
+def host_arch() -> Arch:
+    machine = platform.machine().lower()
+    return "aarch64" if machine in ("aarch64", "arm64") else "x86_64"
+
+
+def default_arch(target: Target) -> Arch:
+    return "wasm32" if target == "browser" else host_arch()
 
 
 @dataclass(frozen=True)
 class BuildConfig:
-    host: Target = "nodejs"
-    arch: Arch = "wasm32"
+    host: Target
+    arch: Arch
 
 
-DEFAULT_CONFIG = BuildConfig()
+def build_config(host: Target = "native", arch: Arch | None = None) -> BuildConfig:
+    return BuildConfig(host=host, arch=default_arch(host) if arch is None else arch)
+
+
+DEFAULT_CONFIG = build_config("native")
 
 SIGNED: tuple[PrimitiveType, ...] = ("Int8", "Int16", "Int32", "Int64")
 UNSIGNED: tuple[PrimitiveType, ...] = ("UInt8", "UInt16", "UInt32", "UInt64", "USize")
@@ -179,14 +196,14 @@ def can_convert(source: PrimitiveType, target: PrimitiveType) -> bool:
 
 
 def ptr_bits(arch: Arch) -> int:
-    return 64 if arch == "wasm64" else 32
+    return 8 * ptr_bytes(arch)
 
 
 def ptr_bytes(arch: Arch) -> int:
-    return 8 if arch == "wasm64" else 4
+    return 4 if arch == "wasm32" else 8
 
 
-def limits(name: PrimitiveType, arch: Arch = "wasm32") -> tuple[int, int]:
+def limits(name: PrimitiveType, arch: Arch = DEFAULT_CONFIG.arch) -> tuple[int, int]:
     """The least and greatest values of an integer type."""
     if name == "USize":
         bits = ptr_bits(arch)
@@ -197,7 +214,9 @@ def limits(name: PrimitiveType, arch: Arch = "wasm32") -> tuple[int, int]:
     return -(1 << (bits - 1)), (1 << (bits - 1)) - 1
 
 
-def literal_fits(value: int, name: PrimitiveType, arch: Arch = "wasm32") -> bool:
+def literal_fits(
+    value: int, name: PrimitiveType, arch: Arch = DEFAULT_CONFIG.arch
+) -> bool:
     low, high = limits(name, arch)
     return low <= value <= high
 
