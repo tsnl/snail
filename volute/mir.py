@@ -645,7 +645,7 @@ class Lowerer:
                         else None
                     )
                     lay = Layout(total, elem.align, None, arc=arc)
-            case tir.DataType(decl=decl) if decl.is_extern:
+            case tir.DataType(decl=tir.ExternStructDecl()):
                 lay = Layout(ptr_size, ptr_size, None, arc=ArcWord(0))
             case tir.DataType(decl=decl):
                 if type_ in self.visiting:

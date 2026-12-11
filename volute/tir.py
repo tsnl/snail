@@ -2,9 +2,9 @@
 
 Every name, type, bound, impl coherence rule, `noa` constraint, escape set,
 and pattern decision tree is settled while constructing `tir.Program`.
-Structs and enums share one `DataDecl`/`DataType` representation, and value
-operators are synthesized as primitive `MethodDecl` impls rather than bespoke
-IR nodes. Nothing here knows about Wasm.
+Structs, extern structs, and enums have distinct declaration nodes grouped
+under `DataDecl`/`DataType`, and value operators are synthesized as primitive
+`MethodDecl` impls rather than bespoke IR nodes. Nothing here knows about Wasm.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -40,8 +40,10 @@ __all__ = [
     "DataType",
     "Decl",
     "Deref",
+    "EnumDecl",
     "Expr",
     "ExternLink",
+    "ExternStructDecl",
     "Field",
     "FieldDecl",
     "GenericArg",
@@ -68,6 +70,7 @@ __all__ = [
     "Set",
     "SpanOf",
     "SpanType",
+    "StructDecl",
     "Tag",
     "TraitCall",
     "TraitDecl",
@@ -417,29 +420,53 @@ def describe(type_: Type, qualified: bool = False) -> str:
 
 
 def struct_fields_of(type_: DataType) -> tuple[FieldDecl, ...]:
-    if not type_.decl.is_struct:
+    if not isinstance(type_.decl, StructDecl):
         return ()
-    return case_fields_of(type_, 0)
+    env = dict(zip(type_.decl.formals, type_.args, strict=True))
+    return tuple(FieldDecl(f.name, substitute(f.type, env)) for f in type_.decl.fields)
 
 
 def case_fields_of(type_: DataType, tag: int) -> tuple[FieldDecl, ...]:
+    match type_.decl:
+        case StructDecl(fields=fields):
+            assert tag == 0
+            raw = fields
+        case EnumDecl(cases=cases):
+            raw = cases[tag].fields
+        case ExternStructDecl():
+            raise InternalError(
+                f"extern struct {type_.decl.name} has no fields", type_.decl.loc
+            )
     env = dict(zip(type_.decl.formals, type_.args, strict=True))
-    case = type_.decl.cases[tag]
-    return tuple(FieldDecl(f.name, substitute(f.type, env)) for f in case.fields)
+    return tuple(FieldDecl(f.name, substitute(f.type, env)) for f in raw)
 
 
 def cases_of(
     type_: DataType,
 ) -> tuple[tuple[str | None, int, tuple[FieldDecl, ...]], ...]:
     env = dict(zip(type_.decl.formals, type_.args, strict=True))
-    return tuple(
-        (
-            case.name,
-            case.tag,
-            tuple(FieldDecl(f.name, substitute(f.type, env)) for f in case.fields),
-        )
-        for case in type_.decl.cases
-    )
+    match type_.decl:
+        case StructDecl(fields=fields):
+            return (
+                (
+                    None,
+                    0,
+                    tuple(FieldDecl(f.name, substitute(f.type, env)) for f in fields),
+                ),
+            )
+        case EnumDecl(cases=cases):
+            return tuple(
+                (
+                    case.name,
+                    case.tag,
+                    tuple(
+                        FieldDecl(f.name, substitute(f.type, env)) for f in case.fields
+                    ),
+                )
+                for case in cases
+            )
+        case ExternStructDecl():
+            return ()
 
 
 def is_place(expr: Expr) -> bool:
@@ -448,7 +475,9 @@ def is_place(expr: Expr) -> bool:
             return True
         case Field(receiver=r):
             return (
-                isinstance(r.type, DataType) and r.type.decl.is_struct and is_place(r)
+                isinstance(r.type, DataType)
+                and isinstance(r.type.decl, StructDecl)
+                and is_place(r)
             )
         case Index(receiver=r):
             return isinstance(r.type, SpanType) or is_place(r)
@@ -463,7 +492,7 @@ def self_param_type(self_kind: vocab.SelfKind, receiver: Type) -> Type:
 
 
 def is_extern_struct(type_: Type) -> bool:
-    return isinstance(type_, DataType) and type_.decl.is_extern
+    return isinstance(type_, DataType) and isinstance(type_.decl, ExternStructDecl)
 
 
 def extern_option_inner(type_: Type) -> DataType | None:
@@ -500,17 +529,44 @@ class FieldDecl:
 
 @dataclass(frozen=True)
 class CaseDecl:
-    name: str | None
+    name: str
     tag: int
     fields: tuple[FieldDecl, ...]
 
 
 @dataclass(eq=False)
-class DataDecl:
+class StructDecl:
     name: str
     module: Module
     loc: Loc
-    is_extern: bool = False
+    formals: tuple[GenericParam, ...] = ()
+    fields: tuple[FieldDecl, ...] = ()
+
+    @property
+    def qualified(self) -> str:
+        return f"{self.module.name}.{self.name}"
+
+
+@dataclass(eq=False)
+class ExternStructDecl:
+    name: str
+    module: Module
+    loc: Loc
+
+    @property
+    def qualified(self) -> str:
+        return f"{self.module.name}.{self.name}"
+
+    @property
+    def formals(self) -> tuple[GenericParam, ...]:
+        return ()
+
+
+@dataclass(eq=False)
+class EnumDecl:
+    name: str
+    module: Module
+    loc: Loc
     formals: tuple[GenericParam, ...] = ()
     cases: tuple[CaseDecl, ...] = ()
 
@@ -518,19 +574,14 @@ class DataDecl:
     def qualified(self) -> str:
         return f"{self.module.name}.{self.name}"
 
-    @property
-    def is_struct(self) -> bool:
-        return len(self.cases) == 1 and self.cases[0].name is None
-
-    @property
-    def is_enum(self) -> bool:
-        return not self.is_extern and not self.is_struct
-
-    def case_by_name(self, name: str | None) -> CaseDecl | None:
+    def case_by_name(self, name: str) -> CaseDecl | None:
         for case in self.cases:
             if case.name == name:
                 return case
         return None
+
+
+type DataDecl = StructDecl | ExternStructDecl | EnumDecl
 
 
 @dataclass(frozen=True)
@@ -939,7 +990,9 @@ class Elaborator:
     arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
     modules: dict[str, Module] = field(default_factory=dict)
     modules_seeing: dict[Decl, list[Module]] = field(default_factory=dict)
-    datas: dict[DataDecl, ast.Data] = field(default_factory=dict)
+    datas: dict[StructDecl | EnumDecl, ast.Struct | ast.Enum] = field(
+        default_factory=dict
+    )
     traits: dict[TraitDecl, ast.Trait] = field(default_factory=dict)
     trait_defs: dict[TraitDecl, dict[str, ast.Def]] = field(default_factory=dict)
     all_pending_impls: list[PendingImpl] = field(default_factory=list)
@@ -1062,11 +1115,17 @@ class Elaborator:
             for decl in dict.fromkeys(module.visible.values()):
                 self.modules_seeing.setdefault(decl, []).append(module)
 
-    def _shell(self, node: ast.Data | ast.Trait, module: Module) -> Decl:
+    def _shell(self, node: ast.DataDef | ast.Trait, module: Module) -> Decl:
         check_type_name(node.name, node.loc)
         match node:
-            case ast.Data():
-                decl = DataDecl(node.name, module, node.loc, is_extern=node.is_extern)
+            case ast.Struct():
+                decl = StructDecl(node.name, module, node.loc)
+                self.datas[decl] = node
+                return decl
+            case ast.ExternStruct():
+                return ExternStructDecl(node.name, module, node.loc)
+            case ast.Enum():
+                decl = EnumDecl(node.name, module, node.loc)
                 self.datas[decl] = node
                 return decl
             case ast.Trait():
@@ -1291,7 +1350,10 @@ class Elaborator:
                 elif (
                     node.trait is None
                     and isinstance(node.type, ast.IdType)
-                    and isinstance(dd := module.visible.get(node.type.name), DataDecl)
+                    and isinstance(
+                        dd := module.visible.get(node.type.name),
+                        StructDecl | ExternStructDecl | EnumDecl,
+                    )
                 ):
                     self.pending_inherent_impls.setdefault(dd, []).append(pending)
                 else:
@@ -1519,7 +1581,11 @@ class Elaborator:
                 self.ensure_impl_header(pending)
 
     def ensure_data_cases(self, decl: DataDecl) -> None:
-        if self.declarations_resolved or decl in self.resolved_data:
+        if (
+            isinstance(decl, ExternStructDecl)
+            or self.declarations_resolved
+            or decl in self.resolved_data
+        ):
             return
         if decl in self.resolving_data:
             raise UserError(
@@ -1529,23 +1595,24 @@ class Elaborator:
             )
         self.resolving_data.add(decl)
         try:
-            node = self.datas[decl]
             scope = type_scope(decl.module, decl.formals)
-            if node.is_extern:
-                decl.cases = ()
-            elif len(node.cases) == 1 and node.cases[0].name is None:
-                fields = self._resolve_fields(node.cases[0].fields, scope, decl.module)
-                decl.cases = (CaseDecl(None, 0, fields),)
-            else:
-                unique_cases = unique_map(
-                    ((c.name or "", c.loc, c) for c in node.cases), "case"
-                )
-                decl.cases = tuple(
-                    CaseDecl(
-                        c.name, tag, self._resolve_fields(c.fields, scope, decl.module)
+            match (decl, self.datas[decl]):
+                case (StructDecl(), ast.Struct() as node):
+                    decl.fields = self._resolve_fields(node.fields, scope, decl.module)
+                case (EnumDecl(), ast.Enum() as node):
+                    unique_cases = unique_map(
+                        ((c.name, c.loc, c) for c in node.cases), "case"
                     )
-                    for tag, c in enumerate(unique_cases.values())
-                )
+                    decl.cases = tuple(
+                        CaseDecl(
+                            c.name,
+                            tag,
+                            self._resolve_fields(c.fields, scope, decl.module),
+                        )
+                        for tag, c in enumerate(unique_cases.values())
+                    )
+                case _:
+                    raise InternalError(f"mismatched data declaration {decl}", decl.loc)
             self.resolved_data.add(decl)
         finally:
             self.resolving_data.discard(decl)
@@ -1953,8 +2020,7 @@ class Elaborator:
         file = self.program.modules[self.program.entry]
         decl = module.visible.get(entry)
         if (
-            not isinstance(decl, DataDecl)
-            or not decl.is_struct
+            not isinstance(decl, StructDecl)
             or decl.module is not module
             or decl.formals
         ):
@@ -2111,7 +2177,7 @@ class Elaborator:
         check_bounds: bool,
     ) -> Type:
         match found:
-            case DataDecl():
+            case StructDecl() | ExternStructDecl() | EnumDecl():
                 if len(arguments) != len(found.formals):
                     raise UserError(
                         loc,
@@ -2413,7 +2479,7 @@ class Elaborator:
 
     def text_type(self) -> DataType:
         decl = self.modules["prelude.text"].visible["Text"]
-        assert isinstance(decl, DataDecl)
+        assert isinstance(decl, StructDecl)
         return DataType(decl)
 
     def partial_eq_trait(self) -> TraitDecl:
@@ -2496,9 +2562,7 @@ class BodyElaborator:
         loc: Loc,
         *,
         what: str,
-        err_id: Literal[
-            "invalid-conversion", "receiver-mismatch"
-        ] = "invalid-conversion",
+        err_id: Literal["invalid-conversion", "receiver-mismatch"],
     ) -> None:
         if is_raw_backed(operand):
             raise UserError(
@@ -2520,9 +2584,7 @@ class BodyElaborator:
         operand: Expr,
         loc: Loc,
         *,
-        err_id: Literal[
-            "invalid-conversion", "receiver-mismatch"
-        ] = "invalid-conversion",
+        err_id: Literal["invalid-conversion", "receiver-mismatch"],
     ) -> AddrOf:
         self.require_arc_escapable(
             operand, loc, what=f"&{describe(operand.type)}", err_id=err_id
@@ -2588,7 +2650,11 @@ class BodyElaborator:
                     if isinstance(expected, PtrType) and expected.kind == "strong"
                     else None
                 )
-                return self.make_addr_of(self.expr(operand, inner_expected), node.loc)
+                return self.make_addr_of(
+                    self.expr(operand, inner_expected),
+                    node.loc,
+                    err_id="invalid-conversion",
+                )
             case ast.DerefExpr(operand=operand):
                 op = self.expr(operand)
                 if (target := deref_target(op.type)) is not None:
@@ -2604,8 +2670,10 @@ class BodyElaborator:
                 return self.index(node)
             case ast.ArrayExpr():
                 return self.array(node, expected)
-            case ast.BuildExpr():
-                return self.build(node, expected)
+            case ast.StructExpr():
+                return self.build_struct(node, expected)
+            case ast.EnumExpr():
+                return self.build_enum(node, expected)
             case ast.ConversionExpr():
                 return self.conversion(node)
             case ast.MethodCallExpr():
@@ -2742,74 +2810,99 @@ class BodyElaborator:
             )
         return Array(elements, ArrayType(element, ValueConst(len(elements), USIZE)))
 
-    def build(self, node: ast.BuildExpr, expected: Type | None) -> Build:
+    def build_struct(self, node: ast.StructExpr, expected: Type | None) -> Build:
         decl = self._lookup_type(node.type.name, node.type.loc)
-        if isinstance(decl, DataDecl):
-            self.elaborator.ensure_data_cases(decl)
-        if node.case is None:
-            if not isinstance(decl, DataDecl) or (
-                not decl.is_struct and not decl.is_extern
-            ):
-                raise UserError(
-                    node.loc, "not-a-struct", "only a struct can be constructed"
+        match decl:
+            case StructDecl():
+                self.elaborator.ensure_data_cases(decl)
+                return self._finish_build(
+                    decl,
+                    0,
+                    decl.fields,
+                    node.type.arguments,
+                    node.fields,
+                    expected,
+                    node.loc,
+                    "construction must give exactly the declared fields",
                 )
-            if decl.is_extern:
+            case ExternStructDecl():
                 raise UserError(
                     node.loc,
                     "extern-struct-construction",
                     f"extern struct {decl.name} cannot be constructed directly",
                 )
-            case = decl.cases[0]
-            mismatch_msg = "construction must give exactly the declared fields"
-        else:
-            if not isinstance(decl, DataDecl) or not decl.is_enum:
+            case _:
                 raise UserError(
-                    node.loc, "not-an-enum", f"{node.type.name} is not an enum"
+                    node.loc, "not-a-struct", "only a struct can be constructed"
                 )
-            found = decl.case_by_name(node.case)
-            if found is None:
-                raise UserError(
-                    node.loc,
-                    "missing-case",
-                    f"{node.type.name} has no case {node.case}",
-                )
-            case = found
-            field_names = ", ".join(f.name for f in case.fields) or "none"
-            mismatch_msg = (
-                f"{node.case} is built from exactly its fields: {field_names}"
-            )
 
-        declared = {f.name: f.type for f in case.fields}
-        provided = unique_map(((f.name, f.loc, f.value) for f in node.fields), "field")
+    def build_enum(self, node: ast.EnumExpr, expected: Type | None) -> Build:
+        decl = self._lookup_type(node.type.name, node.type.loc)
+        if not isinstance(decl, EnumDecl):
+            raise UserError(node.loc, "not-an-enum", f"{node.type.name} is not an enum")
+        self.elaborator.ensure_data_cases(decl)
+        found = decl.case_by_name(node.case)
+        if found is None:
+            raise UserError(
+                node.loc,
+                "missing-case",
+                f"{node.type.name} has no case {node.case}",
+            )
+        field_names = ", ".join(f.name for f in found.fields) or "none"
+        return self._finish_build(
+            decl,
+            found.tag,
+            found.fields,
+            node.type.arguments,
+            node.fields,
+            expected,
+            node.loc,
+            f"{node.case} is built from exactly its fields: {field_names}",
+        )
+
+    def _finish_build(
+        self,
+        decl: StructDecl | EnumDecl,
+        tag: int,
+        case_fields: tuple[FieldDecl, ...],
+        type_args: tuple[ast.GenericArg, ...],
+        node_fields: tuple[ast.FieldInit, ...],
+        expected: Type | None,
+        loc: Loc,
+        mismatch_msg: str,
+    ) -> Build:
+        declared = {f.name: f.type for f in case_fields}
+        provided = unique_map(((f.name, f.loc, f.value) for f in node_fields), "field")
         if set(provided) != set(declared):
-            raise UserError(node.loc, "field-mismatch", mismatch_msg)
+            raise UserError(loc, "field-mismatch", mismatch_msg)
         params = tuple(declared[name] for name in provided)
         _, values, ty = self.instantiate(
             decl.formals,
             params,
             DataType(decl, decl.formals),
-            node.type.arguments,
+            type_args,
             tuple(provided.values()),
             expected,
-            node.loc,
+            loc,
             decl.name,
         )
         assert isinstance(ty, DataType)
-        slot_by_name = {f.name: i for i, f in enumerate(case.fields)}
+        slot_by_name = {f.name: i for i, f in enumerate(case_fields)}
         fields = tuple(
             (slot_by_name[name], val)
             for name, val in zip(provided, values, strict=True)
         )
-        return Build(case.tag, fields, ty)
+        return Build(tag, fields, ty)
 
     def dot(self, node: ast.DotExpr) -> Field:
         receiver = auto_deref(self.expr(node.receiver))
-        if isinstance(receiver.type, DataType):
+        if isinstance(receiver.type, DataType) and isinstance(
+            receiver.type.decl, StructDecl
+        ):
             self.elaborator.ensure_data_cases(receiver.type.decl)
-            if receiver.type.decl.is_struct:
-                for index, f in enumerate(struct_fields_of(receiver.type)):
-                    if f.name == node.member:
-                        return Field(receiver, 0, index, f.type)
+            for index, f in enumerate(struct_fields_of(receiver.type)):
+                if f.name == node.member:
+                    return Field(receiver, 0, index, f.type)
         raise UserError(
             node.loc,
             "missing-field",
@@ -3135,7 +3228,10 @@ class BodyElaborator:
                     )
                     return Seq(derefed, len_expr, USIZE)
                 self.require_arc_escapable(
-                    derefed, loc, what=f"[]{describe(derefed.type.element)}"
+                    derefed,
+                    loc,
+                    what=f"[]{describe(derefed.type.element)}",
+                    err_id="invalid-conversion",
                 )
                 return SpanOf(derefed, SpanType(derefed.type.element))
         resolved = self._resolve_receiver(owner, receiver, name, loc, only, trait_args)
@@ -3830,52 +3926,68 @@ class BodyElaborator:
                 self.coerce(lit, subject, node.loc)
                 assert isinstance(lit, Const) and lit.value is not None
                 return PatLit(lit.value, lit), ()
-            case ast.NominalPattern():
+            case ast.StructPattern():
                 named = self._lookup_type(node.type, node.loc)
-                if isinstance(named, DataDecl):
-                    self.elaborator.ensure_data_cases(named)
-                if isinstance(named, DataDecl) and named.is_extern:
+                if isinstance(named, ExternStructDecl):
                     raise UserError(
                         node.loc,
                         "pattern-mismatch",
                         f"extern struct {named.name} cannot be destructured",
                     )
+                if isinstance(named, StructDecl | EnumDecl):
+                    self.elaborator.ensure_data_cases(named)
                 if not isinstance(subject, DataType) or subject.decl is not named:
                     raise UserError(
                         node.loc,
                         "pattern-mismatch",
                         f"a {describe(subject)} is never a {node.type}",
                     )
-                if node.case is None:
-                    if not subject.decl.is_struct:
-                        raise UserError(
-                            node.loc,
-                            "pattern-mismatch",
-                            f"a {describe(subject)} is not a struct",
-                        )
-                    case = subject.decl.cases[0]
-                    owner_name = describe(subject)
-                else:
-                    if not subject.decl.is_enum:
-                        raise UserError(
-                            node.loc,
-                            "pattern-mismatch",
-                            f"a {describe(subject)} is not an enum",
-                        )
-                    found = subject.decl.case_by_name(node.case)
-                    if found is None:
-                        raise UserError(
-                            node.loc,
-                            "missing-case",
-                            f"{describe(subject)} has no case {node.case}",
-                        )
-                    case = found
-                    owner_name = f"{node.type}::{node.case}"
+                if not isinstance(subject.decl, StructDecl):
+                    raise UserError(
+                        node.loc,
+                        "pattern-mismatch",
+                        f"a {describe(subject)} is not a struct",
+                    )
                 return self._field_patterns(
                     node.fields,
-                    case_fields_of(subject, case.tag),
-                    case.tag,
-                    owner_name,
+                    case_fields_of(subject, 0),
+                    0,
+                    describe(subject),
+                )
+            case ast.EnumPattern():
+                named = self._lookup_type(node.type, node.loc)
+                if isinstance(named, ExternStructDecl):
+                    raise UserError(
+                        node.loc,
+                        "pattern-mismatch",
+                        f"extern struct {named.name} cannot be destructured",
+                    )
+                if isinstance(named, StructDecl | EnumDecl):
+                    self.elaborator.ensure_data_cases(named)
+                if not isinstance(subject, DataType) or subject.decl is not named:
+                    raise UserError(
+                        node.loc,
+                        "pattern-mismatch",
+                        f"a {describe(subject)} is never a {node.type}",
+                    )
+                if not isinstance(subject.decl, EnumDecl):
+                    raise UserError(
+                        node.loc,
+                        "pattern-mismatch",
+                        f"a {describe(subject)} is not an enum",
+                    )
+                found = subject.decl.case_by_name(node.case)
+                if found is None:
+                    raise UserError(
+                        node.loc,
+                        "missing-case",
+                        f"{describe(subject)} has no case {node.case}",
+                    )
+                return self._field_patterns(
+                    node.fields,
+                    case_fields_of(subject, found.tag),
+                    found.tag,
+                    f"{node.type}::{node.case}",
                 )
 
     def _field_patterns(
@@ -4384,7 +4496,8 @@ def impl_target_key(node: ast.Impl, module: Module) -> TargetKey:
         case ast.PrimitiveType(name=name):
             return ("prim", name)
         case ast.IdType(name=name) if isinstance(
-            decl := module.visible.get(name), DataDecl
+            decl := module.visible.get(name),
+            StructDecl | ExternStructDecl | EnumDecl,
         ):
             return decl
         case ast.ArrayType():

@@ -86,9 +86,9 @@ class BackendTests(unittest.TestCase):
             'struct Print extern def print_utf8(text: []UInt8) from "print" struct Main def main() = Print::print_utf8("hello".utf8())'
         )
         print_struct, print_impl, main_struct, main_impl = file.definitions
-        assert isinstance(print_struct, ast.Data)
+        assert isinstance(print_struct, ast.Struct)
         assert isinstance(print_impl, ast.Impl)
-        assert isinstance(main_struct, ast.Data)
+        assert isinstance(main_struct, ast.Struct)
         assert isinstance(main_impl, ast.Impl)
         self.assertEqual(print_impl.defs[0].link_name, "print")
         self.assertIsNone(print_impl.defs[0].body)
@@ -1216,7 +1216,7 @@ class BackendTests(unittest.TestCase):
         assert isinstance(index_expr.receiver, ast.ArrayExpr)
         found: list[int] = []
         for entry in index_expr.receiver.elements:
-            assert isinstance(entry, ast.BuildExpr)
+            assert isinstance(entry, ast.StructExpr)
             low_node = next(f.value for f in entry.fields if f.name == "low")
             high_node = next(f.value for f in entry.fields if f.name == "high")
             assert (

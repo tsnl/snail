@@ -253,31 +253,27 @@ class Builder:
         cfgs = self._cfgs(node.child_by_field_name("cfg"))
         match node.type:
             case "struct":
-                is_extern = node.child_by_field_name("extern") is not None
                 name = self._field_text(node, "name")
-                formals = self._formals(node.child_by_field_name("formals"))
-                fields = tuple(
-                    self._field_param(f) for f in node.children_by_field_name("field")
-                )
-                cases = (
-                    ()
-                    if is_extern
-                    else (ast.DataCase(loc=loc, name=None, fields=fields),)
-                )
-                data = ast.Data(
-                    loc=loc,
-                    name=name,
-                    formals=formals,
-                    is_extern=is_extern,
-                    cases=cases,
-                    cfgs=cfgs,
-                )
-                return self._data_bundle(node, data)
+                decl: ast.DataDef
+                if node.child_by_field_name("extern") is not None:
+                    decl = ast.ExternStruct(loc=loc, name=name, cfgs=cfgs)
+                else:
+                    decl = ast.Struct(
+                        loc=loc,
+                        name=name,
+                        formals=self._formals(node.child_by_field_name("formals")),
+                        fields=tuple(
+                            self._field_param(f)
+                            for f in node.children_by_field_name("field")
+                        ),
+                        cfgs=cfgs,
+                    )
+                return self._data_bundle(node, decl)
             case "enum":
                 name = self._field_text(node, "name")
                 formals = self._formals(node.child_by_field_name("formals"))
                 cases = tuple(
-                    ast.DataCase(
+                    ast.EnumCase(
                         loc=self.loc(c),
                         name=self._field_text(c, "name"),
                         fields=tuple(
@@ -287,10 +283,10 @@ class Builder:
                     )
                     for c in node.children_by_field_name("case")
                 )
-                data = ast.Data(
+                decl = ast.Enum(
                     loc=loc, name=name, formals=formals, cases=cases, cfgs=cfgs
                 )
-                return self._data_bundle(node, data)
+                return self._data_bundle(node, decl)
             case "trait":
                 return [
                     ast.Trait(
@@ -331,29 +327,30 @@ class Builder:
                 raise InternalError(f"unexpected definition node {node.type!r}", loc)
 
     def _data_bundle(
-        self, node: tree_sitter.Node, data: ast.Data
+        self, node: tree_sitter.Node, decl: ast.DataDef
     ) -> list[ast.Definition]:
-        out: list[ast.Definition] = [data]
+        out: list[ast.Definition] = [decl]
+        formals = () if isinstance(decl, ast.ExternStruct) else decl.formals
         defs = tuple(self.build_def(d) for d in node.children_by_field_name("def_list"))
         if defs:
             target = ast.IdType(
-                loc=data.loc,
-                name=data.name,
+                loc=decl.loc,
+                name=decl.name,
                 arguments=tuple(
                     ast.LidExpr(loc=f.loc, name=f.name)
                     if f.value_type is not None
                     else ast.IdType(loc=f.loc, name=f.name)
-                    for f in data.formals
+                    for f in formals
                 ),
             )
             out.append(
                 ast.Impl(
-                    loc=data.loc,
-                    formals=data.formals,
+                    loc=decl.loc,
+                    formals=formals,
                     type=target,
                     trait=None,
                     defs=defs,
-                    cfgs=data.cfgs,
+                    cfgs=decl.cfgs,
                 )
             )
         derives = tuple(
@@ -361,14 +358,16 @@ class Builder:
             for a in node.children_by_field_name("derive")
             for t in a.children_by_field_name("trait")
         )
-        if data.is_extern and derives:
-            raise UserError(
-                derives[0][0],
-                "not-derivable",
-                f"extern struct {data.name} cannot derive traits",
-            )
+        if isinstance(decl, ast.ExternStruct):
+            if derives:
+                raise UserError(
+                    derives[0][0],
+                    "not-derivable",
+                    f"extern struct {decl.name} cannot derive traits",
+                )
+            return out
         for trait_loc, trait_name in derives:
-            out.append(desugar_derive(data, trait_name, trait_loc))
+            out.append(desugar_derive(decl, trait_name, trait_loc))
         return out
 
     def build_def(self, node: tree_sitter.Node) -> ast.Def:
@@ -509,14 +508,13 @@ class Builder:
                     ),
                 )
             case "construction_expr":
-                return ast.BuildExpr(
+                return ast.StructExpr(
                     loc=loc,
                     type=self._id_type(self._required(node, "type")),
-                    case=None,
                     fields=self._field_inits(node),
                 )
             case "case_expr":
-                return ast.BuildExpr(
+                return ast.EnumExpr(
                     loc=loc,
                     type=self._id_type(self._required(node, "type")),
                     case=self._field_text(node, "case"),
@@ -661,17 +659,16 @@ class Builder:
             case "literal_pattern":
                 return ast.LiteralPattern(loc=loc, value=self._literal_value(node, loc))
             case "case_pattern":
-                return ast.NominalPattern(
+                return ast.EnumPattern(
                     loc=loc,
                     type=self._field_text(node, "type"),
                     case=self._field_text(node, "case"),
                     fields=self._field_patterns(node),
                 )
             case "struct_pattern":
-                return ast.NominalPattern(
+                return ast.StructPattern(
                     loc=loc,
                     type=self._field_text(node, "type"),
-                    case=None,
                     fields=self._field_patterns(node),
                 )
             case _:
@@ -909,7 +906,9 @@ def desugar_fmt(
     )
 
 
-def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl:
+def desugar_derive(
+    decl: ast.Struct | ast.Enum, trait_name: str, loc: source.Loc
+) -> ast.Impl:
     if trait_name not in ("PartialEq", "Eq"):
         raise UserError(loc, "not-derivable", f"{trait_name} cannot be derived")
     trait_type = ast.IdType(loc=loc, name=trait_name)
@@ -921,11 +920,11 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
             name=f.name,
             bounds=(*f.bounds, ast.IdType(loc=loc, name=trait_name)),
         )
-        for f in data.formals
+        for f in decl.formals
     )
     target = ast.IdType(
         loc=loc,
-        name=data.name,
+        name=decl.name,
         arguments=tuple(
             ast.LidExpr(loc=f.loc, name=f.name)
             if f.value_type is not None
@@ -935,7 +934,7 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
     )
     if trait_name == "Eq":
         return ast.Impl(
-            loc=loc, formals=formals, type=target, trait=trait_type, cfgs=data.cfgs
+            loc=loc, formals=formals, type=target, trait=trait_type, cfgs=decl.cfgs
         )
 
     def eq_expr(left: ast.ExprNode, right: ast.ExprNode) -> ast.ExprNode:
@@ -956,40 +955,50 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
             )
         return expr
 
-    def bind_fields(case: ast.DataCase, prefix: str) -> tuple[ast.FieldPattern, ...]:
+    def bind_fields(
+        fields: tuple[ast.Param, ...], prefix: str
+    ) -> tuple[ast.FieldPattern, ...]:
         return tuple(
             ast.FieldPattern(
                 loc=loc,
                 name=f.name,
                 pattern=ast.BindPattern(loc=loc, name=f"{prefix}{i}"),
             )
-            for i, f in enumerate(case.fields)
+            for i, f in enumerate(fields)
         )
 
+    def make_pattern(
+        case_name: str | None, fields: tuple[ast.Param, ...], prefix: str
+    ) -> ast.StructPattern | ast.EnumPattern:
+        bound = bind_fields(fields, prefix)
+        if case_name is None:
+            return ast.StructPattern(loc=loc, type=decl.name, fields=bound)
+        return ast.EnumPattern(loc=loc, type=decl.name, case=case_name, fields=bound)
+
+    cases: tuple[tuple[str | None, tuple[ast.Param, ...]], ...] = (
+        ((None, decl.fields),)
+        if isinstance(decl, ast.Struct)
+        else tuple((c.name, c.fields) for c in decl.cases)
+    )
     arms: list[ast.MatchArm] = []
-    for case in data.cases:
+    for case_name, case_fields in cases:
         inner_body = eq_all(
             [
                 (
                     ast.LidExpr(loc=loc, name=f"$l{i}"),
                     ast.LidExpr(loc=loc, name=f"$r{i}"),
                 )
-                for i in range(len(case.fields))
+                for i in range(len(case_fields))
             ]
         )
         inner_arms: list[ast.MatchArm] = [
             ast.MatchArm(
                 loc=loc,
-                pattern=ast.NominalPattern(
-                    loc=loc,
-                    type=data.name,
-                    case=case.name,
-                    fields=bind_fields(case, "$r"),
-                ),
+                pattern=make_pattern(case_name, case_fields, "$r"),
                 body=inner_body,
             )
         ]
-        if len(data.cases) > 1:
+        if len(cases) > 1:
             inner_arms.append(
                 ast.MatchArm(
                     loc=loc,
@@ -1000,12 +1009,7 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
         arms.append(
             ast.MatchArm(
                 loc=loc,
-                pattern=ast.NominalPattern(
-                    loc=loc,
-                    type=data.name,
-                    case=case.name,
-                    fields=bind_fields(case, "$l"),
-                ),
+                pattern=make_pattern(case_name, case_fields, "$l"),
                 body=ast.MatchExpr(
                     loc=loc,
                     value=ast.LidExpr(loc=loc, name="other"),
@@ -1033,7 +1037,7 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
         type=target,
         trait=trait_type,
         defs=(eq_def,),
-        cfgs=data.cfgs,
+        cfgs=decl.cfgs,
     )
 
 

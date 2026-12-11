@@ -40,8 +40,8 @@ class ParserTests(unittest.TestCase):
         self.assertIs(reusable.tree_sitter_parser, engine)
         self.assertIs(first.loc.source, first_source)
         self.assertIs(second.loc.source, second_source)
-        self.assertEqual(expect(first.definitions[0], ast.Data).name, "First")
-        self.assertEqual(expect(second.definitions[0], ast.Data).name, "Second")
+        self.assertEqual(expect(first.definitions[0], ast.Struct).name, "First")
+        self.assertEqual(expect(second.definitions[0], ast.Struct).name, "Second")
         self.assertEqual(raised.exception.loc.source.path, Path("broken.volute"))
         self.assertEqual(raised.exception.id, "invalid-syntax")
 
@@ -65,12 +65,10 @@ class ParserTests(unittest.TestCase):
             """)
         )
         a, impl, b = file.definitions
-        a, b = expect(a, ast.Data), expect(b, ast.Data)
+        a, b = expect(a, ast.Struct), expect(b, ast.Struct)
         self.assertEqual(a.name, "A")
         self.assertEqual(b.name, "B")
-        self.assertEqual(len(a.cases), 1)
-        self.assertIsNone(a.cases[0].name)
-        self.assertEqual(len(a.cases[0].fields), 2)
+        self.assertEqual(len(a.fields), 2)
         self.assertEqual(len(expect(impl, ast.Impl).defs), 1)
         with self.assertRaises(UserError):
             parse_text("struct A impl A = def f() = 1 late: Int32")
@@ -132,10 +130,10 @@ class ParserTests(unittest.TestCase):
             trait I = def f(self, x: Float64) -> Unit
             """)
         )
-        struct = expect(file.definitions[0], ast.Data)
+        struct = expect(file.definitions[0], ast.Struct)
         impl = expect(file.definitions[1], ast.Impl)
         trait = expect(file.definitions[2], ast.Trait)
-        array = expect(struct.cases[0].fields[0].type, ast.ArrayType)
+        array = expect(struct.fields[0].type, ast.ArrayType)
         self.assertEqual(expect(array.length, ast.LiteralExpr).value, 3)
         self.assertEqual(expect(array.element, ast.IdType).name, "Text")
         self.assertEqual(expect(impl.trait, ast.IdType).name, "J")
@@ -159,7 +157,7 @@ class ParserTests(unittest.TestCase):
             struct Holder { grid: [2 + 3]Buf<Int32, 2 * 2>, tag: Tag<K::count() + 1> }
             """)
         )
-        buf = expect(file.definitions[0], ast.Data)
+        buf = expect(file.definitions[0], ast.Struct)
         self.assertEqual(buf.formals[0].name, "T")
         self.assertIsNone(buf.formals[0].value_type)
         self.assertEqual(buf.formals[1].name, "n")
@@ -182,15 +180,15 @@ class ParserTests(unittest.TestCase):
             expect(expect(derived.type, ast.IdType).arguments[1], ast.LidExpr).name,
             "n",
         )
-        holder = expect(file.definitions[3], ast.Data)
-        grid = expect(holder.cases[0].fields[0].type, ast.ArrayType)
+        holder = expect(file.definitions[3], ast.Struct)
+        grid = expect(holder.fields[0].type, ast.ArrayType)
         self.assertEqual(expect(grid.length, ast.StaticMethodCallExpr).method, "add")
         elem = expect(grid.element, ast.IdType)
         self.assertEqual(expect(elem.arguments[0], ast.PrimitiveType).name, "Int32")
         self.assertEqual(
             expect(elem.arguments[1], ast.StaticMethodCallExpr).method, "mul"
         )
-        tag = expect(holder.cases[0].fields[1].type, ast.IdType)
+        tag = expect(holder.fields[1].type, ast.IdType)
         self.assertEqual(
             expect(tag.arguments[0], ast.StaticMethodCallExpr).method, "add"
         )
@@ -246,10 +244,9 @@ class ParserTests(unittest.TestCase):
             expect(node.receiver, ast.DotExpr).receiver, ast.StaticMethodCallExpr
         )
         self.assertEqual(expect(call.receiver, ast.IdType).name, "Factory")
-        constructor = expect(call.arguments[0], ast.BuildExpr)
+        constructor = expect(call.arguments[0], ast.StructExpr)
         array = expect(call.arguments[1], ast.ArrayExpr)
         self.assertEqual(constructor.type.name, "T")
-        self.assertIsNone(constructor.case)
         self.assertEqual(len(array.elements), 2)
         # Static calls accept both `Type::f<T>()` and `Type::f::<T>()`.
         turbo = expression("Factory::make::<Int32>(1)", ast.StaticMethodCallExpr)
@@ -277,14 +274,14 @@ class ParserTests(unittest.TestCase):
             )
             """)
         )
-        box = expect(file.definitions[0], ast.Data)
+        box = expect(file.definitions[0], ast.Struct)
         impl = expect(file.definitions[1], ast.Impl)
         main = expect(file.definitions[2], ast.Impl)
         self.assertEqual([f.name for f in box.formals], ["T"])
         self.assertEqual(box.formals[0].bounds, ())
         method = impl.defs[0]
         self.assertEqual([f.name for f in method.formals], ["U"])
-        self.assertIsInstance(method.body, ast.BuildExpr)
+        self.assertIsInstance(method.body, ast.StructExpr)
         call = expect(main.defs[0].body, ast.StaticMethodCallExpr)
         outer = expect(call.type_arguments[0], ast.IdType)
         inner = expect(outer.arguments[0], ast.IdType)
@@ -304,7 +301,7 @@ class ParserTests(unittest.TestCase):
         file = parse_text(
             "struct Pair<T, U> for<T, U> impl Pair<T, U> = def choose<V>(self, value: V) = value"
         )
-        pair = expect(file.definitions[0], ast.Data)
+        pair = expect(file.definitions[0], ast.Struct)
         self.assertEqual([f.name for f in pair.formals], ["T", "U"])
         method = expect(file.definitions[1], ast.Impl).defs[0]
         self.assertEqual([f.name for f in method.formals], ["V"])
@@ -334,7 +331,7 @@ class ParserTests(unittest.TestCase):
               ) = x
             """)
         )
-        expect(file.definitions[0], ast.Data)
+        expect(file.definitions[0], ast.Struct)
         instance, static = expect(file.definitions[1], ast.Impl).defs
         self.assertEqual(instance.self_kind, "value")
         self.assertEqual(instance.params, ())
@@ -357,7 +354,7 @@ class ParserTests(unittest.TestCase):
         file = source.File(Path("/nonexistent/volute-input.volute"), "struct A")
         parsed = parser.parse(file)
         self.assertIs(parsed.loc.source, file)
-        self.assertEqual(expect(parsed.definitions[0], ast.Data).name, "A")
+        self.assertEqual(expect(parsed.definitions[0], ast.Struct).name, "A")
 
     def test_conversions_and_var_annotations(self) -> None:
         node = expression("var x: Int64 = Int64(1); Float32(x)", ast.VarExpr)
@@ -385,20 +382,20 @@ class ParserTests(unittest.TestCase):
                 | other -> List<Int32>::Cons { head = 1, tail = List::Empty }
             """)
         )
-        # Inline defs desugar into a dedicated `ast.Impl` right after each `ast.Data`.
+        # Inline defs desugar into a dedicated `ast.Impl` right after each data declaration.
         list_, list_impl, struct_a, a_impl = file.definitions
-        list_ = expect(list_, ast.Data)
+        list_ = expect(list_, ast.Enum)
         self.assertEqual([c.name for c in list_.cases], ["Empty", "Cons"])
         self.assertEqual(list_.cases[0].fields, ())
         self.assertEqual([f.name for f in list_.cases[1].fields], ["head", "tail"])
         list_impl = expect(list_impl, ast.Impl)
         self.assertEqual(len(list_impl.defs), 1)
         self.assertTrue(list_impl.defs[0].noa)
-        expect(struct_a, ast.Data)
+        expect(struct_a, ast.Struct)
         body = expect(expect(a_impl, ast.Impl).defs[0].body, ast.MatchExpr)
-        self.assertIsInstance(body.value, ast.BuildExpr)
+        self.assertIsInstance(body.value, ast.EnumExpr)
         first, second, third = body.arms
-        cons = expect(first.pattern, ast.NominalPattern)
+        cons = expect(first.pattern, ast.EnumPattern)
         self.assertEqual((cons.type, cons.case), ("List", "Cons"))
         head, tail = cons.fields
         self.assertEqual((head.name, tail.name), ("head", "tail"))
@@ -409,12 +406,11 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             (expect(inner.receiver, ast.IdType).name, inner.method), ("BitOr", "bit_or")
         )
-        point = expect(second.pattern, ast.NominalPattern)
-        self.assertIsNone(point.case)
+        point = expect(second.pattern, ast.StructPattern)
         self.assertEqual(expect(point.fields[0].pattern, ast.BindPattern).name, "x")
         self.assertIsNone(expect(point.fields[1].pattern, ast.LiteralPattern).value)
         self.assertEqual(expect(third.pattern, ast.BindPattern).name, "other")
-        made = expect(third.body, ast.BuildExpr)
+        made = expect(third.body, ast.EnumExpr)
         self.assertEqual(
             (made.case, [f.name for f in made.fields]), ("Cons", ["head", "tail"])
         )
@@ -555,7 +551,7 @@ class ParserTests(unittest.TestCase):
         _, struct, peq, eq = parse_text(
             "impl A = def f() = x derive(PartialEq, Eq) struct S { x: Int32 }"
         ).definitions
-        self.assertEqual(expect(struct, ast.Data).name, "S")
+        self.assertEqual(expect(struct, ast.Struct).name, "S")
         self.assertEqual(
             expect(expect(peq, ast.Impl).trait, ast.IdType).name, "PartialEq"
         )
@@ -602,7 +598,7 @@ class ParserTests(unittest.TestCase):
             parse_text("import { m { B } } export { A }")
         file = parse_text("struct Marker trait Tag impl Marker: Tag impl Marker")
         marker, tag, with_trait, own = file.definitions
-        self.assertEqual(expect(marker, ast.Data).cases[0].fields, ())
+        self.assertEqual(expect(marker, ast.Struct).fields, ())
         self.assertEqual(expect(tag, ast.Trait).body, ())
         self.assertEqual(expect(with_trait, ast.Impl).defs, ())
         self.assertIsNone(expect(own, ast.Impl).trait)
@@ -833,8 +829,8 @@ class ParserTests(unittest.TestCase):
               def shift(*self, by: Int32) = self.value <- value + by
             """)
         )
-        node = expect(file.definitions[0], ast.Data)
-        fields = {f.name: f.type for f in node.cases[0].fields}
+        node = expect(file.definitions[0], ast.Struct)
+        fields = {f.name: f.type for f in node.fields}
         opt = expect(fields["next"], ast.IdType)
         self.assertEqual(expect(opt.arguments[0], ast.PtrType).kind, "strong")
         self.assertEqual(expect(fields["parent"], ast.PtrType).kind, "weak")
@@ -870,16 +866,15 @@ class ParserTests(unittest.TestCase):
         gpu_buf, gpu_impl, plain, mem, mem_impl, enum_d, enum_impl, ptr_impl = (
             file.definitions
         )
-        self.assertTrue(expect(gpu_buf, ast.Data).is_extern)
-        self.assertEqual(expect(gpu_buf, ast.Data).cases, ())
+        expect(gpu_buf, ast.ExternStruct)
         self.assertEqual(len(expect(gpu_impl, ast.Impl).defs), 2)
         self.assertFalse(expect(gpu_impl, ast.Impl).defs[0].is_intrinsic)
-        self.assertFalse(expect(plain, ast.Data).is_extern)
+        expect(plain, ast.Struct)
         self.assertTrue(expect(mem_impl, ast.Impl).defs[0].is_intrinsic)
         self.assertEqual(expect(mem_impl, ast.Impl).defs[0].link_name, "size_of")
         self.assertIsNone(expect(mem_impl, ast.Impl).defs[0].body)
-        expect(mem, ast.Data)
-        expect(enum_d, ast.Data)
+        expect(mem, ast.Struct)
+        expect(enum_d, ast.Enum)
         self.assertTrue(expect(enum_impl, ast.Impl).defs[0].is_intrinsic)
         self.assertEqual(expect(enum_impl, ast.Impl).defs[0].link_name, "word0")
         self.assertTrue(expect(ptr_impl, ast.Impl).defs[0].is_intrinsic)
@@ -906,7 +901,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(mul_tr.formals[1].default, ast.IdType).name, "Self")
         self.assertEqual(expect(mul_tr.supers[0], ast.IdType).name, "Convert")
 
-        pair_data = expect(pair, ast.Data)
+        pair_data = expect(pair, ast.Struct)
         self.assertEqual(tuple(f.name for f in pair_data.formals), ("A", "B"))
         self.assertIsNone(pair_data.formals[0].default)
         self.assertEqual(expect(pair_data.formals[1].default, ast.IdType).name, "A")
@@ -935,7 +930,7 @@ class ParserTests(unittest.TestCase):
         )
         s_data, s_impl, s_derive, extra_impl = file.definitions
         self.assertEqual(
-            tuple((p.key, p.value) for p in expect(s_data, ast.Data).cfgs),
+            tuple((p.key, p.value) for p in expect(s_data, ast.Struct).cfgs),
             (("host", "browser"),),
         )
         self.assertEqual(

@@ -20,17 +20,20 @@ __all__ = [
     "ArrayType",
     "AssignExpr",
     "BindPattern",
-    "BuildExpr",
     "CfgPredicate",
     "ConversionExpr",
-    "Data",
-    "DataCase",
+    "DataDef",
     "Def",
     "Definition",
     "DerefExpr",
     "DotExpr",
+    "Enum",
+    "EnumCase",
+    "EnumExpr",
+    "EnumPattern",
     "Export",
     "ExprNode",
+    "ExternStruct",
     "FieldInit",
     "FieldPattern",
     "File",
@@ -50,7 +53,6 @@ __all__ = [
     "MatchArm",
     "MatchExpr",
     "MethodCallExpr",
-    "NominalPattern",
     "Param",
     "PatternNode",
     "PrimitiveType",
@@ -58,6 +60,9 @@ __all__ = [
     "PtrType",
     "SpanType",
     "StaticMethodCallExpr",
+    "Struct",
+    "StructExpr",
+    "StructPattern",
     "Trait",
     "TypeNode",
     "VarExpr",
@@ -118,25 +123,34 @@ class Import:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Data:
-    """Unified struct / enum / extern-struct declaration.
-
-    A struct has a single unnamed `DataCase(name=None, fields=...)`; an extern
-    struct has `is_extern=True` and no cases; an enum has named cases.
-    """
-
+class Struct:
     loc: Loc
     name: str
     formals: tuple[Formal, ...] = ()
-    is_extern: bool = False
-    cases: tuple[DataCase, ...] = ()
+    fields: tuple[Param, ...] = ()
     cfgs: tuple[CfgPredicate, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class DataCase:
+class ExternStruct:
     loc: Loc
-    name: str | None = None
+    name: str
+    cfgs: tuple[CfgPredicate, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class Enum:
+    loc: Loc
+    name: str
+    formals: tuple[Formal, ...] = ()
+    cases: tuple[EnumCase, ...] = ()
+    cfgs: tuple[CfgPredicate, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class EnumCase:
+    loc: Loc
+    name: str
     fields: tuple[Param, ...] = ()
 
 
@@ -190,7 +204,9 @@ class Def:
     is_intrinsic: bool = False
 
 
-type Definition = Data | Trait | Impl
+type DataDef = Struct | ExternStruct | Enum
+
+type Definition = DataDef | Trait | Impl
 
 
 #
@@ -294,12 +310,17 @@ class ArrayExpr:
 
 
 @dataclass(frozen=True, kw_only=True)
-class BuildExpr:
-    """Construct a struct (`case=None`) or enum case (`case=<name>`)."""
-
+class StructExpr:
     loc: Loc
     type: IdType
-    case: str | None = None
+    fields: tuple[FieldInit, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class EnumExpr:
+    loc: Loc
+    type: IdType
+    case: str
     fields: tuple[FieldInit, ...] = ()
 
 
@@ -349,7 +370,8 @@ type ExprNode = (
     | DotExpr
     | IndexExpr
     | ArrayExpr
-    | BuildExpr
+    | StructExpr
+    | EnumExpr
     | ConversionExpr
     | MethodCallExpr
     | StaticMethodCallExpr
@@ -422,12 +444,17 @@ class LiteralPattern:
 
 
 @dataclass(frozen=True, kw_only=True)
-class NominalPattern:
-    """Match a struct (`case=None`) or enum case (`case=<name>`)."""
-
+class StructPattern:
     loc: Loc
     type: str
-    case: str | None = None
+    fields: tuple[FieldPattern, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class EnumPattern:
+    loc: Loc
+    type: str
+    case: str
     fields: tuple[FieldPattern, ...] = ()
 
 
@@ -438,4 +465,6 @@ class FieldPattern:
     pattern: PatternNode
 
 
-type PatternNode = WildcardPattern | BindPattern | LiteralPattern | NominalPattern
+type PatternNode = (
+    WildcardPattern | BindPattern | LiteralPattern | StructPattern | EnumPattern
+)
