@@ -612,7 +612,7 @@ class BackendTests(unittest.TestCase):
             "var p = Point { x = 1, y = 2 }; p.z <- 1": "missing-field",
             "var n = 1; n <- true": "type-mismatch",
             "m <- 1": "missing-symbol",
-            'var t = "a"; t[0] <- 1': "not-an-array",
+            'var t = "a"; t[0] <- 1': "unsatisfied-bound",
             "var a = [1]; a[true] <- 1": "type-mismatch",
         }
         for body, id_ in failures.items():
@@ -3638,6 +3638,60 @@ class BackendTests(unittest.TestCase):
                 with self.assertRaises(UserError) as raised:
                     compile_text(bad)
                 self.assertEqual(raised.exception.id, err_id)
+
+    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
+    def test_index_and_index_mut_traits(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct PairMap { k0: Text, v0: Int32, has0: Bool }
+              def empty() -> PairMap = PairMap { k0 = "", v0 = 0, has0 = false }
+
+            impl PairMap: Index<Text, Option<Int32>> =
+              def index(self, key: Text) -> Option<Int32> =
+                if self.has0 and self.k0 == key then Option::Some { value = self.v0 } else Option::None
+
+            impl PairMap: IndexMut<Text, Int32> =
+              def index_mut(*self, key: Text, value: Int32) =
+                self.k0 <- key;
+                self.v0 <- value;
+                self.has0 <- true
+
+            struct Util
+              def put_and_read<C: Index<Text, Option<Int32>> + IndexMut<Text, Int32>>(
+                m: *C,
+                key: Text,
+                value: Int32,
+              ) -> Int32 =
+                m[key] <- value;
+                match m[key] with
+                  | Option::Some { value } -> value
+                  | Option::None -> -1
+            """)
+        body = textwrap.dedent("""\
+            var m = PairMap::empty();
+            var before = match m["x"] with
+              | Option::Some { value } -> value
+              | Option::None -> -1;
+            m["x"] <- 42;
+            var p = &m;
+            var after = match p["x"] with
+              | Option::Some { value } -> value
+              | Option::None -> -1;
+            p["y"] <- 99;
+            var via_ptr = match m["y"] with
+              | Option::Some { value } -> value
+              | Option::None -> -1;
+            var via_generic = Util::put_and_read(p.raw(), "z", 7);
+            show(fmt("{} {} {} {}", before, after, via_ptr, via_generic))
+            """)
+        self.assertEqual(run(main_program(body, declarations)), "-1 42 99 7\n")
+
+        for bad, err_id in (
+            ('var x = "a"[0]; ()', "unsatisfied-bound"),
+            ('PairMap::empty()["x"] <- 1', "not-assignable"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(UserError) as raised:
+                compile_text(main_program(bad, declarations))
+            self.assertEqual(raised.exception.id, err_id)
 
 
 #

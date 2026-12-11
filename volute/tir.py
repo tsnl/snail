@@ -2482,10 +2482,14 @@ class Elaborator:
         assert isinstance(decl, StructDecl)
         return DataType(decl)
 
-    def partial_eq_trait(self) -> TraitDecl:
-        decl = self.modules["prelude.core"].visible["PartialEq"]
+    def core_trait(self, name: str) -> TraitDecl:
+        decl = self.modules["prelude.core"].visible[name]
         assert isinstance(decl, TraitDecl)
+        self.ensure_trait_methods(decl)
         return decl
+
+    def partial_eq_trait(self) -> TraitDecl:
+        return self.core_trait("PartialEq")
 
 
 @dataclass(frozen=True)
@@ -2667,7 +2671,7 @@ class BodyElaborator:
             case ast.DotExpr():
                 return self.dot(node)
             case ast.IndexExpr():
-                return self.index(node)
+                return self.index(node, expected)
             case ast.ArrayExpr():
                 return self.array(node, expected)
             case ast.StructExpr():
@@ -2770,8 +2774,28 @@ class BodyElaborator:
             self.loop_frame.broke = True
         return Jump(self.loop_frame.label, node.kind)
 
-    def assign(self, node: ast.AssignExpr) -> Set:
-        target = self.expr(node.target)
+    def assign(self, node: ast.AssignExpr) -> Expr:
+        if isinstance(node.target, ast.IndexExpr):
+            raw_receiver = self.expr(node.target.receiver)
+            derefed = auto_deref(raw_receiver)
+            if isinstance(derefed.type, ArrayType | SpanType):
+                target: Expr = Index(
+                    derefed, self.check(node.target.index, USIZE), derefed.type.element
+                )
+            else:
+                trait = self.elaborator.core_trait("IndexMut")
+                return self._lookup_and_call(
+                    raw_receiver.type,
+                    raw_receiver,
+                    "index_mut",
+                    (),
+                    (node.target.index, node.value),
+                    UNIT,
+                    node.loc,
+                    trait,
+                )
+        else:
+            target = self.expr(node.target)
         if not is_place(target):
             raise UserError(
                 node.target.loc,
@@ -2909,14 +2933,23 @@ class BodyElaborator:
             f"{describe(receiver.type)} has no field {node.member!r}",
         )
 
-    def index(self, node: ast.IndexExpr) -> Index:
-        receiver = auto_deref(self.expr(node.receiver))
-        index = self.check(node.index, USIZE)
-        if not isinstance(receiver.type, ArrayType | SpanType):
-            raise UserError(
-                node.loc, "not-an-array", f"{describe(receiver.type)} is not an array"
-            )
-        return Index(receiver, index, receiver.type.element)
+    def index(self, node: ast.IndexExpr, expected: Type | None) -> Expr:
+        raw_receiver = self.expr(node.receiver)
+        derefed = auto_deref(raw_receiver)
+        if isinstance(derefed.type, ArrayType | SpanType):
+            index = self.check(node.index, USIZE)
+            return Index(derefed, index, derefed.type.element)
+        trait = self.elaborator.core_trait("Index")
+        return self._lookup_and_call(
+            raw_receiver.type,
+            raw_receiver,
+            "index",
+            (),
+            (node.index,),
+            expected,
+            node.loc,
+            trait,
+        )
 
     def static_call(
         self, node: ast.StaticMethodCallExpr, expected: Type | None

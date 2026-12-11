@@ -78,7 +78,6 @@ type DiagnosticId = Literal[
     "not-a-struct",
     "not-a-trait",
     "not-a-trait-method",
-    "not-an-array",
     "not-an-enum",
     "not-assignable",
     "not-comptime",

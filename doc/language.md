@@ -410,7 +410,8 @@ Each `.volute` file is a module:
   reserved and loaded from `volute/lib/`. The prelude
   (`volute/lib/prelude.volute`) is imported automatically by every module and
   exports `Option`, `Span`, `SpanIterator`, `Text`, `Display`, `Iterator`,
-  `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and the operator traits (`Add`, `Sub`,
+  `Index`, `IndexMut`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and the operator
+  traits (`Add`, `Sub`,
   `Mul`, `Div`, `Rem`, `Neg`, `Not`, `BitNot`, `BitAnd`, `BitOr`, `BitXor`,
   `Shl`, `Shr`). Spans provide `xs.iter() -> SpanIterator<T>` implementing
   `Iterator<T>`.
