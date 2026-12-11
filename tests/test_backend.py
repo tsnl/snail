@@ -2957,6 +2957,127 @@ class BackendTests(unittest.TestCase):
                     )
                 self.assertEqual(raised.exception.id, "orphan-impl")
 
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_iterator_and_span_iterator(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Range { cur: Int32, end: Int32 }
+
+            impl Range: Iterator<Int32> =
+              def next(*self) noa -> Option<Int32> =
+                if self.cur < self.end then
+                ( var v = self.cur;
+                  self.cur <- v + 1;
+                  Option::Some { value = v } )
+                else
+                  Option::None
+
+            struct Iter
+              def sum<I: Iterator<Int32>>(it: I) -> Int32 =
+                var total = 0;
+                loop (
+                  match it.next() with
+                    | Option::Some { value } -> (total <- total + value)
+                    | Option::None -> break
+                );
+                total
+
+              def count<T, I: Iterator<T>>(it: I) -> Int32 =
+                var n = 0;
+                loop (
+                  match it.next() with
+                    | Option::Some -> (n <- n + 1)
+                    | Option::None -> break
+                );
+                n
+
+              def first<T, I: Iterator<T>>(it: I) -> Option<T> = it.next()
+
+              def noa_first_int(xs: []Int32) noa -> Int32 =
+                var it = xs.iter();
+                match it.next() with
+                  | Option::Some { value } -> value
+                  | Option::None -> -1
+            """)
+        body = textwrap.dedent("""\
+            var nums = [10, 20, 30, 40];
+            var s = nums.span();
+            var total_span = Iter::sum(s.iter());
+            var total_range = Iter::sum(Range { cur = 1, end = 6 });
+            var words = ["a", "bb", "ccc"];
+            var n_words = Iter::count(words.span().iter());
+            var head = match Iter::first(words.span().iter()) with
+              | Option::Some { value } -> value
+              | Option::None -> "";
+            var sub_total = Iter::sum(s.subspan(1, 2).iter());
+            var noa_head = Iter::noa_first_int(s);
+            var empty: []Int32 = Span::alloc(0, 0);
+            var empty_head = Iter::noa_first_int(empty);
+            show(fmt("{} {} {} {} {} {} {}", total_span, total_range, n_words, head, sub_total, noa_head, empty_head))
+            """)
+        self.assertEqual(
+            run(main_program(body, declarations)),
+            "100 15 3 a 50 10 -1\n",
+        )
+
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_mixed_operand_arithmetic_traits(self) -> None:
+        declarations = textwrap.dedent("""\
+            struct Vec2 { x: Float32, y: Float32 }
+
+            struct Mat2 { a: Float32, b: Float32, c: Float32, d: Float32 }
+
+            impl Vec2: Add =
+              def add(self, other: Vec2) -> Vec2 =
+                Vec2 { x = self.x + other.x, y = self.y + other.y }
+
+            impl Vec2: Mul<Float32> =
+              def mul(self, other: Float32) -> Vec2 =
+                Vec2 { x = self.x * other, y = self.y * other }
+
+            impl Float32: Mul<Vec2, Vec2> =
+              def mul(self, other: Vec2) -> Vec2 =
+                Vec2 { x = self * other.x, y = self * other.y }
+
+            impl Vec2: Mul<Vec2, Float32> =
+              def mul(self, other: Vec2) -> Float32 =
+                self.x * other.x + self.y * other.y
+
+            impl Mat2: Mul<Vec2, Vec2> =
+              def mul(self, other: Vec2) -> Vec2 =
+                Vec2 {
+                  x = self.a * other.x + self.b * other.y,
+                  y = self.c * other.x + self.d * other.y,
+                }
+
+            struct Ops
+              def square<T: Mul>(x: T) -> T = x * x
+              def fma<A: Mul<B, P>, B, P: Add<C, Out>, C, Out>(a: A, b: B, c: C) -> Out =
+                a * b + c
+            """)
+        body = textwrap.dedent("""\
+            var v = Vec2 { x = 2.0, y = 3.0 };
+            var u = Vec2 { x = 4.0, y = 5.0 };
+            var m = Mat2 { a = 1.0, b = 2.0, c = 3.0, d = 4.0 };
+            var r_scale = v * 2.0;
+            var r_nested = v * (1.0 + 1.0);
+            var l_scale = 3.0 * v;
+            var dot: Float32 = v * u;
+            var mv = m * v;
+            var fma_mv = Ops::fma(m, v, u);
+            var fma_int = Ops::fma(3, 4, 5);
+            var sq = Ops::square(6);
+            var c = true;
+            var big: Int64 = (if c then 1 else 2) + 3;
+            var flt: Float32 = (if c then 1.0 else 2.0) * 0.5;
+            var neg: Int64 = -(if c then 1 else 2);
+            show(fmt("{} {} {} {} {} {} {}", r_scale.x, r_scale.y, r_nested.x, r_nested.y, l_scale.x, l_scale.y, dot));
+            show(fmt("{} {} {} {} {} {} {} {} {}", mv.x, mv.y, fma_mv.x, fma_mv.y, fma_int, sq, big, flt, neg))
+            """)
+        self.assertEqual(
+            run(main_program(body, declarations)),
+            "4 6 4 6 6 9 23\n8 18 12 23 17 36 4 0.5 -1\n",
+        )
+
 
 #
 # Test helpers

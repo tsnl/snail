@@ -2348,8 +2348,8 @@ class BodyElaborator:
         if (
             len(node.arguments) == 2
             and len(trait_method.params) == 1
-            and is_numeric_literal(node.arguments[0])
-            and not is_numeric_literal(node.arguments[1])
+            and is_numeric_literal_expr(node.arguments[0])
+            and not is_numeric_literal_expr(node.arguments[1])
             and not node.type_arguments
         ):
             rhs_hint = self._trait_receiver_hint(
@@ -2733,7 +2733,7 @@ class BodyElaborator:
                     only_param = next(iter(distinct_params))
                     hint = None if free_params(only_param) else only_param
                     evaluated[i] = self.expr(arg_node, hint)
-                elif is_numeric_literal(arg_node):
+                elif is_numeric_literal_expr(arg_node):
                     remaining = [
                         item
                         for item in remaining
@@ -3470,15 +3470,27 @@ def unify_symmetric_many(
     return {var: apply(val) for var, val in sub.items()}
 
 
+def is_numeric_literal_expr(node: ast.ExprNode) -> bool:
+    if is_numeric_literal(node):
+        return True
+    if isinstance(node, ast.StaticMethodCallExpr) and node.arguments:
+        return all(is_numeric_literal_expr(a) for a in node.arguments)
+    return False
+
+
 def numeric_literal_matches(node: ast.ExprNode, target: Type) -> bool:
-    if not isinstance(node, ast.LiteralExpr) or not isinstance(target, PrimitiveType):
+    if not isinstance(target, PrimitiveType):
         return False
-    if isinstance(node.value, bool):
+    if isinstance(node, ast.LiteralExpr):
+        if isinstance(node.value, bool):
+            return False
+        if isinstance(node.value, int):
+            return target.name in vocab.INTEGERS
+        if isinstance(node.value, float):
+            return target.name in vocab.FLOATS
         return False
-    if isinstance(node.value, int):
-        return target.name in vocab.INTEGERS
-    if isinstance(node.value, float):
-        return target.name in vocab.FLOATS
+    if isinstance(node, ast.StaticMethodCallExpr) and node.arguments:
+        return all(numeric_literal_matches(a, target) for a in node.arguments)
     return False
 
 

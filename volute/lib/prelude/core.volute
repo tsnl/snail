@@ -1,12 +1,16 @@
 # Core traits and Option (primitive operator impls are synthesized by the compiler).
 
-export { Option, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
+export { Option, Iterator, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
 
 # A value, or none.
 derive(PartialEq, Eq)
 enum Option<T>
   | None
   | Some { value: T }
+
+# A stateful sequence producing values of type `Item`.
+trait Iterator<Item> =
+  def next(*self) -> Option<Item>
 
 # `==` and `!=`.
 trait PartialEq =
@@ -32,53 +36,53 @@ trait PartialOrd: PartialEq =
 trait Ord: PartialOrd + Eq
 
 # Binary `+`.
-trait Add =
-  def add(self, other: Self) -> Self
+trait Add<Rhs = Self, Out = Self> =
+  def add(self, other: Rhs) -> Out
 
 # Binary `-`.
-trait Sub =
-  def sub(self, other: Self) -> Self
+trait Sub<Rhs = Self, Out = Self> =
+  def sub(self, other: Rhs) -> Out
 
 # Binary `*`.
-trait Mul =
-  def mul(self, other: Self) -> Self
+trait Mul<Rhs = Self, Out = Self> =
+  def mul(self, other: Rhs) -> Out
 
 # Binary `/`.
-trait Div =
-  def div(self, other: Self) -> Self
+trait Div<Rhs = Self, Out = Self> =
+  def div(self, other: Rhs) -> Out
 
 # Binary `%`.
-trait Rem =
-  def rem(self, other: Self) -> Self
+trait Rem<Rhs = Self, Out = Self> =
+  def rem(self, other: Rhs) -> Out
 
 # Unary `-`.
-trait Neg =
-  def neg(self) -> Self
+trait Neg<Out = Self> =
+  def neg(self) -> Out
 
 # Unary `!`.
-trait Not =
-  def not(self) -> Self
+trait Not<Out = Self> =
+  def not(self) -> Out
 
 # Unary `~`.
-trait BitNot =
-  def bit_not(self) -> Self
+trait BitNot<Out = Self> =
+  def bit_not(self) -> Out
 
 # Binary `&`.
-trait BitAnd =
-  def bit_and(self, other: Self) -> Self
+trait BitAnd<Rhs = Self, Out = Self> =
+  def bit_and(self, other: Rhs) -> Out
 
 # Binary `|`.
-trait BitOr =
-  def bit_or(self, other: Self) -> Self
+trait BitOr<Rhs = Self, Out = Self> =
+  def bit_or(self, other: Rhs) -> Out
 
 # Binary `^`.
-trait BitXor =
-  def bit_xor(self, other: Self) -> Self
+trait BitXor<Rhs = Self, Out = Self> =
+  def bit_xor(self, other: Rhs) -> Out
 
 # Binary `<<`.
-trait Shl =
-  def shl(self, other: Self) -> Self
+trait Shl<Rhs = Self, Out = Self> =
+  def shl(self, other: Rhs) -> Out
 
 # Binary `>>`.
-trait Shr =
-  def shr(self, other: Self) -> Self
+trait Shr<Rhs = Self, Out = Self> =
+  def shr(self, other: Rhs) -> Out
