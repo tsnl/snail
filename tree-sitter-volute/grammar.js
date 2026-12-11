@@ -272,22 +272,22 @@ export default grammar({
 
         continue_expr: _ => "continue",
 
-        // `n <- n + 1` sets a local, `p.x <- 0` a field and `a[i] <- v` an
+        // `n = n + 1` sets a local, `p.x = 0` a field and `a[i] = v` an
         // element; the target is checked, not parsed, to be one of them, so
-        // `a <- b <- c` sets `a <- b`, which is none. `<-` binds loosest, and
-        // what it sets may end in an open form: `best <- if a > b then a else b`.
+        // `a = b = c` sets `a = b`, which is none. `=` binds loosest, and
+        // what it sets may end in an open form: `best = if a > b then a else b`.
         _assign_expr: $ => choice(
             $._or_expr,
             alias($._assign_operation, $.assign_expr),
         ),
         _assign_operation: $ => seq(
             field("target", $._assign_expr),
-            "<-",
+            "=",
             field("value", $._or_expr),
         ),
         _assign_then_open: $ => seq(
             field("target", $._assign_expr),
-            "<-",
+            "=",
             field("value", $._open_expr),
         ),
 

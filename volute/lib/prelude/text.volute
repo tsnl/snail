@@ -40,21 +40,21 @@ struct Text { bytes: []UInt8 }
     var total: USize = 0;
     var i: USize = 0;
     while i < parts.len() do
-    ( total <- total + parts[i].len();
-      i <- i + 1 );
+    ( total = total + parts[i].len();
+      i = i + 1 );
     if total == 0 then
       ""
     else
     ( var ctrl = Arc::alloc(total, 8, 0, Arc::span_type_id<UInt8>());
       var dst = ctrl + 16;
       var cur = dst;
-      i <- 0;
+      i = 0;
       while i < parts.len() do
       ( var p = parts[i];
         var n = p.len();
         Mem::copy(cur, p.bytes.raw().addr(), n);
-        cur <- cur + n;
-        i <- i + 1 );
+        cur = cur + n;
+        i = i + 1 );
       Text { bytes = Arc::make_span<UInt8>(dst, total, ctrl) } )
 
 impl Text: PartialEq =
@@ -62,8 +62,8 @@ impl Text: PartialEq =
     var same = self.len() == other.len();
     var i: USize = 0;
     while same and i < self.len() do
-    ( same <- self.byte(i) == other.byte(i);
-      i <- i + 1 );
+    ( same = self.byte(i) == other.byte(i);
+      i = i + 1 );
     same
 
 impl Text: Eq
@@ -163,9 +163,9 @@ struct Digits
     var start: USize = 20;
     var v = decimal.digits;
     while v > 0 do
-    ( start <- start - 1;
-      digs[start] <- UInt8(48 + (v % 10));
-      v <- v / 10 );
+    ( start = start - 1;
+      digs[start] = UInt8(48 + (v % 10));
+      v = v / 10 );
     var count = Int32(20 - start);
     var point = count + decimal.exponent;
     var out = DecimalBuf {
@@ -178,39 +178,39 @@ struct Digits
     if count <= point and point <= 21 then
     ( while i < n do
       ( out.push(digs[start + i]);
-        i <- i + 1 );
+        i = i + 1 );
       out.push_zeros(USize(point - count)) )
     else if 0 < point and point <= 21 then
     ( var whole = USize(point);
       while i < whole do
       ( out.push(digs[start + i]);
-        i <- i + 1 );
+        i = i + 1 );
       out.push(46);
       while i < n do
       ( out.push(digs[start + i]);
-        i <- i + 1 ) )
+        i = i + 1 ) )
     else if -6 < point and point <= 0 then
     ( out.push(48);
       out.push(46);
       out.push_zeros(USize(-point));
       while i < n do
       ( out.push(digs[start + i]);
-        i <- i + 1 ) )
+        i = i + 1 ) )
     else
     ( out.push(digs[start]);
       if count > 1 then
       ( out.push(46);
-        i <- 1;
+        i = 1;
         while i < n do
         ( out.push(digs[start + i]);
-          i <- i + 1 ) )
+          i = i + 1 ) )
       else
         ();
       out.push(101);
       var exp = point - 1;
       if exp < 0 then
       ( out.push(45);
-        exp <- -exp )
+        exp = -exp )
       else
         out.push(43);
       if exp >= 100 then out.push(UInt8(48 + exp / 100)) else ();
@@ -233,12 +233,12 @@ struct Digits
     var pos: USize = 21;
     var v = value;
     while v > 0 do
-    ( pos <- pos - 1;
-      buf[pos] <- UInt8(48 + (v % 10));
-      v <- v / 10 );
+    ( pos = pos - 1;
+      buf[pos] = UInt8(48 + (v % 10));
+      v = v / 10 );
     if negative then
-    ( pos <- pos - 1;
-      buf[pos] <- 45 )
+    ( pos = pos - 1;
+      buf[pos] = 45 )
     else
       ();
     var n = 21 - pos;
@@ -246,20 +246,20 @@ struct Digits
     var dst = ctrl + 16;
     var i: USize = 0;
     while i < n do
-    ( *(Ptr::from_addr<UInt8>(dst + i)) <- buf[pos + i];
-      i <- i + 1 );
+    ( *(Ptr::from_addr<UInt8>(dst + i)) = buf[pos + i];
+      i = i + 1 );
     Text { bytes = Arc::make_span<UInt8>(dst, n, ctrl) }
 
 struct DecimalBuf { bytes: [32]UInt8, len: USize }
   def push(*self, byte: UInt8) noa =
-    self.bytes[self.len] <- byte;
-    self.len <- self.len + 1
+    self.bytes[self.len] = byte;
+    self.len = self.len + 1
 
   def push_zeros(*self, count: USize) noa =
     var i: USize = 0;
     while i < count do
     ( self.push(48);
-      i <- i + 1 )
+      i = i + 1 )
 
   def to_text(*self) -> Text =
     var n = self.len;
@@ -267,6 +267,6 @@ struct DecimalBuf { bytes: [32]UInt8, len: USize }
     var dst = ctrl + 16;
     var i: USize = 0;
     while i < n do
-    ( *(Ptr::from_addr<UInt8>(dst + i)) <- self.bytes[i];
-      i <- i + 1 );
+    ( *(Ptr::from_addr<UInt8>(dst + i)) = self.bytes[i];
+      i = i + 1 );
     Text { bytes = Arc::make_span<UInt8>(dst, n, ctrl) }

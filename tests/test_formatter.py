@@ -213,10 +213,10 @@ class FormatterTests(unittest.TestCase):
               def blocks() -> Int32 =
                 var big_value = (var x = 42; var y = 44; x + y);
                 var i = 0;
-                while i < big_value do (i <- i + 1; S::ping());
-                while i > 0 do (i <- i - 1);
+                while i < big_value do (i = i + 1; S::ping());
+                while i > 0 do (i = i - 1);
                 loop (if i == 0 then break else continue);
-                loop (var n = i; if n == 0 then break else i <- n - 1);
+                loop (var n = i; if n == 0 then break else i = n - 1);
                 if i == 0 then 0 else if i == 1 then 1 else (var z = i * 2; z)
 
               def inline_if(x: Int32) -> Int32 = if x > 0 then x else -x
@@ -235,13 +235,13 @@ class FormatterTests(unittest.TestCase):
                   x + y );
                 var i = 0;
                 while i < big_value do
-                ( i <- i + 1;
+                ( i = i + 1;
                   S::ping() );
-                while i > 0 do (i <- i - 1);
+                while i > 0 do (i = i - 1);
                 loop (if i == 0 then break else continue);
                 loop
                 ( var n = i;
-                  if n == 0 then break else i <- n - 1 );
+                  if n == 0 then break else i = n - 1 );
                 if i == 0 then
                   0
                 else if i == 1 then
@@ -295,7 +295,7 @@ class FormatterTests(unittest.TestCase):
                 # Loop over x.
                 while x > 0 do
                 ( # Decrement x.
-                  x <- x - 1;
+                  x = x - 1;
                   S::tick() );
                 if x == 0 then
                   # Zero branch.
@@ -360,7 +360,7 @@ class FormatterTests(unittest.TestCase):
                 # Loop over x.
                 while x > 0 do
                 ( # Decrement x.
-                  x <- x - 1;
+                  x = x - 1;
                   S::tick() );
                 if x == 0 then
                   # Zero branch.

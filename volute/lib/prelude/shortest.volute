@@ -75,8 +75,8 @@ struct Shortest
     var d = digits;
     var e = exponent;
     while d % 10 == 0 do
-    ( d <- d / 10;
-      e <- e + 1 );
+    ( d = d / 10;
+      e = e + 1 );
     Decimal { digits = d, exponent = e }
 
   # `m * ten / 2^128` for a `ten` of 128 bits given as its halves, rounded

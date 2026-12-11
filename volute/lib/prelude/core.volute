@@ -16,7 +16,7 @@ trait Iterator<Item> =
 trait Index<Key, Out> =
   def index(self, key: Key) -> Out
 
-# Indexed assignment `x[key] <- value`.
+# Indexed assignment `x[key] = value`.
 trait IndexMut<Key, Value> =
   def index_mut(*self, key: Key, value: Value)
 

@@ -6,8 +6,8 @@ native executables (`clang`/`gcc`) and browsers (`emcc`/Emscripten).
 ```volute
 struct Vec2 { x: Float32, y: Float32 }
   def scale(*self, k: Float32) noa =
-    self.x <- self.x * k;
-    self.y <- self.y * k
+    self.x = self.x * k;
+    self.y = self.y * k
 
 impl Vec2: Display =
   def display(self) -> Text = fmt("({}, {})", self.x, self.y)
@@ -47,7 +47,7 @@ struct Print
 ```
 
 - **Value types & explicit indirection**: `struct`, `enum`, and fixed arrays
-  pack densely in linear memory. `*self` mutates a place with `<-` without heap
+  pack densely in linear memory. `*self` mutates a place with `=` without heap
   promotion; `&T` and `^T` provide reference-counted strong/weak pointers
   (including interior pointers) with a self-hosted allocator and leak reporting.
 - **Static guarantees**: `noa` statically verifies a function never

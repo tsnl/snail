@@ -31,10 +31,10 @@ struct Arc
     var header: USize = if align > 16 then align else 16;
     var ctrl = Heap::alloc(payload_size + header, align, type_id);
     var w = Heap::u32(ctrl);
-    *w <- 1;
-    *(w.offset(1)) <- 1;
-    *(w.offset(2)) <- drop_fn;
-    *(w.offset(3)) <- UInt32(header);
+    *w = 1;
+    *(w.offset(1)) = 1;
+    *(w.offset(2)) = drop_fn;
+    *(w.offset(3)) = UInt32(header);
     ctrl
 
   def payload(ctrl: USize) noa -> USize = ctrl + USize(*(Heap::u32(ctrl).offset(3)))
@@ -42,14 +42,14 @@ struct Arc
   def retain_strong(ctrl: USize) noa =
     if ctrl != 0 then
     ( var w = Heap::u32(ctrl);
-      *w <- *w + 1 )
+      *w = *w + 1 )
     else
       ()
 
   def retain_weak(ctrl: USize) noa =
     if ctrl != 0 then
     ( var w = Heap::u32(ctrl).offset(1);
-      *w <- *w + 1 )
+      *w = *w + 1 )
     else
       ()
 
@@ -57,7 +57,7 @@ struct Arc
     if ctrl != 0 then
     ( var w = Heap::u32(ctrl).offset(1);
       var next = *w - 1;
-      *w <- next;
+      *w = next;
       if next == 0 then Heap::free(ctrl) else () )
     else
       ()
@@ -66,7 +66,7 @@ struct Arc
     if ctrl != 0 then
     ( var w = Heap::u32(ctrl);
       var next = *w - 1;
-      *w <- next;
+      *w = next;
       if next == 0 then
       ( var df = *(w.offset(2));
         if df != 0 then Arc::call_drop(Arc::payload(ctrl), df) else ();
@@ -97,14 +97,14 @@ struct Span
       var total = count * stride;
       var ctrl = Arc::alloc(prefix + total, align, df, Arc::span_type_id<T>());
       var base = Arc::payload(ctrl);
-      if df != 0 then *Heap::word(base) <- count else ();
+      if df != 0 then *Heap::word(base) = count else ();
       var data = base + prefix;
       Mem::fill(data, 0, total);
       var ptr = Ptr::from_addr<T>(data);
       var i: USize = 0;
       while i < count do
-      ( *(ptr.offset(Int64(i))) <- fill;
-        i <- i + 1 );
+      ( *(ptr.offset(Int64(i))) = fill;
+        i = i + 1 );
       Arc::make_span<T>(data, count, ctrl) )
 
 # Cursor over the elements of a span.
@@ -115,7 +115,7 @@ impl SpanIterator<T>: Iterator<T> =
   def next(*self) noa -> Option<T> =
     if self.index < self.span.len() then
     ( var i = self.index;
-      self.index <- i + 1;
+      self.index = i + 1;
       Option::Some { value = self.span[i] } )
     else
       Option::None
@@ -143,8 +143,8 @@ impl []T: PartialEq =
     var same = self.len() == other.len();
     var index: USize = 0;
     while same and index < self.len() do
-    ( same <- self[index] == other[index];
-      index <- index + 1 );
+    ( same = self[index] == other[index];
+      index = index + 1 );
     same
 
 for<T: Eq>

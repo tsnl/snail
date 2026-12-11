@@ -447,12 +447,12 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(
             (expect(bitor.receiver, ast.IdType).name, bitor.method), ("BitOr", "bit_or")
         )
-        # Bare `|`, `==`, `if`, and `<-` inside a match arm require parentheses.
+        # Bare `|`, `==`, `if`, and `=` inside a match arm require parentheses.
         for bad in (
             "match x with | 1 -> 2 | 3",
             "match x with | 1 -> a == b | _ -> false",
             "match x with | 1 -> if c then 2 else 3 | _ -> 0",
-            "match x with | 1 -> n <- 1 | _ -> ()",
+            "match x with | 1 -> n = 1 | _ -> ()",
         ):
             with self.subTest(bad=bad), self.assertRaises(UserError):
                 parse_text(f"impl A = def f() = {bad}")
@@ -512,25 +512,25 @@ class ParserTests(unittest.TestCase):
                 parse_text(f"impl A = def f() = {text}")
 
     def test_assignment(self) -> None:
-        node = expression("p.x[i] <- a | b; p", ast.VarExpr)
+        node = expression("p.x[i] = a | b; p", ast.VarExpr)
         assign = expect(node.init, ast.AssignExpr)
         target = expect(assign.target, ast.IndexExpr)
         self.assertEqual(expect(target.receiver, ast.DotExpr).member, "x")
         self.assertEqual(
             expect(assign.value, ast.StaticMethodCallExpr).method, "bit_or"
         )
-        assign = expression("best <- if a > b then a else b", ast.AssignExpr)
+        assign = expression("best = if a > b then a else b", ast.AssignExpr)
         self.assertIsInstance(assign.value, ast.VarExpr)
-        # `<-` is one token, so `<` then `-` is written with a space.
-        self.assertIsInstance(expression("n<-1", ast.AssignExpr), ast.AssignExpr)
+        self.assertIsInstance(expression("n=1", ast.AssignExpr), ast.AssignExpr)
+        self.assertEqual(expression("n<-1", ast.StaticMethodCallExpr).method, "lt")
         self.assertEqual(expression("n < -1", ast.StaticMethodCallExpr).method, "lt")
-        chained = expression("a <- b <- c", ast.AssignExpr)
+        chained = expression("a = b = c", ast.AssignExpr)
         self.assertIsInstance(chained.target, ast.AssignExpr)
         with self.assertRaises(UserError):
             parse_text("impl A = def f() = var n <- 1; n")
 
     def test_loops(self) -> None:
-        node = expression("while i < n do (i <- i + 1); i", ast.VarExpr)
+        node = expression("while i < n do (i = i + 1); i", ast.VarExpr)
         while_ = expect(node.init, ast.LoopExpr)
         cond_var = expect(while_.body, ast.VarExpr)
         self.assertEqual(expect(cond_var.init, ast.StaticMethodCallExpr).method, "lt")
@@ -543,7 +543,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(expect(branch.arms[1].body, ast.JumpExpr).kind, "continue")
         written = expression("var x: Never = y; x", ast.VarExpr).type
         self.assertEqual(expect(written, ast.PrimitiveType).name, "Never")
-        for text in ("while c do i <- 1", "loop i <- 1", "break + 1"):
+        for text in ("while c do i = 1", "loop i = 1", "break + 1"):
             with self.subTest(text=text), self.assertRaises(UserError):
                 parse_text(f"impl A = def f() = {text}")
 
@@ -565,7 +565,7 @@ class ParserTests(unittest.TestCase):
         language = tree_sitter.Language(tree_sitter_volute.language())
         query = tree_sitter.Query(language, text)
         tree = tree_sitter.Parser(language).parse(
-            b'struct A impl A = def f(n: Int32) -> Never = # spin\n (var s = include_str("a.wgsl"); loop (n <- n + 1; break))'
+            b'struct A impl A = def f(n: Int32) -> Never = # spin\n (var s = include_str("a.wgsl"); loop (n = n + 1; break))'
         )
         captures = tree_sitter.QueryCursor(query).captures(tree.root_node)
         spelled = {
@@ -575,7 +575,7 @@ class ParserTests(unittest.TestCase):
         self.assertLessEqual(
             {"impl", "def", "include_str", "loop", "break"}, spelled["keyword"]
         )
-        self.assertLessEqual({"<-", "+"}, spelled["operator"])
+        self.assertLessEqual({"=", "+"}, spelled["operator"])
         self.assertEqual(spelled["comment"], {"# spin"})
         self.assertLessEqual({"Int32", "Never"}, spelled["type.builtin"])
 
@@ -824,9 +824,9 @@ class ParserTests(unittest.TestCase):
             textwrap.dedent("""\
             struct Node { value: Int32, next: Option<&Node>, parent: ^Node, raw: *Int32 }
             impl Node =
-              def bump(&self, by: Int32) = *(&self.value) <- value + by
+              def bump(&self, by: Int32) = *(&self.value) = value + by
               def weak(&self) -> ^Node = self.downgrade()
-              def shift(*self, by: Int32) = self.value <- value + by
+              def shift(*self, by: Int32) = self.value = value + by
             """)
         )
         node = expect(file.definitions[0], ast.Struct)

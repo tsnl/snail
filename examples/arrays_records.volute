@@ -16,8 +16,8 @@ struct ArrayMath
     var total = 0;
     var index: USize = 0;
     while index < values.len() do
-    ( total <- total + values[index];
-      index <- index + 1 );
+    ( total = total + values[index];
+      index = index + 1 );
     total
 
 struct Print

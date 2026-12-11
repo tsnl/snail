@@ -318,7 +318,7 @@ class Formatter:
                 target = self.format_expr(self.required(node, "target"))
                 val_node = self.required(node, "value")
                 text = (
-                    f"{target} <-{self.hang_rhs(val_node, self.format_expr(val_node))}"
+                    f"{target} ={self.hang_rhs(val_node, self.format_expr(val_node))}"
                 )
             case "while_expr":
                 cond = self.format_expr(self.required(node, "condition"))

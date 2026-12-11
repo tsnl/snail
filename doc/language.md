@@ -16,7 +16,7 @@ A reference for Volute's syntax, type system, memory model, and toolchain.
 
 Structs, enums, and fixed arrays are densely packed value types in
 memory (`x86_64`/`aarch64` on native, `wasm32`/`wasm64` on browser). Copying a
-value copies its data (`var q = p; q.x <- 0`
+value copies its data (`var q = p; q.x = 0`
 leaves `p.x` unchanged), and a type that contains itself directly has infinite
 size and is rejected. Zero-sized types—`Unit`, empty structs, or arrays of
 zero-sized elements—are erased from storage and ABI signatures, though
@@ -101,8 +101,8 @@ parenthesized block—and answer `Unit`:
 
 ```volute
 while index < values.len() do
-( total <- total + values[index];
-  index <- index + 1 );
+( total = total + values[index];
+  index = index + 1 );
 ```
 
 `break` exits the innermost loop and `continue` starts its next iteration. Both
@@ -135,21 +135,21 @@ The coalescing free-list allocator lives in `volute/lib/prelude/heap.volute`
 (`Heap`), supports power-of-two alignments, and is checked statically with
 `noa`. The runtime reports any leaked allocations after `main` returns.
 
-### Places and `<-`
+### Places and `=`
 
-`target <- value` assigns to a place—a local, a dereference (`*p`), a span
+`target = value` assigns to a place—a local, a dereference (`*p`), a span
 element, or a field/array element of another place—and answers `Unit`:
 
 ```volute
-n <- n + 1;
-p.x <- 0;
-line.points[i].x <- 0;
-best <- if a > b then a else b;
+n = n + 1;
+p.x = 0;
+line.points[i].x = 0;
+best = if a > b then a else b;
 ```
 
-Non-place targets such as `Point { x = 1, y = 2 }.x <- 0` or `a <- b <- c` are
+Non-place targets such as `Point { x = 1, y = 2 }.x = 0` or `a = b = c` are
 errors. Parentheses around a place preserve its place-ness. Fields are always
-read and written through `self` (`self.x`, `self.x <- 0`), never by bare name.
+read and written through `self` (`self.x`, `self.x = 0`), never by bare name.
 
 ### Receivers
 
@@ -167,7 +167,7 @@ non-`noa` function:
 
 ```volute
 struct Counter { value: Int32 }
-  def inc(*self) noa = self.value <- self.value + 1
+  def inc(*self) noa = self.value = self.value + 1
 ```
 
 ## Traits, generics, and `derive`
@@ -329,10 +329,10 @@ left-associative:
 | 10 | `==`, `!=` | Equality |
 | 11 | `and` | Short-circuiting logical AND |
 | 12 | `or` | Short-circuiting logical OR |
-| 13 (loosest) | `<-` | Place assignment (one token; `n < -1` with space compares) |
+| 13 (loosest) | `=` | Place assignment |
 
 A `match` arm body accepts expressions up to bitwise XOR (`^`) and loops
-directly; wrap looser forms (`|`, comparisons, `and`, `or`, `<-`, `if`, nested
+directly; wrap looser forms (`|`, comparisons, `and`, `or`, `=`, `if`, nested
 `match`, or blocks) in parentheses. `if` and `match` extend as far right as
 possible (until `;` or `)`), so use parentheses when placing either as an
 operator operand or receiver.
