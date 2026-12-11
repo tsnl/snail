@@ -1,11 +1,12 @@
 # Fibonacci numbers by plain recursion.
 
-struct Fibonacci
+struct Main
   def main() =
     var f0 = Fibonacci::fn(42);
     var f1 = Fibonacci::fn(44);
     Print::print(fmt("{}\n", f0 + f1))
 
+struct Fibonacci
   def fn(n: Int32) noa -> Int32 =
     if n <= 1 then
       n

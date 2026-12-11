@@ -1,6 +1,6 @@
 # The smallest program: one line of output.
 
-struct HelloWorld
+struct Main
   def main() = Print::print("Hello, world!\n")
 
 struct Print

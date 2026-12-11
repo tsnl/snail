@@ -159,7 +159,11 @@ def configure_compile_arguments(
     parser: argparse.ArgumentParser, *, is_build: bool = False
 ) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
-    parser.add_argument("entry", help="struct containing static main()")
+    parser.add_argument(
+        "--entry",
+        default="Main",
+        help="struct containing static main() (default: Main)",
+    )
     parser.add_argument(
         "--target",
         choices=vocab.TARGETS,

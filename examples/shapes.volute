@@ -1,12 +1,13 @@
 # Enums, match, and a recursive list.
 
-struct ShapeDemo
+struct Main
   def main() =
     var rest = List::Cons { head = Shape::Empty, tail = &List::Nil };
     var rest = List::Cons { head = Shape::Rect { width = 3, height = 4 }, tail = &rest };
     var shapes = List::Cons { head = Shape::Circle { radius = 2 }, tail = &rest };
     Print::print(fmt("total area {}\n", ShapeDemo::total(shapes, 0)))
 
+struct ShapeDemo
   def total(shapes: List<Shape>, sum: Int32) noa -> Int32 =
     match shapes with
       | List::Nil -> sum

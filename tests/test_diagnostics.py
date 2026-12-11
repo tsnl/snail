@@ -36,7 +36,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(error.id, "type-mismatch")
         stderr = io.StringIO()
         with (
-            patch("sys.argv", ["volute", "build", "input.volute", "Main"]),
+            patch("sys.argv", ["volute", "build", "input.volute"]),
             patch.object(Path, "read_bytes", return_value=b""),
             patch.object(Parser, "parse", side_effect=error),
             redirect_stderr(stderr),
@@ -53,7 +53,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIsInstance(ice, CompilerError)
         stderr = io.StringIO()
         with (
-            patch("sys.argv", ["volute", "build", "input.volute", "Main"]),
+            patch("sys.argv", ["volute", "build", "input.volute"]),
             patch.object(Path, "read_bytes", return_value=b""),
             patch.object(Parser, "parse", side_effect=ice),
             redirect_stderr(stderr),

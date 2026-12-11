@@ -667,40 +667,32 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(file.loc.source.text.encode(), path.read_bytes())
             self.assertEqual(parser.parse(source.File(path, "")).definitions, ())
 
-    def test_cli_requires_entry_and_writes_all_stages(self) -> None:
+    def test_cli_entry_default_and_writes_all_stages(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.volute"
         command = [sys.executable, "-m", "volute.cli", "build", str(path)]
-        missing = subprocess.run(command, capture_output=True, text=True)
-        self.assertEqual(missing.returncode, 2)
-        self.assertIn("entry", missing.stderr)
         for bad_args in (
-            [*command, "Fibonacci", "--target", "node"],
-            [*command, "Fibonacci", "--emit", "ast"],
-            [*command, "Fibonacci", "--runtime-wasm", "runtime.wasm"],
-            [sys.executable, "-m", "volute.cli", str(path), "Fibonacci"],
-            [*command, "Fibonacci", "-O9"],
+            [*command, "Fibonacci"],
+            [*command, "--target", "node"],
+            [*command, "--emit", "ast"],
+            [*command, "--runtime-wasm", "runtime.wasm"],
+            [sys.executable, "-m", "volute.cli", str(path)],
+            [*command, "-O9"],
         ):
             res = subprocess.run(bad_args, capture_output=True, text=True)
             self.assertEqual(res.returncode, 2)
         for target, extra in (("native", ()), ("browser", ("--emit-c",))):
             with self.subTest(target=target):
                 result = subprocess.run(
-                    [*command, "Fibonacci", "--target", target, "-O0", *extra],
+                    [*command, "--target", target, "-O0", *extra],
                     capture_output=True,
                     text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 entry_path = Path(result.stdout.strip())
                 self.assertTrue(entry_path.is_file())
-                self.assertIn(
-                    "File(", entry_path.with_name("Fibonacci.ast").read_text()
-                )
-                self.assertIn(
-                    "volute_run", entry_path.with_name("Fibonacci.c").read_text()
-                )
-                self.assertIn(
-                    "volute_run", entry_path.with_name("Fibonacci.h").read_text()
-                )
+                self.assertIn("File(", entry_path.with_name("Main.ast").read_text())
+                self.assertIn("volute_run", entry_path.with_name("Main.c").read_text())
+                self.assertIn("volute_run", entry_path.with_name("Main.h").read_text())
 
     def test_cli_output_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -712,14 +704,14 @@ class ParserTests(unittest.TestCase):
                     "struct Main def main() = () struct Other def main() = ()"
                 )
                 digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
-                for entry in ("Main", "Other"):
+                for entry, extra in (("Main", ()), ("Other", ("--entry", "Other"))):
                     command = [
                         sys.executable,
                         "-m",
                         "volute.cli",
                         "build",
                         str(path),
-                        entry,
+                        *extra,
                     ]
                     result = subprocess.run(
                         command, cwd=root, capture_output=True, text=True
@@ -763,7 +755,6 @@ class ParserTests(unittest.TestCase):
                     "volute.cli",
                     "build",
                     "app/math.volute",
-                    "Main",
                 ],
                 cwd=root,
                 capture_output=True,
@@ -774,14 +765,14 @@ class ParserTests(unittest.TestCase):
 
     def test_example_and_cli(self) -> None:
         path = Path(__file__).resolve().parents[1] / "examples/fibonacci.volute"
-        # Two structs, each with inline defs -> 4 desugared top-level definitions.
+        # Three structs (`Main`, `Fibonacci`, `Print`), each with inline defs -> 6 desugared definitions.
         self.assertEqual(
             len(
                 parser.parse(
                     source.File(path, path.read_bytes().decode("utf-8"))
                 ).definitions
             ),
-            4,
+            6,
         )
         result = subprocess.run(
             [
@@ -790,14 +781,13 @@ class ParserTests(unittest.TestCase):
                 "volute.cli",
                 "build",
                 str(path),
-                "Fibonacci",
             ],
             capture_output=True,
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         entry_path = Path(result.stdout.strip())
-        self.assertIn("File(", entry_path.with_name("Fibonacci.ast").read_text())
+        self.assertIn("File(", entry_path.with_name("Main.ast").read_text())
         with tempfile.TemporaryDirectory() as directory:
             bad = Path(directory) / "bad.volute"
             bad.write_text("struct A impl A = def f() = [")
@@ -808,6 +798,7 @@ class ParserTests(unittest.TestCase):
                     "volute.cli",
                     "build",
                     str(bad),
+                    "--entry",
                     "A",
                 ],
                 capture_output=True,

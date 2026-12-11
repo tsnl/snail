@@ -1,6 +1,6 @@
 # Polymorphic structs, methods, and named construction.
 
-struct GenericDemo
+struct Main
   def main() =
     var box = Box<Int32> { value = 42 };
     var nested: Box<Box<Int32>> = Box { value = box };

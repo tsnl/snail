@@ -1669,20 +1669,20 @@ class BackendTests(unittest.TestCase):
     def test_examples(self) -> None:
         examples = Path(__file__).parent.parent / "examples"
         entries = {
-            "arrays_records": ("CollectionDemo", "first 10, total 60\n"),
-            "fibonacci": ("Fibonacci", "969323029\n"),
-            "generics": ("GenericDemo", "42 hello\n"),
-            "hello_world": ("HelloWorld", "Hello, world!\n"),
-            "traits": ("TraitDemo", "origin-ish (2, 3)\n"),
-            "shapes": ("ShapeDemo", "total area 24\n"),
+            "arrays_records": "first 10, total 60\n",
+            "fibonacci": "969323029\n",
+            "generics": "42 hello\n",
+            "hello_world": "Hello, world!\n",
+            "traits": "origin-ish (2, 3)\n",
+            "shapes": "total area 24\n",
         }
         assert CC is not None
         with tempfile.TemporaryDirectory() as directory:
             for path in sorted(examples.glob("*.volute")):
                 with self.subTest(path=path.name):
-                    entry, expected = entries[path.stem]
+                    expected = entries[path.stem]
                     parsed = parser.Parser().parse_program(path, examples)
-                    program = mir.lower(tir.elaborate(parsed, entry))
+                    program = mir.lower(tir.elaborate(parsed, "Main"))
                     output = Path(directory) / path.stem
                     bundle = dist.build(program, output, "native")
                     result = subprocess.run(
@@ -1714,7 +1714,6 @@ class BackendTests(unittest.TestCase):
                     "volute.cli",
                     "build",
                     str(path),
-                    "Main",
                     "--target",
                     "native",
                 ),
@@ -1734,7 +1733,7 @@ class BackendTests(unittest.TestCase):
             path.write_text(
                 'struct Main def main() = Print::print_utf8("hello".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
             )
-            command = [sys.executable, "-m", "volute.cli", "run", str(path), "Main"]
+            command = [sys.executable, "-m", "volute.cli", "run", str(path)]
             result = subprocess.run(
                 command, cwd=directory, capture_output=True, text=True
             )
@@ -2517,9 +2516,7 @@ class BackendTests(unittest.TestCase):
         # 5. Hello World compiles cleanly under -Wall -Wextra -Werror (zero unused warnings).
         hello = Path(__file__).resolve().parents[1] / "examples/hello_world.volute"
         hello_prog = mir.lower(
-            tir.elaborate(
-                parser.Parser().parse_program(hello, hello.parent), "HelloWorld"
-            )
+            tir.elaborate(parser.Parser().parse_program(hello, hello.parent), "Main")
         )
         with tempfile.TemporaryDirectory() as directory:
             hb = dist.build(
@@ -2574,7 +2571,6 @@ class BackendTests(unittest.TestCase):
                     "volute.cli",
                     "build",
                     str(vol_file),
-                    "Main",
                     "--link",
                     str(adapter),
                 ),
@@ -2899,7 +2895,7 @@ class BackendTests(unittest.TestCase):
         # CLI `build` produces a runnable native executable.
         example = Path(__file__).resolve().parents[1] / "examples/shapes.volute"
         built = subprocess.run(
-            [sys.executable, "-m", "volute.cli", "build", str(example), "ShapeDemo"],
+            [sys.executable, "-m", "volute.cli", "build", str(example)],
             capture_output=True,
             text=True,
             check=True,

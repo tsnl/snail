@@ -1,11 +1,12 @@
 # Traits, impl blocks, bounds, and a blanket impl.
 
-struct TraitDemo
+struct Main
   def main() =
     var point = Point { x = 2, y = 3 };
     var labelled = LabelledPoint { point = point, label = "origin-ish" };
     Print::print(fmt("{} {}\n", TraitDemo::greet(labelled), labelled.point))
 
+struct TraitDemo
   def greet<T: Shout>(value: T) -> Text = value.shout()
 
 trait Shout =

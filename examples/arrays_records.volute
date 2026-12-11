@@ -2,7 +2,7 @@
 
 struct Summary { first: Int32, total: Int32 }
 
-struct CollectionDemo
+struct Main
   def main() =
     var Summary { first, total } = ArrayMath::summarize([10, 20, 30].span());
     Print::print(fmt("first {}, total {}\n", first, total))

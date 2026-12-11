@@ -47,4 +47,4 @@ jobs:
         run: uv run --locked python -m unittest discover -s tests
       - name: Build browser example with Emscripten + Ninja
         shell: nix-shell --arg withGraphics false --run "bash -euo pipefail {0}"
-        run: uv run --locked volute build examples/hello_world.volute HelloWorld --target browser
+        run: uv run --locked volute build examples/hello_world.volute --target browser

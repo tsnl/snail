@@ -64,13 +64,14 @@ runtime reference, and [examples/](examples/) for runnable programs.
 
 Requires `ninja` and a C11 compiler (`clang` or `gcc`) for native targets, or
 Emscripten (`emcc`) for browser targets (`shell.nix` provides all three). Pass a
-source file and the struct holding a zero-argument static `main` method:
+source file containing a `Main` struct with a zero-argument static `main` method
+(or pass `--entry <Struct>` to override):
 
 ```sh
-uv run volute build examples/hello_world.volute HelloWorld
-uv run volute run examples/hello_world.volute HelloWorld
-uv run volute build examples/hello_world.volute HelloWorld --emit-c
-uv run volute build examples/hello_world.volute HelloWorld --target browser
+uv run volute build examples/hello_world.volute
+uv run volute run examples/hello_world.volute
+uv run volute build examples/hello_world.volute --emit-c
+uv run volute build examples/hello_world.volute --target browser
 ```
 
 Outputs are written under `build/volute/` (`.ast`, `.c`, `.h`, `build.ninja`,
