@@ -1,21 +1,17 @@
 .DEFAULT_GOAL := default
 
-.PHONY: default sync tree-sitter-volute runtime check format wheel
+.PHONY: default sync tree-sitter-volute check format wheel test
 
 default: sync check
 
 # Builds
 #
 
-sync: tree-sitter-volute runtime
+sync: tree-sitter-volute
 	uv sync --all-extras --reinstall-package tree-sitter-volute
 
 tree-sitter-volute:
-	cd tree-sitter-volute && tree-sitter generate
-
-runtime:
-	@test -d runtime/node_modules || npm ci --prefix runtime
-	cd runtime && npx tsc
+	cd tree-sitter-volute && TREE_SITTER_JS_RUNTIME=native tree-sitter generate
 
 # Wheel
 #

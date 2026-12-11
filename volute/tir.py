@@ -780,7 +780,7 @@ type Expr = (
 @dataclass
 class Elaborator:
     program: ast.Program
-    arch: vocab.Arch = "wasm32"
+    arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
     modules: dict[str, Module] = field(default_factory=dict)
     datas: list[tuple[DataDecl, ast.Data]] = field(default_factory=list)
     traits: list[tuple[TraitDecl, ast.Trait]] = field(default_factory=list)

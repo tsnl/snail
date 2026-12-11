@@ -641,10 +641,10 @@ class ParserTests(unittest.TestCase):
         ):
             res = subprocess.run(bad_args, capture_output=True, text=True)
             self.assertEqual(res.returncode, 2)
-        for target in ("nodejs", "browser"):
+        for target, extra in (("native", ()), ("browser", ("--emit-c",))):
             with self.subTest(target=target):
                 result = subprocess.run(
-                    [*command, "Fibonacci", "--target", target, "-O0"],
+                    [*command, "Fibonacci", "--target", target, "-O0", *extra],
                     capture_output=True,
                     text=True,
                 )
@@ -654,10 +654,11 @@ class ParserTests(unittest.TestCase):
                 self.assertIn(
                     "File(", entry_path.with_name("Fibonacci.ast").read_text()
                 )
-                self.assertTrue(
-                    entry_path.with_name("Fibonacci.wasm")
-                    .read_bytes()
-                    .startswith(b"\x00asm")
+                self.assertIn(
+                    "volute_run", entry_path.with_name("Fibonacci.c").read_text()
+                )
+                self.assertIn(
+                    "volute_run", entry_path.with_name("Fibonacci.h").read_text()
                 )
 
     def test_cli_output_directories(self) -> None:
@@ -684,16 +685,22 @@ class ParserTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     out_dir = Path("build/volute") / f"example.part-{digest}-{entry}"
-                    self.assertEqual(result.stdout.strip(), str(out_dir / "main.mjs"))
-                    for suffix in (".ast", ".wasm"):
+                    self.assertEqual(result.stdout.strip(), str(out_dir / entry))
+                    for suffix in (".ast", ".c", ".h"):
                         self.assertTrue((root / out_dir / f"{entry}{suffix}").is_file())
-                removed = subprocess.run(
-                    [*command, "-o", "elsewhere"],
+                custom_out = root / "custom" / "MyOut"
+                custom = subprocess.run(
+                    [*command, "--emit-c", "--output", str(custom_out)],
                     cwd=root,
                     capture_output=True,
                     text=True,
                 )
-                self.assertEqual(removed.returncode, 2)
+                self.assertEqual(custom.returncode, 0, custom.stderr)
+                self.assertEqual(
+                    custom.stdout.strip(), str(custom_out.with_suffix(".c"))
+                )
+                self.assertTrue(custom_out.with_suffix(".c").is_file())
+                self.assertTrue(custom_out.with_suffix(".h").is_file())
 
     def test_cli_resolves_cwd_src(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -872,7 +879,7 @@ class ParserTests(unittest.TestCase):
             struct S { x: Int32 }
               def bits() -> Int32 = 32
 
-            cfg(host = nodejs, arch = wasm64)
+            cfg(host = native, arch = wasm64)
             impl S =
               def bits() -> Int32 = 64
             """)
@@ -896,7 +903,7 @@ class ParserTests(unittest.TestCase):
         )
         self.assertEqual(
             tuple((p.key, p.value) for p in expect(extra_impl, ast.Impl).cfgs),
-            (("host", "nodejs"), ("arch", "wasm64")),
+            (("host", "native"), ("arch", "wasm64")),
         )
 
 
