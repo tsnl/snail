@@ -6,12 +6,11 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from volute import ast, c, dist, mir, parser, source, tir, vocab
 from volute.excepts import InternalError, UserError
@@ -28,25 +27,6 @@ HAS_TOOLS = CC is not None
 
 
 class BackendTests(unittest.TestCase):
-    def test_browser_runner(self) -> None:
-        loc = parse("struct Main def main() = 0").loc
-        bundle = dist.Bundle(
-            Path("build/main.c"), Path("build/main.h"), Path("build/main.html")
-        )
-        serve = Mock(side_effect=KeyboardInterrupt)
-        instance = SimpleNamespace(server_port=12345, serve_forever=serve)
-        with (
-            patch.object(
-                dist, "ThreadingHTTPServer", return_value=nullcontext(instance)
-            ) as server,
-            patch.object(dist.webbrowser, "open") as open_browser,
-            patch("builtins.print"),
-        ):
-            self.assertEqual(dist.execute(bundle, loc), 0)
-            server.assert_called_once()
-            open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
-            serve.assert_called_once()
-
     def test_opt_flag_and_browser_emcc(self) -> None:
         loc = parse("struct Main def main() = 0").loc
         program = compile_text("struct Main def main() = ()")
@@ -1718,21 +1698,27 @@ class BackendTests(unittest.TestCase):
             self.assertTrue(native_bin.with_name("Main.h").is_file())
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_run_command(self) -> None:
+    def test_build_command(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.volute"
             path.write_text(
                 'struct Main def main() = Print::print_utf8("hello".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
             )
-            command = [sys.executable, "-m", "volute.cli", "run", str(path), "Main"]
+            command = [sys.executable, "-m", "volute.cli", "build", str(path), "Main"]
+            built = subprocess.run(
+                command, cwd=directory, capture_output=True, text=True, check=True
+            )
             result = subprocess.run(
-                command, cwd=directory, capture_output=True, text=True
+                [built.stdout.strip()], cwd=directory, capture_output=True, text=True
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "hello")
             path.write_text("struct Main def main() = var x = 1 / 0; ()")
+            built = subprocess.run(
+                command, cwd=directory, capture_output=True, text=True, check=True
+            )
             result = subprocess.run(
-                command, cwd=directory, capture_output=True, text=True
+                [built.stdout.strip()], cwd=directory, capture_output=True, text=True
             )
             self.assertNotEqual(result.returncode, 0)
 
@@ -2557,17 +2543,24 @@ class BackendTests(unittest.TestCase):
                 "#include <stdint.h>\nuint32_t cli_host_answer(void) { return 77u; }\n",
                 encoding="utf-8",
             )
-            res = subprocess.run(
+            built = subprocess.run(
                 (
                     sys.executable,
                     "-m",
                     "volute.cli",
-                    "run",
+                    "build",
                     str(vol_file),
                     "Main",
                     "--link",
                     str(adapter),
                 ),
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            res = subprocess.run(
+                (built.stdout.strip(),),
                 cwd=directory,
                 capture_output=True,
                 text=True,
@@ -2879,10 +2872,16 @@ class BackendTests(unittest.TestCase):
         self.assertIn("leak:", stderr)
         self.assertIn("main.Node", stderr)
 
-        # CLI `run` builds and runs cleanly on the native host.
+        # CLI `build` produces a runnable native executable.
         example = Path(__file__).resolve().parents[1] / "examples/shapes.volute"
+        built = subprocess.run(
+            [sys.executable, "-m", "volute.cli", "build", str(example), "ShapeDemo"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         result = subprocess.run(
-            [sys.executable, "-m", "volute.cli", "run", str(example), "ShapeDemo"],
+            [built.stdout.strip()],
             capture_output=True,
             text=True,
             check=True,

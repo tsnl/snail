@@ -68,7 +68,6 @@ zero-argument static `main` method:
 
 ```sh
 uv run volute build examples/hello_world.volute HelloWorld
-uv run volute run examples/hello_world.volute HelloWorld
 uv run volute build examples/hello_world.volute HelloWorld --emit-c
 uv run volute build examples/hello_world.volute HelloWorld --target browser
 ```

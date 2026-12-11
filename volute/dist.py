@@ -5,19 +5,14 @@ import os
 import shutil
 import subprocess
 import textwrap
-import webbrowser
-from contextlib import suppress
 from dataclasses import dataclass
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote
 
 from . import c, mir, vocab
 from .excepts import UserError
 from .source import Cursor, File, Loc, Span
 
-__all__ = ["Bundle", "build", "execute", "runtime_dir"]
+__all__ = ["Bundle", "build", "runtime_dir"]
 
 
 #
@@ -67,28 +62,6 @@ def build(
             c_path, output, program.arch, opt_level, extra_sources, cc, error_loc
         )
     return Bundle(c_path, h_path, entry)
-
-
-def execute(bundle: Bundle, loc: Loc) -> int:
-    if bundle.entry.suffix == ".html":
-        handler = partial(
-            SimpleHTTPRequestHandler, directory=str(bundle.entry.parent.resolve())
-        )
-        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-            url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
-            print(f"Serving {url} (Ctrl-C to stop)", flush=True)
-            webbrowser.open(url)
-            with suppress(KeyboardInterrupt):
-                server.serve_forever()
-        return 0
-    try:
-        return subprocess.run((str(bundle.entry.resolve()),), check=False).returncode
-    except OSError as error:
-        raise UserError(
-            loc, "tool-failed", f"cannot run {bundle.entry}: {error}"
-        ) from error
-    except KeyboardInterrupt:
-        return 130
 
 
 #

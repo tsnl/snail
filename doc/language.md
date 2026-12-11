@@ -405,7 +405,7 @@ Each `.volute` file is a module:
   `geo.points`, and `src/geo.volute` is `geo` (with submodules under
   `src/geo/`).
 - **Entry-point scripts** (such as `examples/*.volute` or `app/*.volute`) are
-  passed by path to `volute build` / `volute run` and cannot be imported.
+  passed by path to `volute build` and cannot be imported.
 - **Standard library namespaces** (`prelude`, `std`, and their submodules) are
   reserved and loaded from `volute/lib/`. The prelude
   (`volute/lib/prelude.volute`) is imported automatically by every module and
@@ -457,7 +457,7 @@ set of impls. Method calls only consider impls in scope at the call site.
   (without importing `tir`), with typed aggregate result structs, ARC helpers,
   and `VoluteHostRef` host bridges.
 - `volute/dist.py` — writes `.c`/`.h`, invokes `clang`/`gcc` (native) or `emcc`
-  (browser), and drives `volute build` / `volute run`.
+  (browser), and drives `volute build`.
 
 ### C runtimes
 
