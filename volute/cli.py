@@ -85,13 +85,17 @@ def run_compiler(parser: Parser, args: argparse.Namespace, command: str) -> None
     write_output(
         output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
     )
-    checked = tir.elaborate(parsed, entry, cast(vocab.Arch, args.arch))
+    config = vocab.BuildConfig(
+        host=cast(vocab.Target, args.target),
+        arch=cast(vocab.Arch, args.arch),
+    )
+    checked = tir.elaborate(parsed, entry, config)
     lowered = mir.lower(checked)
     binary = wasm.emit(lowered)
     bundle = dist.build(
         binary,
         output,
-        cast(vocab.Target, args.target),
+        config.host,
         cast(vocab.OptLevel, args.opt_level),
         entry_file.loc,
     )

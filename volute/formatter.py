@@ -80,10 +80,12 @@ class Formatter:
         return commented(self.node_comments(node), f"import {{\n{indent(body)}\n}}")
 
     def format_import(self, node: tree_sitter.Node) -> str:
+        prefix = self.format_cfgs(node)
         module = self.field_text(node, "module")
         names = [node_text(n) for n in node.children_by_field_name("name")]
         return commented(
-            self.node_comments(node), f"{module} {braces(names, has_trailing(node))}"
+            self.node_comments(node),
+            f"{prefix}{module} {braces(names, has_trailing(node))}",
         )
 
     def format_definition(self, node: tree_sitter.Node) -> str:
@@ -99,7 +101,7 @@ class Formatter:
         return commented(self.node_comments(node), text)
 
     def format_struct(self, node: tree_sitter.Node) -> str:
-        prefix = self.format_derives(node)
+        prefix = self.format_cfgs(node) + self.format_derives(node)
         name = self.field_text(node, "name")
         if node.child_by_field_name("extern") is not None:
             head = f"struct extern {name}"
@@ -116,7 +118,7 @@ class Formatter:
         return text
 
     def format_enum(self, node: tree_sitter.Node) -> str:
-        prefix = self.format_derives(node)
+        prefix = self.format_cfgs(node) + self.format_derives(node)
         name = self.field_text(node, "name")
         formals = self.format_formals(node.child_by_field_name("formals"))
         cases = "\n".join(
@@ -149,6 +151,21 @@ class Formatter:
             self.format_param(self.required(node, "declaration")),
         )
 
+    def format_cfgs(self, node: tree_sitter.Node) -> str:
+        cfg_list = node.child_by_field_name("cfg")
+        if cfg_list is None:
+            return ""
+        lines: list[str] = []
+        for attr in cfg_list.named_children:
+            if attr.type != "cfg_attribute":
+                continue
+            preds = [
+                f"{self.field_text(p, 'key')} = {self.field_text(p, 'value')}"
+                for p in attr.children_by_field_name("predicate")
+            ]
+            lines.append(f"cfg{listed('(', preds, ')', has_trailing(attr))}\n")
+        return "".join(lines)
+
     def format_derives(self, node: tree_sitter.Node) -> str:
         attrs = node.children_by_field_name("attribute")
         traits = [
@@ -160,11 +177,12 @@ class Formatter:
         return f"derive{listed('(', traits, ')', trailing)}\n"
 
     def format_trait(self, node: tree_sitter.Node) -> str:
+        prefix = self.format_cfgs(node)
         formals = self.format_formals(node.child_by_field_name("formals"))
         supers = " + ".join(
             self.format_type(s) for s in node.children_by_field_name("super")
         )
-        head = f"trait {self.field_text(node, 'name')}{formals}" + (
+        head = f"{prefix}trait {self.field_text(node, 'name')}{formals}" + (
             f": {supers}" if supers else ""
         )
         body = node.children_by_field_name("body")
@@ -173,6 +191,7 @@ class Formatter:
         return head
 
     def format_impl(self, node: tree_sitter.Node) -> str:
+        prefix = self.format_cfgs(node)
         formals_node = node.child_by_field_name("formals")
         head = f"for{self.format_formals(formals_node)}\n" if formals_node else ""
         trait_node = node.child_by_field_name("trait")
@@ -180,7 +199,8 @@ class Formatter:
         defs = node.children_by_field_name("def_list")
         body = f" =\n{indent(self.format_defs(defs))}" if defs else ""
         return (
-            f"{head}impl {self.format_type(self.required(node, 'type'))}{trait}{body}"
+            f"{prefix}{head}impl {self.format_type(self.required(node, 'type'))}"
+            f"{trait}{body}"
         )
 
     def format_defs(self, defs: Sequence[tree_sitter.Node]) -> str:
@@ -190,11 +210,11 @@ class Formatter:
         text = self.format_signature(node)
         kind = node.type
         if kind in ("extern_def", "intrinsic_def"):
-            prefix = "intrinsic" if kind == "intrinsic_def" else "extern"
+            kw = "intrinsic" if kind == "intrinsic_def" else "extern"
             link = decode_string(
                 self.field_text(node, "link_name"), node_loc(self.file, node)
             )
-            text = f"{prefix} {text} from {string_literal(link)}"
+            text = f"{kw} {text} from {string_literal(link)}"
         elif (body_node := node.child_by_field_name("body")) is not None:
             body = self.format_expr(body_node)
             text += f" =\n{indent(body)}" if "\n" in body else f" = {body}"

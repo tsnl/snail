@@ -3,20 +3,25 @@
 import math
 import struct
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Literal
 
 __all__ = [
+    "ARCHES",
     "BINARY_TRAITS",
     "BUILTIN_TYPE_NAMES",
+    "DEFAULT_CONFIG",
     "FLOATS",
     "INTEGERS",
     "NUMBERS",
     "SIGNED",
+    "TARGETS",
     "UNARY_TRAITS",
     "UNSIGNED",
     "WIDTHS",
     "Arch",
     "BinaryOperator",
+    "BuildConfig",
     "OptLevel",
     "PrimitiveType",
     "PtrKind",
@@ -86,6 +91,18 @@ type Arch = Literal["wasm32", "wasm64"]
 type Target = Literal["browser", "nodejs"]
 
 type OptLevel = Literal["0", "1", "2", "3", "4", "s", "z"]
+
+ARCHES: tuple[Arch, ...] = ("wasm32", "wasm64")
+TARGETS: tuple[Target, ...] = ("nodejs", "browser")
+
+
+@dataclass(frozen=True)
+class BuildConfig:
+    host: Target = "nodejs"
+    arch: Arch = "wasm32"
+
+
+DEFAULT_CONFIG = BuildConfig()
 
 SIGNED: tuple[PrimitiveType, ...] = ("Int8", "Int16", "Int32", "Int64")
 UNSIGNED: tuple[PrimitiveType, ...] = ("UInt8", "UInt16", "UInt32", "UInt64", "USize")

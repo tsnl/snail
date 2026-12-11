@@ -489,6 +489,38 @@ class FormatterTests(unittest.TestCase):
             """,
         )
 
+    def test_cfg_attribute_formatting(self) -> None:
+        self.assert_formats(
+            """
+            import {
+              cfg(host=browser)
+              web.dom { Canvas }
+            }
+            cfg(host=browser,arch=wasm32)
+            derive(PartialEq)
+            struct Clock
+              extern def now() noa -> Float64 from "perf_now"
+            cfg(host=nodejs)
+            impl Clock =
+              def tag() -> Int32 = 1
+            """,
+            """
+            import {
+              cfg(host = browser)
+              web.dom { Canvas }
+            }
+
+            cfg(host = browser, arch = wasm32)
+            derive(PartialEq)
+            struct Clock
+              extern def now() noa -> Float64 from "perf_now"
+
+            cfg(host = nodejs)
+            impl Clock =
+              def tag() -> Int32 = 1
+            """,
+        )
+
     def assert_formats(
         self, raw: str, expected: str, *, check_ast: bool = True
     ) -> None:

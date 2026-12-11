@@ -177,6 +177,8 @@ def load_graph(
         loaded[name] = parsed
         for imp in parsed.imports:
             target = resolve_module_path(imp.module, src_root)
+            if imp.cfgs and not target.is_file():
+                continue
             pending.append((imp.module, target, imp))
     return loaded
 
@@ -232,6 +234,7 @@ class Builder:
                 loc=self.loc(g),
                 module=self._field_text(g, "module"),
                 names=self._names(g),
+                cfgs=self._cfgs(g.child_by_field_name("cfg")),
             )
             for n in root.children_by_field_name("import")
             for g in n.children_by_field_name("group")
@@ -248,6 +251,7 @@ class Builder:
 
     def build_definitions(self, node: tree_sitter.Node) -> list[ast.Definition]:
         loc = self.loc(node)
+        cfgs = self._cfgs(node.child_by_field_name("cfg"))
         match node.type:
             case "struct":
                 is_extern = node.child_by_field_name("extern") is not None
@@ -267,6 +271,7 @@ class Builder:
                     formals=formals,
                     is_extern=is_extern,
                     cases=cases,
+                    cfgs=cfgs,
                 )
                 return self._data_bundle(node, data)
             case "enum":
@@ -283,7 +288,9 @@ class Builder:
                     )
                     for c in node.children_by_field_name("case")
                 )
-                data = ast.Data(loc=loc, name=name, formals=formals, cases=cases)
+                data = ast.Data(
+                    loc=loc, name=name, formals=formals, cases=cases, cfgs=cfgs
+                )
                 return self._data_bundle(node, data)
             case "trait":
                 return [
@@ -299,6 +306,7 @@ class Builder:
                             self.build_def(d)
                             for d in node.children_by_field_name("body")
                         ),
+                        cfgs=cfgs,
                     )
                 ]
             case "impl":
@@ -317,6 +325,7 @@ class Builder:
                             self.build_def(d)
                             for d in node.children_by_field_name("def_list")
                         ),
+                        cfgs=cfgs,
                     )
                 ]
             case _:
@@ -342,6 +351,7 @@ class Builder:
                     type=target,
                     trait=None,
                     defs=defs,
+                    cfgs=data.cfgs,
                 )
             )
         derives = tuple(
@@ -384,6 +394,20 @@ class Builder:
                 else None
             ),
             is_intrinsic=kind == "intrinsic_def",
+        )
+
+    def _cfgs(self, node: tree_sitter.Node | None) -> tuple[ast.CfgPredicate, ...]:
+        if node is None:
+            return ()
+        return tuple(
+            ast.CfgPredicate(
+                loc=self.loc(pred),
+                key=self._field_text(pred, "key"),
+                value=self._field_text(pred, "value"),
+            )
+            for attr in node.named_children
+            if attr.type == "cfg_attribute"
+            for pred in attr.children_by_field_name("predicate")
         )
 
     def build_expr(self, node: tree_sitter.Node) -> ast.ExprNode:
@@ -516,9 +540,7 @@ class Builder:
                 return desugar_fmt(loc, pieces, args)
             case "include_str_expr":
                 path_str = decode_string(self._field_text(node, "path"), loc)
-                return ast.LiteralExpr(
-                    loc=loc, value=load_included_str(self.file, path_str, loc)
-                )
+                return ast.IncludeStrExpr(loc=loc, path=path_str)
             case "index_expr":
                 return ast.IndexExpr(
                     loc=loc,
@@ -890,7 +912,9 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
         arguments=tuple(ast.IdType(loc=f.loc, name=f.name) for f in formals),
     )
     if trait_name == "Eq":
-        return ast.Impl(loc=loc, formals=formals, type=target, trait=trait_type)
+        return ast.Impl(
+            loc=loc, formals=formals, type=target, trait=trait_type, cfgs=data.cfgs
+        )
 
     def eq_expr(left: ast.ExprNode, right: ast.ExprNode) -> ast.ExprNode:
         return ast.StaticMethodCallExpr(
@@ -982,29 +1006,13 @@ def desugar_derive(data: ast.Data, trait_name: str, loc: source.Loc) -> ast.Impl
         body=body,
     )
     return ast.Impl(
-        loc=loc, formals=formals, type=target, trait=trait_type, defs=(eq_def,)
+        loc=loc,
+        formals=formals,
+        type=target,
+        trait=trait_type,
+        defs=(eq_def,),
+        cfgs=data.cfgs,
     )
-
-
-def load_included_str(file: source.File, path_str: str, loc: source.Loc) -> str:
-    rel = Path(path_str)
-    if not path_str or rel.is_absolute():
-        raise UserError(
-            loc,
-            "include-failed",
-            f"include_str path must be relative to the source file: {path_str!r}",
-        )
-    target = file.path.parent / rel
-    try:
-        return target.read_bytes().decode("utf-8")
-    except OSError as error:
-        raise UserError(
-            loc, "include-failed", f"cannot read {target}: {error.strerror or error}"
-        ) from None
-    except UnicodeDecodeError as error:
-        raise UserError(
-            loc, "include-failed", f"{target} is not valid UTF-8: {error.reason}"
-        ) from None
 
 
 #

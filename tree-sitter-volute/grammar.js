@@ -19,15 +19,11 @@ export default grammar({
     // A def's `params` is the self or the plain list itself.
     inline: $ => [$.param_list],
 
-    // None: the parse table is deterministic, and nothing declares a
-    // precedence. The shape of the rules settles every choice.
-    conflicts: _ => [],
-
     // Formers delimit definitions and expressions even without newlines.
     reserved: {
         global: _ => [
             "struct", "enum", "self", "trait", "impl", "for", "def", "noa", "var",
-            "export", "import", "derive", "fmt", "include_str",
+            "export", "import", "derive", "cfg", "fmt", "include_str",
             "match", "with", "and", "or",
             "if", "then", "else", "true", "false", "extern", "intrinsic", "from",
             "while", "do", "loop", "break", "continue",
@@ -59,6 +55,7 @@ export default grammar({
         // `import { geo.points { Point } }` reads geo/points.volute.
         import: $ => seq("import", "{", repeat(field("group", $.import_group)), "}"),
         import_group: $ => seq(
+            optional(field("cfg", $.cfg_list)),
             field("module", $.module_path),
             "{",
             comma(field("name", $.tid)),
@@ -80,12 +77,29 @@ export default grammar({
             ")",
         ),
 
+        // `cfg(host = browser, arch = wasm32)` selects a definition for matching builds.
+        cfg_list: $ => repeat1($.cfg_attribute),
+
+        cfg_attribute: $ => seq(
+            "cfg",
+            "(",
+            comma1(field("predicate", $.cfg_predicate)),
+            ")",
+        ),
+
+        cfg_predicate: $ => seq(
+            field("key", $.lid),
+            "=",
+            field("value", $.lid),
+        ),
+
         // A struct is its fields, in braces like a record type:
         // `struct Vec2 { x: Float32, y: Float32 }`, optionally followed by
         // its inherent methods. One with no fields has no braces: `struct Marker`.
         // An opaque host handle has no fields or type parameters:
         // `struct extern GpuBuffer`.
         struct: $ => seq(
+            optional(field("cfg", $.cfg_list)),
             repeat(field("attribute", $.attribute)),
             "struct",
             choice(
@@ -102,6 +116,7 @@ export default grammar({
         // `enum Color | Red | Green | Rgb { r: UInt8, g: UInt8, b: UInt8 }`,
         // optionally followed by its inherent methods.
         enum: $ => seq(
+            optional(field("cfg", $.cfg_list)),
             repeat(field("attribute", $.attribute)),
             "enum",
             field("name", $.tid),
@@ -123,6 +138,7 @@ export default grammar({
         // serves every impl, which cannot replace it. A trait with no
         // methods has no `=` either: `trait Any`.
         trait: $ => seq(
+            optional(field("cfg", $.cfg_list)),
             "trait",
             field("name", $.tid),
             optional(field("formals", $.formal_list)),
@@ -136,6 +152,7 @@ export default grammar({
         // is defined here, imported from the host as an `extern def`, or bound
         // to a compiler intrinsic as an `intrinsic def`.
         impl: $ => seq(
+            optional(field("cfg", $.cfg_list)),
             optional(seq("for", field("formals", $.formal_list))),
             "impl",
             field("type", $.type),
@@ -158,7 +175,11 @@ export default grammar({
             optional(seq("->", field("return_type", $.type))),
         ),
 
-        def: $ => seq($._signature, "=", field("body", $._expr)),
+        def: $ => seq(
+            $._signature,
+            "=",
+            field("body", $._expr),
+        ),
 
         // Required of each impl of the trait that declares it.
         abstract_def: $ => $._signature,

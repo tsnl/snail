@@ -319,6 +319,35 @@ operator operand or receiver.
 
 ## Externs and host interop
 
+Use prefix `cfg(...)` attributes before a top-level `struct`, `enum`, `trait`,
+`impl`, or `import` group to select definitions for a build. `host` comes from
+`--target` (`nodejs` or `browser`), and `arch` comes from `--arch` (`wasm32` or
+`wasm64`). The defaults are `nodejs` and `wasm32`. Comma-separated predicates
+(and multiple stacked `cfg(...)` attributes) must all match. To gate individual
+methods on a type, place them in a `cfg(...) impl` block:
+
+```volute
+struct Clock
+
+cfg(host = browser)
+impl Clock =
+  extern def now() noa -> Float64 from "performance_now"
+
+cfg(host = nodejs)
+impl Clock =
+  extern def now() noa -> Float64 from "node_now"
+```
+
+Place `cfg(...)` directly before each top-level declaration (and before
+`derive(...)` on a `struct` or `enum`). A guard on a `struct` or `enum` also
+covers its inline methods and derived impls. The parser parses every alternative
+into the AST, and elaboration validates every `cfg(...)` predicate before
+filtering and dropping modules unreachable through active imports. An inactive
+declaration can mention a type specific to another host or use `include_str` on
+a file absent from this build, and an inactive `cfg(...)` import group can name
+a module absent from disk or containing host-specific code. The usual
+duplicate-name and impl coherence rules apply to the active declarations.
+
 Runtime-provided functions are declared as `extern def` inside a `struct` or
 non-generic `impl` and can satisfy trait requirements:
 
