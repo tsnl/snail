@@ -469,6 +469,26 @@ class FormatterTests(unittest.TestCase):
             check_ast=False,
         )
 
+    def test_parameterized_traits_and_defaults_formatting(self) -> None:
+        self.assert_formats(
+            """
+            trait Convert< To > =
+              def convert(self) -> To
+            trait Combine<Rhs: PartialEq=Self,Out=Self>: Convert<Out> =
+              def combine(self, other: Rhs) -> Out
+            struct Pair<A,B=A>{a:A,b:B}
+            """,
+            """
+            trait Convert<To> =
+              def convert(self) -> To
+
+            trait Combine<Rhs: PartialEq = Self, Out = Self>: Convert<Out> =
+              def combine(self, other: Rhs) -> Out
+
+            struct Pair<A, B = A> { a: A, b: B }
+            """,
+        )
+
     def assert_formats(
         self, raw: str, expected: str, *, check_ast: bool = True
     ) -> None:

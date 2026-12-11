@@ -846,6 +846,32 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(expect(ptr_impl, ast.Impl).defs[0].is_intrinsic)
         self.assertEqual(expect(ptr_impl, ast.Impl).defs[0].link_name, "id")
 
+    def test_parameterized_traits_and_default_type_params(self) -> None:
+        file = parse_text(
+            textwrap.dedent("""\
+            trait Convert<To> =
+              def convert(self) -> To
+            trait Mul<Rhs = Self, Out = Self>: Convert<Out> =
+              def mul(self, other: Rhs) -> Out
+            struct Pair<A, B = A> { a: A, b: B }
+            """)
+        )
+        conv, mul, pair = file.definitions
+        conv_tr = expect(conv, ast.Trait)
+        self.assertEqual(tuple(f.name for f in conv_tr.formals), ("To",))
+        self.assertIsNone(conv_tr.formals[0].default)
+
+        mul_tr = expect(mul, ast.Trait)
+        self.assertEqual(tuple(f.name for f in mul_tr.formals), ("Rhs", "Out"))
+        self.assertEqual(expect(mul_tr.formals[0].default, ast.IdType).name, "Self")
+        self.assertEqual(expect(mul_tr.formals[1].default, ast.IdType).name, "Self")
+        self.assertEqual(expect(mul_tr.supers[0], ast.IdType).name, "Convert")
+
+        pair_data = expect(pair, ast.Data)
+        self.assertEqual(tuple(f.name for f in pair_data.formals), ("A", "B"))
+        self.assertIsNone(pair_data.formals[0].default)
+        self.assertEqual(expect(pair_data.formals[1].default, ast.IdType).name, "A")
+
 
 #
 # Test helpers

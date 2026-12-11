@@ -2718,6 +2718,245 @@ class BackendTests(unittest.TestCase):
             )
         self.assertEqual(raised.exception.id, "duplicate-name")
 
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_parameterized_traits_and_defaults(self) -> None:
+        convert_decls = textwrap.dedent("""\
+            trait Convert<To> =
+              def convert(self) -> To
+            impl Int32: Convert<Float32> =
+              def convert(self) -> Float32 = Float32(self)
+            impl Int32: Convert<Text> =
+              def convert(self) -> Text = fmt("int({})", self)
+            impl Int32: Convert<Int64> =
+              def convert(self) -> Int64 = Int64(self)
+            struct Helpers
+              def convert_via<A, B: Convert<A>>(b: B) -> A = b.convert()
+            """)
+        with self.subTest("parameterized_dispatch_and_bound_inference"):
+            body = textwrap.dedent("""\
+                var f1 = Convert<Float32>::convert(7);
+                var f2: Float32 = Convert::convert(8);
+                var t1: Text = (9).convert();
+                var t2: Text = Convert<Text>::convert(10);
+                var p = &11;
+                var f3: Float32 = p.convert();
+                var c_txt: Text = Helpers::convert_via(12);
+                show(fmt("{} {} {} {} {} {}", f1, f2, t1, t2, f3, c_txt))
+                """)
+            self.assertEqual(
+                run(main_program(body, convert_decls)),
+                "7 8 int(9) int(10) 11 int(12)\n",
+            )
+
+        combine_decls = textwrap.dedent("""\
+            trait Combine<Rhs = Self, Out = Self> =
+              def combine(self, other: Rhs) -> Out
+            struct Vec2 { x: Float32, y: Float32 }
+            impl Int32: Combine =
+              def combine(self, other: Int32) -> Int32 = self + other
+            impl Vec2: Combine<Float32> =
+              def combine(self, other: Float32) -> Vec2 =
+                Vec2 { x = self.x * other, y = self.y * other }
+            impl Vec2: Combine<Vec2, Float32> =
+              def combine(self, other: Vec2) -> Float32 =
+                self.x * other.x + self.y * other.y
+            struct Helpers
+              def double_combine<T: Combine>(x: T) -> T = x.combine(x)
+              def scale<T: Combine<Float32>>(x: T, s: Float32) -> T = x.combine(s)
+            """)
+        with self.subTest("trait_defaults_and_explicit_ufcs"):
+            body = textwrap.dedent("""\
+                var v = Vec2 { x = 2.0, y = 3.0 };
+                var scaled = v.combine(4.0);
+                var ufcs = Combine<Float32>::combine(v, 3.0);
+                var dot = Combine<Vec2, Float32>::combine(v, Vec2 { x = 5.0, y = 6.0 });
+                var dc = Helpers::double_combine(21);
+                var sc = Helpers::scale(v, 2.0);
+                show(fmt("{} {} {} {} {} {} {} {}", scaled.x, scaled.y, ufcs.x, ufcs.y, dot, dc, sc.x, sc.y))
+                """)
+            self.assertEqual(
+                run(main_program(body, combine_decls)),
+                "8 12 6 9 28 42 4 6\n",
+            )
+
+        super_decls = textwrap.dedent("""\
+            trait Base<T> =
+              def base(self) -> T
+            trait Child<U>: Base<Option<U>> =
+              def peek(self) -> Option<U> = self.base()
+            struct Holder<T> { value: T }
+            for<T>
+            impl Holder<T>: Base<Option<T>> =
+              def base(self) -> Option<T> = Option::Some { value = self.value }
+            for<T>
+            impl Holder<T>: Child<T>
+            struct Helpers
+              def via_child<U, S: Child<U>>(s: S) -> Option<U> = s.peek()
+              def via_base<U, S: Child<U>>(s: S) -> Option<U> = s.base()
+              def forward_child<V, R: Child<V>>(r: R) -> Option<V> = Helpers::via_child(r)
+            """)
+        with self.subTest("parameterized_supertraits"):
+            body = textwrap.dedent("""\
+                var h = Holder { value = 99 };
+                var r1 = match Helpers::via_child(h) with | Option::Some { value } -> value | Option::None -> 0;
+                var r2 = match Helpers::forward_child(h) with | Option::Some { value } -> value | Option::None -> 0;
+                var r3 = match Helpers::via_base(h) with | Option::Some { value } -> value | Option::None -> 0;
+                show(fmt("{} {} {}", r1, r2, r3))
+                """)
+            self.assertEqual(run(main_program(body, super_decls)), "99 99 99\n")
+
+        # Regression: impl bound referencing an already-bound impl parameter
+        # (`for<A: Add, B: Convert<A>> impl Holder<A>: Feed<B>`).
+        feed_decls = convert_decls + textwrap.dedent("""\
+                trait Feed<T> =
+                  def feed(self, item: T) -> Int64
+                struct Holder<A> { acc: A }
+                for<A: Add, B: Convert<A>>
+                impl Holder<A>: Feed<B> =
+                  def feed(self, item: B) -> Int64 =
+                    var _ = self.acc + item.convert();
+                    42
+                """)
+        with self.subTest("cross_formal_impl_bound"):
+            body = textwrap.dedent("""\
+                var h = Holder<Int64> { acc = 10 };
+                var n: Int32 = 5;
+                show(h.feed(n))
+                """)
+            self.assertEqual(run(main_program(body, feed_decls)), "42\n")
+
+        # Regression: expected type propagates to RHS of `1 + (if c then 2 else 3)` and `break`.
+        with self.subTest("literal_and_expected_type_propagation"):
+            body = textwrap.dedent("""\
+                var c = true;
+                var x: Int64 = 1 + (if c then 2 else 3);
+                var brk = 0;
+                loop (var _ = 1 + (break); brk <- 1);
+                show(fmt("{} {}", x, brk))
+                """)
+            self.assertEqual(run(main_program(body)), "3 0\n")
+
+    def test_parameterized_trait_diagnostics_and_orphan_rule(self) -> None:
+        cases = (
+            (
+                "trait C<T> = def get(self) -> T\n"
+                "impl Int32: C<Int32> = def get(self) -> Int32 = 1\n"
+                "impl Int32: C<Bool> = def get(self) -> Bool = true\n"
+                "struct Main def main() = var x = (1).get(); ()",
+                "ambiguous-method",
+            ),
+            (
+                "trait C<T> = def get(self) -> T\n"
+                "for<T> impl Int32: C<T> = def get(self) -> T = loop ()\n"
+                "impl Int32: C<Int32> = def get(self) -> Int32 = 1\n"
+                "struct Main def main() = ()",
+                "overlapping-impls",
+            ),
+            (
+                "trait T<A = Int32, B> struct Main def main() = ()",
+                "default-type-parameter",
+            ),
+            (
+                "struct S<T = Int32> { x: T } struct Main def main() = ()",
+                "default-type-parameter",
+            ),
+            (
+                "struct Main def f<T = Int32>(x: T) = () def main() = ()",
+                "default-type-parameter",
+            ),
+            (
+                "struct Box<T> { x: T } for<T = Int32> impl Box<T> = def f(self) = () struct Main def main() = ()",
+                "default-type-parameter",
+            ),
+            (
+                "trait A<T>: B<T> trait B<T>: A<T> struct Main def main() = ()",
+                "bound-cycle",
+            ),
+            (
+                "trait A<T> trait B<T>: A<Option<T>> struct S impl S: B<Int32> struct Main def main() = ()",
+                "unsatisfied-bound",
+            ),
+            (
+                "trait C<T> = def get(self) -> T\n"
+                "impl Int32: C<Int32, Int32> = def get(self) -> Int32 = 1\n"
+                "struct Main def main() = ()",
+                "type-argument-count",
+            ),
+            (
+                "trait C<T> = def get(self) -> T\n"
+                "impl Int32: C<Int32> = def get(self) -> Bool = true\n"
+                "struct Main def main() = ()",
+                "signature-mismatch",
+            ),
+            # Explicit `Combine<Float32>::combine` fills `Out = Self` consistently with `T: Combine<Float32>`.
+            (
+                "trait Combine<Rhs = Self, Out = Self> = def combine(self, r: Rhs) -> Out\n"
+                "struct M impl M: Combine<Float32, Float64> = def combine(self, r: Float32) -> Float64 = 1.0\n"
+                "struct Main def main() = var _ = Combine<Float32>::combine(M {}, 2.0); ()",
+                "unsatisfied-bound",
+            ),
+        )
+        for text, expected_id in cases:
+            with self.subTest(expected_id=expected_id, text=text):
+                with self.assertRaises(UserError) as raised:
+                    compile_text(text)
+                self.assertEqual(raised.exception.id, expected_id)
+
+        # Depth-limit error reports depth limit rather than printing a huge nested type cycle.
+        with self.assertRaises(UserError) as depth_err:
+            compile_text(
+                "trait R<T> struct W<T> { x: T } for<A, B: R<W<B>>> impl A: R<B> "
+                "struct Main def f<X: R<Int32>>(x: X) = () def main() = Main::f(1)"
+            )
+        self.assertEqual(depth_err.exception.id, "bound-cycle")
+        self.assertIn("depth limit", depth_err.exception.message)
+
+        # Orphan rule (RFC 1023): foreign trait with concrete foreign Self + local arg is allowed,
+        # while any type parameter before the local arg is rejected.
+        foreign_trait = (
+            "export { Foreign } trait Foreign<T> = def tag(self, x: T) -> Int32"
+        )
+        ok_files = {
+            "src/ext.volute": foreign_trait,
+            "app/main.volute": """
+                import { ext { Foreign } }
+                struct Local { n: Int32 }
+                impl Int32: Foreign<Local> =
+                  def tag(self, x: Local) -> Int32 = self + x.n
+                struct Main
+                  def main() = var _ = (1).tag(Local { n = 2 }); ()
+            """,
+        }
+        load_program(ok_files)
+
+        bad_orphan_mains = (
+            """
+                import { ext { Foreign } }
+                struct Local
+                for<T>
+                impl T: Foreign<Local> =
+                  def tag(self, x: Local) -> Int32 = 0
+                struct Main
+                  def main() = ()
+            """,
+            """
+                import { ext { Foreign } }
+                struct Local
+                for<T>
+                impl Option<T>: Foreign<Local> =
+                  def tag(self, x: Local) -> Int32 = 0
+                struct Main
+                  def main() = ()
+            """,
+        )
+        for bad_main in bad_orphan_mains:
+            with self.subTest(bad_main=bad_main):
+                with self.assertRaises(UserError) as raised:
+                    load_program(
+                        {"src/ext.volute": foreign_trait, "app/main.volute": bad_main}
+                    )
+                self.assertEqual(raised.exception.id, "orphan-impl")
+
 
 #
 # Test helpers

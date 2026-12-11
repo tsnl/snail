@@ -290,6 +290,7 @@ class Builder:
                     ast.Trait(
                         loc=loc,
                         name=self._field_text(node, "name"),
+                        formals=self._formals(node.child_by_field_name("formals")),
                         supers=tuple(
                             self.build_type(s)
                             for s in node.children_by_field_name("super")
@@ -689,6 +690,11 @@ class Builder:
                 name=self._field_text(f, "name"),
                 bounds=tuple(
                     self.build_type(b) for b in f.children_by_field_name("bound")
+                ),
+                default=(
+                    self.build_type(default_node)
+                    if (default_node := f.child_by_field_name("default")) is not None
+                    else None
                 ),
             )
             for f in node.children_by_field_name("formal")

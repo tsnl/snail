@@ -125,6 +125,7 @@ export default grammar({
         trait: $ => seq(
             "trait",
             field("name", $.tid),
+            optional(field("formals", $.formal_list)),
             optional(seq(":", sep1(field("super", $.type), "+"))),
             optional(seq("=", repeat1(field("body", choice($.def, $.abstract_def))))),
         ),
@@ -524,10 +525,11 @@ export default grammar({
         //
 
         formal_list: $ => seq("<", comma1(field("formal", $.formal)), ">"),
-        // `T: Show + Eq`: each bound is a trait T implements.
+        // `T: Show + Eq = Int32`: bounds and optional default type argument.
         formal: $ => seq(
             field("name", $.tid),
             optional(seq(":", sep1(field("bound", $.type), "+"))),
+            optional(seq("=", field("default", $.type))),
         ),
         type_argument_list: $ => seq("<", comma1(field("type", $.type)), ">"),
 
