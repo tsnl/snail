@@ -19,6 +19,10 @@ archived at `tsnl/bitwise`). `main-v1` of `tsnl/esker` is a good example of the 
 -   One question to a pass. A pass builds a tree that states its answer, and the next pass reads it there.
     Compute nothing to throw it away, and work nothing out twice: a decision belongs in the earliest tree that has
     the facts for it.
+-   Keep pass boundaries airtight. A pass reads only the output of the pass immediately before it and never
+    reaches back into an earlier representation or forward into a later one. Copy a small helper or data
+    definition across a boundary rather than leaking imports across stages; a dedicated cleanup pass can
+    deduplicate or factor out shared vocabulary later.
 
 -   Parse, don't validate. Do not write passes that only check.
     Most checks in a compiler come from what a later step needs, so make the check where that fact is worked out
