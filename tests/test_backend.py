@@ -3078,6 +3078,111 @@ class BackendTests(unittest.TestCase):
             "4 6 4 6 6 9 23\n8 18 12 23 17 36 4 0.5 -1\n",
         )
 
+    @unittest.skipUnless(HAS_TOOLS, "Binaryen and Node are required")
+    def test_prefix_cfg_selection_and_validation(self) -> None:
+        declarations = textwrap.dedent("""\
+            cfg(host = nodejs)
+            derive(PartialEq)
+            struct HostTag { code: Int32 }
+
+            cfg(host = nodejs, arch = wasm32)
+            impl HostTag =
+              def bits() -> Int32 = 32
+
+            cfg(host = nodejs, arch = wasm64)
+            impl HostTag =
+              def bits() -> Int32 = 64
+
+            cfg(host = browser)
+            struct HostTag { missing: NoSuchType }
+              def absent() -> Text = include_str("does_not_exist.wgsl")
+
+            struct Clock
+
+            cfg(host = nodejs, arch = wasm32)
+            impl Clock =
+              def kind() -> Text = "node32"
+
+            cfg(host = nodejs, arch = wasm64)
+            impl Clock =
+              def kind() -> Text = "node64"
+
+            cfg(host = browser)
+            impl Clock =
+              extern def kind() -> Text from "browser_kind"
+            """)
+        body = 'var t = HostTag { code = 7 }; show(fmt("{} {} {}", t == t, HostTag::bits(), Clock::kind()))'
+        self.assertEqual(
+            run(main_program(body, declarations), "wasm32"), "true 32 node32\n"
+        )
+        self.assertEqual(
+            run(main_program(body, declarations), "wasm64"), "true 64 node64\n"
+        )
+
+        # Browser config selects the browser extern link name.
+        browser_src = main_program(
+            "show(Clock::kind())",
+            textwrap.dedent("""\
+                struct Clock
+                cfg(host = nodejs)
+                impl Clock =
+                  extern def kind() -> Text from "node_kind"
+                cfg(host = browser)
+                impl Clock =
+                  extern def kind() -> Text from "browser_kind"
+            """),
+        )
+        parsed = parser.Parser().program_from_file("main", parse(browser_src))
+        browser_wasm = wasm.emit(
+            mir.lower(tir.elaborate(parsed, "Main", vocab.BuildConfig(host="browser")))
+        )
+        self.assertIn(b"browser_kind", browser_wasm)
+        self.assertNotIn(b"node_kind", browser_wasm)
+
+        # Inactive cfg-gated imports can name modules absent from disk or with host-only errors.
+        load_program(
+            {
+                "app/main.volute": """
+                    import {
+                      cfg(host = browser)
+                      web.dom { Canvas }
+                    }
+                    struct Main
+                      def main() = ()
+                """
+            }
+        )
+        load_program(
+            {
+                "src/web/dom.volute": """
+                    export { Canvas }
+                    struct Canvas { bad: DoesNotExist }
+                """,
+                "app/main.volute": """
+                    import {
+                      cfg(host = browser)
+                      web.dom { Canvas }
+                    }
+                    struct Main
+                      def main() = ()
+                """,
+            }
+        )
+
+        # Invalid cfg predicates are rejected on declarations and imports.
+        invalid_cases = (
+            "cfg(os = linux) struct S struct Main def main() = ()",
+            "cfg(host = deno) struct S struct Main def main() = ()",
+            "cfg(arch = arm64) struct S struct Main def main() = ()",
+            "cfg(host = browser) cfg(arch = bad) impl Int32 = def f(self) = () struct Main def main() = ()",
+            "import { cfg(host = bad) foo { Bar } } struct Main def main() = ()",
+        )
+        for bad in invalid_cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(UserError) as raised:
+                    compile_text(bad)
+                self.assertEqual(raised.exception.id, "invalid-cfg")
+
 
 #
 # Test helpers
@@ -3196,7 +3301,9 @@ def main_program(body: str, declarations: str = "") -> str:
 
 def compile_text(text: str, arch: vocab.Arch = "wasm32") -> bytes:
     parsed = parser.Parser().program_from_file("main", parse(text))
-    return wasm.emit(mir.lower(tir.elaborate(parsed, "Main", arch)))
+    return wasm.emit(
+        mir.lower(tir.elaborate(parsed, "Main", vocab.BuildConfig(arch=arch)))
+    )
 
 
 def load_program(files: dict[str, str], entry: str = "app/main.volute") -> bytes:

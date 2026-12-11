@@ -920,6 +920,73 @@
     }
   },
   {
+    "type": "cfg_attribute",
+    "named": true,
+    "fields": {
+      "predicate": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "cfg_predicate",
+            "named": true
+          }
+        ]
+      },
+      "trailing_comma": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": ",",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "cfg_list",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "cfg_attribute",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "cfg_predicate",
+    "named": true,
+    "fields": {
+      "key": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "lid",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "lid",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "const",
     "named": true,
     "fields": {
@@ -1373,6 +1440,16 @@
         "types": [
           {
             "type": "enum_case",
+            "named": true
+          }
+        ]
+      },
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg_list",
             "named": true
           }
         ]
@@ -2204,6 +2281,16 @@
     "type": "impl",
     "named": true,
     "fields": {
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg_list",
+            "named": true
+          }
+        ]
+      },
       "def_list": {
         "multiple": true,
         "required": false,
@@ -2274,6 +2361,16 @@
     "type": "import_group",
     "named": true,
     "fields": {
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg_list",
+            "named": true
+          }
+        ]
+      },
       "module": {
         "multiple": false,
         "required": true,
@@ -3807,6 +3904,16 @@
           }
         ]
       },
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg_list",
+            "named": true
+          }
+        ]
+      },
       "def_list": {
         "multiple": true,
         "required": false,
@@ -3927,6 +4034,16 @@
           },
           {
             "type": "def",
+            "named": true
+          }
+        ]
+      },
+      "cfg": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "cfg_list",
             "named": true
           }
         ]
@@ -4698,6 +4815,10 @@
   {
     "type": "break_expr",
     "named": true
+  },
+  {
+    "type": "cfg",
+    "named": false
   },
   {
     "type": "comment",

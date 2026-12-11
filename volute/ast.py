@@ -21,6 +21,7 @@ __all__ = [
     "AssignExpr",
     "BindPattern",
     "BuildExpr",
+    "CfgPredicate",
     "ConversionExpr",
     "Data",
     "DataCase",
@@ -37,6 +38,7 @@ __all__ = [
     "IdType",
     "Impl",
     "Import",
+    "IncludeStrExpr",
     "IndexExpr",
     "JumpExpr",
     "LidExpr",
@@ -95,10 +97,18 @@ class Export:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CfgPredicate:
+    loc: Loc
+    key: str
+    value: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class Import:
     loc: Loc
     module: str
     names: tuple[str, ...] = ()
+    cfgs: tuple[CfgPredicate, ...] = ()
 
 
 #
@@ -119,6 +129,7 @@ class Data:
     formals: tuple[Formal, ...] = ()
     is_extern: bool = False
     cases: tuple[DataCase, ...] = ()
+    cfgs: tuple[CfgPredicate, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -135,6 +146,7 @@ class Trait:
     formals: tuple[Formal, ...] = ()
     supers: tuple[TypeNode, ...] = ()
     body: tuple[Def, ...] = ()
+    cfgs: tuple[CfgPredicate, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -144,6 +156,7 @@ class Impl:
     type: TypeNode
     trait: TypeNode | None = None
     defs: tuple[Def, ...] = ()
+    cfgs: tuple[CfgPredicate, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -190,6 +203,12 @@ type LiteralValue = bool | int | float | str | None
 class LiteralExpr:
     loc: Loc
     value: LiteralValue
+
+
+@dataclass(frozen=True, kw_only=True)
+class IncludeStrExpr:
+    loc: Loc
+    path: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -316,6 +335,7 @@ class StaticMethodCallExpr:
 
 type ExprNode = (
     LiteralExpr
+    | IncludeStrExpr
     | LidExpr
     | VarExpr
     | MatchExpr

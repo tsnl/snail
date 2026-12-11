@@ -109,22 +109,9 @@ class ParserTests(unittest.TestCase):
         pieces = expect(span_call.receiver, ast.ArrayExpr).elements
         self.assertEqual(expect(pieces[0], ast.LiteralExpr).value, "{a} ")
         self.assertEqual(expect(pieces[2], ast.LiteralExpr).value, "\n")
-        # `include_str` resolves its path relative to the source file into a string literal.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "shaders").mkdir()
-            (root / "shaders/tri.wgsl").write_text(
-                "@vertex fn main() {}", encoding="utf-8"
-            )
-            src = source.File(
-                root / "app.volute",
-                'impl A = def f() = include_str("shaders/tri.wgsl")',
-            )
-            parsed = parser.parse(src)
-            body = expect(parsed.definitions[0], ast.Impl).defs[0].body
-            self.assertEqual(
-                expect(body, ast.LiteralExpr).value, "@vertex fn main() {}"
-            )
+        # `include_str` parses cleanly into `IncludeStrExpr` without touching disk during parse.
+        inc = expression('include_str("shaders/tri.wgsl")', ast.IncludeStrExpr)
+        self.assertEqual(inc.path, "shaders/tri.wgsl")
         for bad in ("include_str()", "include_str(x)", 'include_str("a", "b")'):
             with self.subTest(bad=bad), self.assertRaises(UserError):
                 parse_text(f"impl A = def f() = {bad}")
@@ -871,6 +858,46 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(tuple(f.name for f in pair_data.formals), ("A", "B"))
         self.assertIsNone(pair_data.formals[0].default)
         self.assertEqual(expect(pair_data.formals[1].default, ast.IdType).name, "A")
+
+    def test_prefix_cfg_attributes(self) -> None:
+        file = parse_text(
+            textwrap.dedent("""\
+            import {
+              cfg(host = browser)
+              web.dom { Canvas }
+            }
+
+            cfg(host = browser)
+            derive(PartialEq)
+            struct S { x: Int32 }
+              def bits() -> Int32 = 32
+
+            cfg(host = nodejs, arch = wasm64)
+            impl S =
+              def bits() -> Int32 = 64
+            """)
+        )
+        self.assertEqual(
+            tuple((p.key, p.value) for p in file.imports[0].cfgs),
+            (("host", "browser"),),
+        )
+        s_data, s_impl, s_derive, extra_impl = file.definitions
+        self.assertEqual(
+            tuple((p.key, p.value) for p in expect(s_data, ast.Data).cfgs),
+            (("host", "browser"),),
+        )
+        self.assertEqual(
+            tuple((p.key, p.value) for p in expect(s_impl, ast.Impl).cfgs),
+            (("host", "browser"),),
+        )
+        self.assertEqual(
+            tuple((p.key, p.value) for p in expect(s_derive, ast.Impl).cfgs),
+            (("host", "browser"),),
+        )
+        self.assertEqual(
+            tuple((p.key, p.value) for p in expect(extra_impl, ast.Impl).cfgs),
+            (("host", "nodejs"), ("arch", "wasm64")),
+        )
 
 
 #

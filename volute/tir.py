@@ -11,11 +11,12 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import count
+from pathlib import Path
 from typing import Literal
 
 from . import ast, vocab
 from .excepts import InternalError, UserError
-from .source import Loc
+from .source import File, Loc
 
 __all__ = [
     "BOOL",
@@ -98,9 +99,14 @@ __all__ = [
 #
 
 
-def elaborate(program: ast.Program, entry: str, arch: vocab.Arch = "wasm32") -> Program:
+def elaborate(
+    program: ast.Program,
+    entry: str,
+    config: vocab.BuildConfig = vocab.DEFAULT_CONFIG,
+) -> Program:
     """Elaborate `program` into a fully typed, resolved `tir.Program`."""
-    el = Elaborator(program, arch)
+    selected = select_program(program, config)
+    el = Elaborator(selected, config.arch)
     el.declare_modules()
     el.declare_headers()
     el.declare_impls()
@@ -109,7 +115,7 @@ def elaborate(program: ast.Program, entry: str, arch: vocab.Arch = "wasm32") -> 
     main = el.resolve_entry(entry)
     return Program(
         entry=main,
-        arch=arch,
+        arch=config.arch,
         impls_by_trait={tr: tuple(xs) for tr, xs in el.impls_by_trait.items()},
         arc_impl=el.arc_impl(),
     )
@@ -2009,6 +2015,10 @@ class BodyElaborator:
         match node:
             case ast.LiteralExpr(value=value):
                 return self.literal(value, expected, node.loc)
+            case ast.IncludeStrExpr(path=path):
+                return self.text_const(
+                    load_included_str(node.loc.source, path, node.loc)
+                )
             case ast.LidExpr(name=name):
                 return self.lookup_value(name, node.loc)
             case ast.VarExpr():
@@ -3613,3 +3623,91 @@ def check_type_name(name: str, loc: Loc) -> None:
 
 def returns_extern_struct(type_: Type) -> bool:
     return is_extern_struct(type_) or extern_option_inner(type_) is not None
+
+
+def cfg_matches(cfgs: tuple[ast.CfgPredicate, ...], config: vocab.BuildConfig) -> bool:
+    """Validate every predicate in `cfgs` and return whether all match `config`."""
+    matched = True
+    for pred in cfgs:
+        match pred.key:
+            case "host":
+                if pred.value not in vocab.TARGETS:
+                    valid = ", ".join(vocab.TARGETS)
+                    raise UserError(
+                        pred.loc,
+                        "invalid-cfg",
+                        f"unknown cfg host {pred.value!r}; expected one of: {valid}",
+                    )
+                if pred.value != config.host:
+                    matched = False
+            case "arch":
+                if pred.value not in vocab.ARCHES:
+                    valid = ", ".join(vocab.ARCHES)
+                    raise UserError(
+                        pred.loc,
+                        "invalid-cfg",
+                        f"unknown cfg arch {pred.value!r}; expected one of: {valid}",
+                    )
+                if pred.value != config.arch:
+                    matched = False
+            case _:
+                raise UserError(
+                    pred.loc,
+                    "invalid-cfg",
+                    f"unknown cfg key {pred.key!r}; expected 'host' or 'arch'",
+                )
+    return matched
+
+
+def select_program(program: ast.Program, config: vocab.BuildConfig) -> ast.Program:
+    """Validate all `cfg(...)` predicates, filter items/imports, and drop unreachable modules."""
+    filtered = {
+        name: replace(
+            file,
+            imports=tuple(imp for imp in file.imports if cfg_matches(imp.cfgs, config)),
+            definitions=tuple(
+                defn for defn in file.definitions if cfg_matches(defn.cfgs, config)
+            ),
+        )
+        for name, file in program.modules.items()
+    }
+    reachable: set[str] = {
+        program.entry,
+        *(
+            name
+            for name in filtered
+            if name == "prelude" or name.startswith("prelude.")
+        ),
+    }
+    queue = list(reachable)
+    while queue:
+        cur = queue.pop()
+        for imp in filtered[cur].imports:
+            if imp.module in filtered and imp.module not in reachable:
+                reachable.add(imp.module)
+                queue.append(imp.module)
+    return ast.Program(
+        program.entry,
+        {name: file for name, file in filtered.items() if name in reachable},
+    )
+
+
+def load_included_str(file: File, path_str: str, loc: Loc) -> str:
+    rel = Path(path_str)
+    if not path_str or rel.is_absolute():
+        raise UserError(
+            loc,
+            "include-failed",
+            f"include_str path must be relative to the source file: {path_str!r}",
+        )
+    target = file.path.parent / rel
+    try:
+        return target.read_bytes().decode("utf-8")
+    except OSError as error:
+        raise UserError(
+            loc, "include-failed", f"cannot read {target}: {error.strerror or error}"
+        ) from None
+    except UnicodeDecodeError as error:
+        raise UserError(
+            loc, "include-failed", f"{target} is not valid UTF-8: {error.reason}"
+        ) from None
