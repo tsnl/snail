@@ -160,10 +160,11 @@ class Formatter:
         return f"derive{listed('(', traits, ')', trailing)}\n"
 
     def format_trait(self, node: tree_sitter.Node) -> str:
+        formals = self.format_formals(node.child_by_field_name("formals"))
         supers = " + ".join(
             self.format_type(s) for s in node.children_by_field_name("super")
         )
-        head = f"trait {self.field_text(node, 'name')}" + (
+        head = f"trait {self.field_text(node, 'name')}{formals}" + (
             f": {supers}" if supers else ""
         )
         body = node.children_by_field_name("body")
@@ -230,7 +231,11 @@ class Formatter:
         bounds = " + ".join(
             self.format_type(b) for b in node.children_by_field_name("bound")
         )
-        return f"{name}: {bounds}" if bounds else name
+        default_node = node.child_by_field_name("default")
+        result = f"{name}: {bounds}" if bounds else name
+        if default_node is not None:
+            result += f" = {self.format_type(default_node)}"
+        return result
 
     def format_param(self, node: tree_sitter.Node) -> str:
         return (

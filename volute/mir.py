@@ -474,7 +474,12 @@ class Spec:
 
     @property
     def name(self) -> str:
-        via = f" as {self.impl.trait.qualified}" if self.impl.trait is not None else ""
+        if self.impl.trait is not None:
+            impl_env = dict(zip(self.impl.formals, self.impl_args, strict=True))
+            trait_ref = tir.substitute_trait(self.impl.trait, impl_env)
+            via = f" as {tir.describe_trait(trait_ref, qualified=True)}"
+        else:
+            via = ""
         spelled = ", ".join(tir.describe(a, qualified=True) for a in self.method_args)
         suffix = f"<{spelled}>" if self.method_args else ""
         return (
@@ -720,8 +725,11 @@ class Lowerer:
             }
         else:
             assert spec.impl.trait is not None
+            impl_env = dict(zip(spec.impl.formals, spec.impl_args, strict=True))
+            trait_ref = tir.substitute_trait(spec.impl.trait, impl_env)
             env = {
-                spec.impl.trait.self_param: spec.receiver,
+                trait_ref.decl.self_param: spec.receiver,
+                **dict(zip(trait_ref.decl.formals, trait_ref.args, strict=True)),
                 **dict(zip(method.formals, spec.method_args, strict=True)),
             }
 
@@ -1439,10 +1447,13 @@ class FnLowerer:
             method = node.method
         else:
             receiver_ty = self.sub(node.receiver_type)
+            trait_ref = tir.substitute_trait(node.trait, self.env)
             impl, impl_args = tir.resolve_trait_impl(
-                self.lowerer.program.impls_by_trait, node.trait, receiver_ty
+                self.lowerer.program.impls_by_trait, trait_ref, receiver_ty
             )
-            method = impl.methods.get(node.method) or node.trait.methods[node.method]
+            method = (
+                impl.methods.get(node.method) or trait_ref.decl.methods[node.method]
+            )
 
         match method.body:
             case tir.PrimUnary(op=op):

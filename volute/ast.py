@@ -132,6 +132,7 @@ class DataCase:
 class Trait:
     loc: Loc
     name: str
+    formals: tuple[Formal, ...] = ()
     supers: tuple[TypeNode, ...] = ()
     body: tuple[Def, ...] = ()
 
@@ -150,6 +151,7 @@ class Formal:
     loc: Loc
     name: str
     bounds: tuple[TypeNode, ...] = ()
+    default: TypeNode | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

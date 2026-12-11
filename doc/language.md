@@ -173,9 +173,14 @@ struct Counter { value: Int32 }
 ## Traits, generics, and `derive`
 
 A `trait` declares required methods (no body) and optional default methods (with
-a body, shared by all impls and not overridable). Traits may declare supertraits
-(`trait Eq: PartialEq`): implementing `Eq` requires `PartialEq`, and bounding by
-`Eq` provides `PartialEq`'s methods.
+a body, shared by all impls and not overridable). Traits may declare type
+parameters with optional trailing default type arguments (`trait Combine<Rhs = Self, Out = Self>`)
+and supertraits (`trait Eq: PartialEq`): implementing a trait requires its
+supertraits, and bounding by a trait provides its supertraits' methods. Default
+type arguments may reference `Self` and earlier type parameters of the same
+trait, and are filled uniformly in bounds, supertraits, impl headers, and
+explicit `Trait<Args>::method(...)` calls (omitting `<Args>` in
+`Trait::method(...)` infers them from the call).
 
 ```volute
 trait Named =
@@ -369,9 +374,11 @@ import {
 Exporting a struct, enum, or trait exports its bundle (the declaration and its
 associated impls). Inherent methods belong to their type; trait impls belong to
 their trait, so a trait's methods are in scope wherever the trait is imported.
-Every `impl` must be written in the module that declares either its type or its
-trait, ensuring every module sees a consistent set of impls. Method calls only
-consider impls in scope at the call site.
+Every inherent `impl` must be written in the module that declares its type.
+A trait `impl` must be written in the module that declares its trait, or else a
+local type must appear in the target type or trait arguments before any type
+parameter (the RFC 1023 orphan rule), ensuring every module sees a consistent
+set of impls. Method calls only consider impls in scope at the call site.
 
 ## Compiler passes and runtime
 

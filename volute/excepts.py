@@ -50,6 +50,7 @@ type DiagnosticId = Literal[
     "array-too-long",
     "bound-cycle",
     "cannot-infer",
+    "default-type-parameter",
     "duplicate-name",
     "extern-signature",
     "extern-struct-construction",
