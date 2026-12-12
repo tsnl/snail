@@ -546,7 +546,7 @@ class Lowerer:
             return ExternRef()
         if tir.extern_option_inner(ty) is not None:
             return ExternOptionRef(lay.case_offsets[1][0])
-        return ExternDirect(lay.scalar or "i64", prim=lay.prim)
+        return ExternDirect(lay.scalar or "ptr", prim=lay.prim)
 
     def _specialize(self, spec: Spec, export: str | None = None) -> None:
         count = self.method_counts.get(spec.method, 0)
@@ -655,7 +655,7 @@ class FnLowerer:
         return self.new_local(name, lay, "scalar" if lay.scalar is not None else "slot")
 
     def new_addr(self, name: str = "$addr") -> int:
-        return self.new_local(name, self.layout_of(tir.USIZE), "addr")
+        return self.new_local(name, Layout(PTR_SIZE, PTR_SIZE, "ptr"), "addr")
 
     def is_owning(self, lid: int) -> bool:
         decl = self.locals[lid]

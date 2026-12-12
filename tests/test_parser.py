@@ -697,7 +697,10 @@ class ParserTests(unittest.TestCase):
         entry_path = Path(result.stdout.strip())
         self.assertTrue(entry_path.is_file())
         self.assertIn("File(", entry_path.with_name("Main.ast").read_text())
-        self.assertIn("volute_run", entry_path.with_name("Main.c").read_text())
+        self.assertIn("volute_run", entry_path.with_name("Main.ll").read_text())
+        self.assertIn(
+            "volute_runtime.h", entry_path.with_name("Main_ffi.c").read_text()
+        )
         self.assertIn("volute_run", entry_path.with_name("Main.h").read_text())
 
     def test_cli_output_directories(self) -> None:
@@ -725,7 +728,7 @@ class ParserTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     out_dir = Path("build/volute") / f"example.part-{digest}-{entry}"
                     self.assertEqual(result.stdout.strip(), str(out_dir / entry))
-                    for suffix in (".ast", ".c", ".h"):
+                    for suffix in (".ast", ".ll", "_ffi.c", ".h"):
                         self.assertTrue((root / out_dir / f"{entry}{suffix}").is_file())
                     self.assertTrue((root / out_dir / "build.ninja").is_file())
 

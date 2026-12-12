@@ -1,122 +1,130 @@
 #include "volute_runtime.h"
 
-typedef struct VlBlock {
-    struct VlBlock *prev;
-    struct VlBlock *next;
+#include <float.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+_Static_assert(CHAR_BIT == 8 && sizeof(float) == 4 && sizeof(double) == 8 &&
+               FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53,
+               "Volute requires 8-bit bytes and IEEE binary32 and binary64");
+_Static_assert(sizeof(void *) == 8 && sizeof(size_t) == 8 &&
+               sizeof(uintptr_t) == 8 && sizeof(VoluteHostRef) == 16 &&
+               sizeof(VoluteSpan) == 24,
+               "Volute requires 64-bit pointers and matching C/LLVM ABI layouts");
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error Volute data uses little-endian byte order
+#endif
+
+typedef struct VoluteBlock {
+    struct VoluteBlock *prev;
+    struct VoluteBlock *next;
     void *raw;
-    uintptr_t data;
-    uintptr_t size;
+    void *data;
+    size_t size;
     const char *type_name;
-} VlBlock;
+} VoluteBlock;
 
-static VlBlock *vl_blocks = NULL;
+static VoluteBlock *volute_blocks = NULL;
 
-uintptr_t vl_alloc(uintptr_t size, uintptr_t align, const char *type_name) {
-    uintptr_t eff = align < _Alignof(VlBlock) ? _Alignof(VlBlock) : align;
-    if ((eff & (eff - 1)) != 0) abort();
-    uintptr_t header = sizeof(VlBlock) + (eff - 1);
-    if (size > UINTPTR_MAX - header) abort();
-    void *raw = malloc((size_t)(header + size));
+void *volute_alloc(size_t size, size_t align, const char *type_name) {
+    if (align != 0 && (align & (align - 1)) != 0) abort();
+    size_t eff = align < _Alignof(VoluteBlock) ? _Alignof(VoluteBlock) : align;
+    size_t header = sizeof(VoluteBlock) + (eff - 1);
+    if (size > SIZE_MAX - header) abort();
+    void *raw = malloc(header + size);
     if (!raw) abort();
-    uintptr_t aligned = ((uintptr_t)raw + sizeof(VlBlock) + (eff - 1)) & ~(eff - 1);
-    VlBlock *block = (VlBlock *)(aligned - sizeof(VlBlock));
+    uintptr_t aligned = ((uintptr_t)raw + sizeof(VoluteBlock) + (eff - 1)) & ~(uintptr_t)(eff - 1);
+    VoluteBlock *block = (VoluteBlock *)(aligned - sizeof(VoluteBlock));
     block->prev = NULL;
-    block->next = vl_blocks;
+    block->next = volute_blocks;
     block->raw = raw;
-    block->data = aligned;
+    block->data = (void *)aligned;
     block->size = size;
     block->type_name = type_name ? type_name : "unknown";
-    if (vl_blocks) vl_blocks->prev = block;
-    vl_blocks = block;
-    return aligned;
+    if (volute_blocks) volute_blocks->prev = block;
+    volute_blocks = block;
+    return (void *)aligned;
 }
 
-void vl_free(uintptr_t ptr) {
+void volute_free(void *ptr) {
     if (!ptr) return;
-    VlBlock *block = (VlBlock *)(ptr - sizeof(VlBlock));
+    VoluteBlock *block = (VoluteBlock *)((uintptr_t)ptr - sizeof(VoluteBlock));
     if (block->prev) {
         block->prev->next = block->next;
     } else {
-        vl_blocks = block->next;
+        volute_blocks = block->next;
     }
     if (block->next) block->next->prev = block->prev;
     free(block->raw);
 }
 
-size_t vl_report_leaks(void) {
+size_t volute_report_leaks(void) {
     size_t count = 0;
-    for (VlBlock *b = vl_blocks; b; b = b->next) {
-        fprintf(stderr, "leak: %" PRIuPTR " bytes at 0x%" PRIxPTR " (%s)\n",
-                b->size, b->data, b->type_name);
+    for (VoluteBlock *b = volute_blocks; b; b = b->next) {
+        fprintf(stderr, "leak: %zu bytes at %p (%s)\n", b->size, b->data, b->type_name);
         ++count;
     }
     return count;
 }
 
-size_t volute_report_leaks(void) {
-    return vl_report_leaks();
-}
-
-static void vl_put_span(uintptr_t out, uintptr_t data, uintptr_t len) {
-    vl_put_word(out, data);
-    vl_put_word(out + sizeof(uintptr_t), len);
-    vl_put_word(out + 2 * sizeof(uintptr_t), 0);
-}
-
-static void volute_write_text_span(uintptr_t out, const char *src, size_t len) {
+static void volute_write_text_span(VoluteSpan *out, const char *src, size_t len) {
     if (len == 0) {
-        vl_put_span(out, 0, 0);
+        out->data = NULL;
+        out->len = 0;
+        out->box = NULL;
         return;
     }
-    void *buf = malloc(len);
+    uint8_t *buf = malloc(len);
     if (!buf) abort();
     memcpy(buf, src, len);
-    vl_put_span(out, (uintptr_t)buf, len);
+    out->data = buf;
+    out->len = len;
+    out->box = NULL;
 }
 
-uint32_t volute_text_eq(uint64_t a_ptr, uint64_t b_ptr) {
-    uintptr_t a_len = vl_get_word((uintptr_t)a_ptr + sizeof(uintptr_t));
-    uintptr_t b_len = vl_get_word((uintptr_t)b_ptr + sizeof(uintptr_t));
-    if (a_len != b_len) return 0;
-    if (a_len == 0) return 1;
-    uintptr_t a_data = vl_get_word((uintptr_t)a_ptr);
-    uintptr_t b_data = vl_get_word((uintptr_t)b_ptr);
-    return memcmp((const void *)a_data, (const void *)b_data, (size_t)a_len) == 0 ? 1u : 0u;
+uint32_t volute_text_eq(const VoluteSpan *a, const VoluteSpan *b) {
+    if (a->len != b->len) return 0;
+    if (a->len == 0) return 1;
+    return memcmp(a->data, b->data, a->len) == 0 ? 1u : 0u;
 }
 
-void volute_text_concat(uintptr_t out, uint64_t a_ptr, uint64_t b_ptr) {
-    uintptr_t a_data = vl_get_word((uintptr_t)a_ptr);
-    uintptr_t a_len = vl_get_word((uintptr_t)a_ptr + sizeof(uintptr_t));
-    uintptr_t b_data = vl_get_word((uintptr_t)b_ptr);
-    uintptr_t b_len = vl_get_word((uintptr_t)b_ptr + sizeof(uintptr_t));
-    if (a_len > UINTPTR_MAX - b_len) abort();
-    uintptr_t total = a_len + b_len;
+void volute_text_concat(VoluteSpan *out, const VoluteSpan *a, const VoluteSpan *b) {
+    if (a->len > SIZE_MAX - b->len) abort();
+    size_t total = a->len + b->len;
     if (total == 0) {
-        vl_put_span(out, 0, 0);
+        out->data = NULL;
+        out->len = 0;
+        out->box = NULL;
         return;
     }
-    char *buf = malloc((size_t)total);
+    uint8_t *buf = malloc(total);
     if (!buf) abort();
-    if (a_len) memcpy(buf, (const void *)a_data, (size_t)a_len);
-    if (b_len) memcpy(buf + a_len, (const void *)b_data, (size_t)b_len);
-    vl_put_span(out, (uintptr_t)buf, total);
+    if (a->len) memcpy(buf, a->data, a->len);
+    if (b->len) memcpy(buf + a->len, b->data, b->len);
+    out->data = buf;
+    out->len = total;
+    out->box = NULL;
 }
 
-void volute_format_i64(uintptr_t out, uint64_t value) {
+void volute_format_i64(VoluteSpan *out, int64_t value) {
     char buf[32];
-    int n = snprintf(buf, sizeof buf, "%" PRId64, vl_i64(value));
+    int n = snprintf(buf, sizeof buf, "%" PRId64, value);
     if (n < 0 || (size_t)n >= sizeof buf) abort();
     volute_write_text_span(out, buf, (size_t)n);
 }
 
-void volute_format_u64(uintptr_t out, uint64_t value) {
+void volute_format_u64(VoluteSpan *out, uint64_t value) {
     char buf[32];
     int n = snprintf(buf, sizeof buf, "%" PRIu64, value);
     if (n < 0 || (size_t)n >= sizeof buf) abort();
     volute_write_text_span(out, buf, (size_t)n);
 }
 
-static void volute_format_float(uintptr_t out, double value, const char *fmt) {
+static void volute_format_float(VoluteSpan *out, double value, int precision) {
     if (isnan(value)) {
         volute_write_text_span(out, "NaN", 3);
         return;
@@ -134,24 +142,22 @@ static void volute_format_float(uintptr_t out, double value, const char *fmt) {
         return;
     }
     char buf[64];
-    int n = snprintf(buf, sizeof buf, fmt, value);
+    int n = snprintf(buf, sizeof buf, "%.*g", precision, value);
     if (n < 0 || (size_t)n >= sizeof buf) abort();
     volute_write_text_span(out, buf, (size_t)n);
 }
 
-void volute_format_f32(uintptr_t out, float value) {
-    volute_format_float(out, (double)value, "%.7g");
+void volute_format_f32(VoluteSpan *out, float value) {
+    volute_format_float(out, (double)value, 7);
 }
 
-void volute_format_f64(uintptr_t out, double value) {
-    volute_format_float(out, value, "%.15g");
+void volute_format_f64(VoluteSpan *out, double value) {
+    volute_format_float(out, value, 15);
 }
 
-void volute_runtime__print_utf8(uint64_t span_ptr) {
-    uintptr_t data = vl_get_word((uintptr_t)span_ptr);
-    uintptr_t len = vl_get_word((uintptr_t)span_ptr + sizeof(uintptr_t));
-    if (!len) return;
-    fwrite((const void *)data, 1, (size_t)len, stdout);
+void volute_runtime__print_utf8(const VoluteSpan *span) {
+    if (!span->len) return;
+    fwrite(span->data, 1, span->len, stdout);
     fflush(stdout);
 }
 

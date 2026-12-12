@@ -6,14 +6,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from volute import ast, c, dist, mir, parser, source, tir, vocab
+from volute import ast, dist, llvm, mir, parser, source, tir, vocab
 from volute.excepts import InternalError, UserError
 
 __all__ = ["BackendTests"]
 
 
-CC = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
-HAS_TOOLS = CC is not None and (
+CLANG = shutil.which("clang")
+HAS_TOOLS = CLANG is not None and (
     Path(dist.resolve_ninja()).is_file()
     or shutil.which(dist.resolve_ninja()) is not None
 )
@@ -36,12 +36,12 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(print_impl.defs[0].link_name, "print")
         self.assertIsNone(print_impl.defs[0].body)
         self.assertIsInstance(main_impl.defs[0].body, ast.StaticMethodCallExpr)
-        src = c.emit(
+        src = llvm.emit(
             mir.lower(
                 tir.elaborate(parser.Parser().program_from_file("main", file), "Main")
             )
-        ).source
-        self.assertIn("void print(", src)
+        ).ir
+        self.assertIn('declare void @"print"(ptr', src)
         # Fields stay in braces, and a trait declares no imports.
         for text in (
             'struct A { extern def f() from "f" }',
@@ -93,9 +93,9 @@ class BackendTests(unittest.TestCase):
         text = main_program('G::twice(Null {}, "to a trait")', declarations)
         self.assertEqual(run(text), "to a trait\nto a trait\n")
         # `self` is handed to the host first, unless it has no size.
-        src = c.emit(
+        src = llvm.emit(
             compile_text(main_program('Console { tag = 1 }.line("x")', declarations))
-        ).source
+        ).ir
         self.assertIn("volute_runtime__write_to", src)
         self.assertIn("main_Console_as_main_Sink_write", src)
         failures = {
@@ -110,7 +110,7 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
 
     def test_only_reachable_specializations_are_lowered(self) -> None:
-        src = c.emit(
+        src = llvm.emit(
             compile_text(
                 textwrap.dedent("""\
                 struct Main
@@ -120,7 +120,7 @@ class BackendTests(unittest.TestCase):
                   def id<T>(value: T) -> T = value
                 """)
             )
-        ).source
+        ).ir
         self.assertIn("volute_main", src)
         self.assertIn("main_Identity_id_Int32", src)
         self.assertNotIn("unused", src)
@@ -488,7 +488,7 @@ class BackendTests(unittest.TestCase):
             """)
         compiled = compile_text(program)
         self.assertEqual(execute(compiled), "7370")
-        src = c.emit(compiled).source
+        src = llvm.emit(compiled).ir
         self.assertNotIn("main_Wrapped", src)
         self.assertNotIn("main_Marker", src)
         self.assertIn("main_Mixed", src)
@@ -995,9 +995,7 @@ class BackendTests(unittest.TestCase):
         long = "x" * 20000
         text = main_program(f'Print::print("{long}\\n"); Print::print("{long}\\n")')
         self.assertEqual(run(text), (long + "\n") * 2)
-        self.assertEqual(
-            c.emit(compile_text(text)).source.count(", ".join(["120"] * 20000)), 1
-        )
+        self.assertEqual(llvm.emit(compile_text(text)).ir.count("x" * 20000), 1)
         escapes = r'Print::print("\t|\\|\"|\u{e9}|\u{1F41A}|\0|\n")'
         self.assertEqual(run(main_program(escapes)), '\t|\\|"|é|🐚|\0|\n')
         for literal in (
@@ -1215,7 +1213,7 @@ class BackendTests(unittest.TestCase):
             "traits": "origin-ish (2, 3)\n",
             "shapes": "total area 24\n",
         }
-        assert CC is not None
+        assert CLANG is not None
         with tempfile.TemporaryDirectory() as directory:
             for path in sorted(examples.glob("*.volute")):
                 with self.subTest(path=path.name):
@@ -1260,7 +1258,8 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(cli_native.returncode, 0, cli_native.stderr)
             native_bin = Path(cli_native.stdout.strip())
             self.assertTrue(native_bin.is_file())
-            self.assertTrue(native_bin.with_name("Main.c").is_file())
+            self.assertTrue(native_bin.with_name("Main.ll").is_file())
+            self.assertTrue(native_bin.with_name("Main_ffi.c").is_file())
             self.assertTrue(native_bin.with_name("Main.h").is_file())
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
@@ -1846,7 +1845,7 @@ class BackendTests(unittest.TestCase):
                 declarations,
             )
         )
-        src = c.emit(prog).source
+        src = llvm.emit(prog).ir
         self.assertNotIn("other_os_kind", src)
 
         # Cross-target triple selects the matching OS extern link name.
@@ -1866,24 +1865,26 @@ class BackendTests(unittest.TestCase):
             """),
         )
         parsed = parser.Parser().program_from_file("main", parse(cross_src))
-        mac_c = c.emit(
+        mac_ir = llvm.emit(
             mir.lower(
                 tir.elaborate(
                     parsed, "Main", vocab.build_config("aarch64-apple-darwin")
                 )
             )
-        ).source
-        self.assertIn("macos_kind", mac_c)
-        self.assertNotIn("linux_kind", mac_c)
-        win_c = c.emit(
+        ).ir
+        self.assertIn('target triple = "aarch64-apple-darwin"', mac_ir)
+        self.assertIn("macos_kind", mac_ir)
+        self.assertNotIn("linux_kind", mac_ir)
+        win_ir = llvm.emit(
             mir.lower(
                 tir.elaborate(
                     parsed, "Main", vocab.build_config("x86_64-w64-windows-gnu")
                 )
             )
-        ).source
-        self.assertIn("windows_kind", win_c)
-        self.assertNotIn("macos_kind", win_c)
+        ).ir
+        self.assertIn('target triple = "x86_64-w64-windows-gnu"', win_ir)
+        self.assertIn("windows_kind", win_ir)
+        self.assertNotIn("macos_kind", win_ir)
 
         # Inactive cfg-gated imports can name modules absent from disk or with OS-only errors.
         load_program(
@@ -1946,12 +1947,27 @@ class BackendTests(unittest.TestCase):
         win_cfg = vocab.build_config(cross_triple)
         loc = parse("struct Main def main() = ()").loc
         ninja_text, entry = dist.render_ninja(
-            Path("Main.c"), Path("Main"), win_cfg, "2", "clang", loc
+            Path("Main.ll"),
+            Path("Main_ffi.c"),
+            Path("Main"),
+            win_cfg,
+            "2",
+            "clang",
+            loc,
         )
         self.assertEqual(entry, Path("Main.exe"))
         self.assertIn(f"--target={cross_triple}", ninja_text)
+        self.assertIn("-flto", ninja_text)
         with self.assertRaises(UserError) as raised:
-            dist.render_ninja(Path("Main.c"), Path("Main"), win_cfg, "0", "gcc", loc)
+            dist.render_ninja(
+                Path("Main.ll"),
+                Path("Main_ffi.c"),
+                Path("Main"),
+                win_cfg,
+                "0",
+                "gcc",
+                loc,
+            )
         self.assertEqual(raised.exception.id, "tool-failed")
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
@@ -2442,11 +2458,11 @@ class BackendTests(unittest.TestCase):
                       | Option::None -> ()
                 """)
         )
-        ptr_c = c.emit(ptr_prog).source
-        self.assertIn("vl_put_word(", ptr_c)
-        self.assertIn("vl_get_word(", ptr_c)
-        self.assertIn("uintptr_t ffi_make_ptr(void)", ptr_c)
-        self.assertIn("void ffi_take_ptr(uintptr_t", ptr_c)
+        ptr_ir = llvm.emit(ptr_prog).ir
+        self.assertIn('declare ptr @"ffi_make_ptr"()', ptr_ir)
+        self.assertIn('declare void @"ffi_take_ptr"(ptr', ptr_ir)
+        self.assertIn("store ptr", ptr_ir)
+        self.assertIn("load ptr", ptr_ir)
 
     def test_drop_trait_resolution_and_diagnostics(self) -> None:
         prog = elaborate_text(
@@ -2702,6 +2718,362 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(raised.exception.id, "infinite-size")
         self.assertIn("Arc<Cycle>", raised.exception.message)
 
+    @unittest.skipUnless(HAS_TOOLS, "clang and ninja are required")
+    def test_llvm_tailcc_lto_and_host_ref_ffi(self) -> None:
+        assert CLANG is not None
+        # Internal functions use `tailcc`; exported `volute_main` and `extern def` use `ccc`.
+        prog = compile_text(
+            textwrap.dedent("""\
+                struct Math
+                  def add1(x: Int32) noa -> Int32 = x + 1
+                struct Main
+                  def main() -> Int32 = Math::add1(41)
+                """)
+        )
+        unit = llvm.emit(prog)
+        self.assertIn("define internal tailcc i32", unit.ir)
+        self.assertIn('define i32 @"volute_main"()', unit.ir)
+        self.assertNotIn('define tailcc i32 @"volute_main"', unit.ir)
+
+        # `-O2` builds cleanly with `-flto` across `.ll`, `_ffi.c`, and `volute_runtime.c`.
+        with tempfile.TemporaryDirectory() as directory:
+            entry_bin = dist.build(
+                compile_text(main_program('show(fmt("lto={}", 21 + 21))')),
+                Path(directory) / "lto_bin",
+                opt_level="2",
+            )
+            res = subprocess.run(
+                (str(entry_bin),), capture_output=True, text=True, check=True
+            )
+            self.assertEqual(res.stdout, "lto=42\n")
+            self.assertEqual(res.stderr, "")
+
+        # `struct extern` (`VoluteHostRef`) and `Option<ExternStruct>` round-trip via `_ffi.c`.
+        ffi_prog = compile_text(
+            textwrap.dedent("""\
+                struct extern Handle
+                  extern def open(id: Int32) -> Handle from "host_open"
+                  extern def maybe_open(id: Int32) -> Option<Handle> from "host_maybe_open"
+                  extern def read(self) noa -> Int32 from "host_read"
+                  extern def probe(h: Option<Handle>) noa -> Int32 from "host_probe"
+
+                struct Main
+                  def main() -> Int32 =
+                    let h = Handle::open(10) in
+                    let a = Handle::maybe_open(20) in
+                    let b = Handle::maybe_open(0) in
+                    h.read() + Handle::probe(a) + Handle::probe(b)
+                """)
+        )
+        ffi_unit = llvm.emit(ffi_prog)
+        self.assertIn("VoluteHostRef *out", ffi_unit.ffi)
+        self.assertIn("host_open(", ffi_unit.ffi)
+        self.assertIn("host_maybe_open(", ffi_unit.ffi)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            ll_file = d / "main.ll"
+            ffi_file = d / "main_ffi.c"
+            h_file = d / "main.h"
+            host_file = d / "host.c"
+            driver_file = d / "driver.c"
+            ll_file.write_text(ffi_unit.ir, encoding="utf-8")
+            ffi_file.write_text(ffi_unit.ffi, encoding="utf-8")
+            h_file.write_text(ffi_unit.header, encoding="utf-8")
+            host_file.write_text(
+                textwrap.dedent("""\
+                    #include <stdint.h>
+                    #include "volute_runtime.h"
+                    static int32_t slots[32];
+                    static void noop_release(void *p) { (void)p; }
+                    VoluteHostRef host_open(uint32_t id) {
+                        slots[id] = (int32_t)id;
+                        VoluteHostRef r = { &slots[id], noop_release };
+                        return r;
+                    }
+                    VoluteHostRef host_maybe_open(uint32_t id) {
+                        if (id == 0) {
+                            VoluteHostRef r = { NULL, NULL };
+                            return r;
+                        }
+                        return host_open(id);
+                    }
+                    uint32_t host_read(void *p) {
+                        return (uint32_t)(*(int32_t *)p);
+                    }
+                    uint32_t host_probe(void *p) {
+                        return p ? (uint32_t)(*(int32_t *)p) : 5u;
+                    }
+                    """),
+                encoding="utf-8",
+            )
+            driver_file.write_text(
+                textwrap.dedent("""\
+                    #include <inttypes.h>
+                    #include <stdio.h>
+                    #include "main.h"
+                    int main(void) {
+                        printf("%" PRId32 "\\n", (int32_t)volute_main());
+                        return 0;
+                    }
+                    """),
+                encoding="utf-8",
+            )
+            exe = d / "ffi_exe"
+            rt = dist.runtime_dir()
+            subprocess.run(
+                (
+                    CLANG,
+                    f"--target={ffi_prog.config.triple}",
+                    "-DVOLUTE_NO_MAIN",
+                    f"-I{d}",
+                    f"-I{rt}",
+                    str(ll_file),
+                    str(ffi_file),
+                    str(host_file),
+                    str(rt / "volute_runtime.c"),
+                    str(driver_file),
+                    "-lm",
+                    "-o",
+                    str(exe),
+                ),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            res = subprocess.run(
+                (str(exe),), check=True, capture_output=True, text=True
+            )
+            self.assertEqual(res.stdout.strip(), "35")
+
+            # `ExternRef` returning `{ NULL, NULL }` traps cleanly at runtime.
+            null_prog = compile_text(
+                textwrap.dedent("""\
+                    struct extern Handle
+                      extern def open_null(id: Int32) -> Handle from "host_maybe_open"
+                    struct Main
+                      def main() = let _ = Handle::open_null(0) in ()
+                    """)
+            )
+            null_unit = llvm.emit(null_prog)
+            (d / "null.ll").write_text(null_unit.ir, encoding="utf-8")
+            (d / "null_ffi.c").write_text(null_unit.ffi, encoding="utf-8")
+            null_exe = d / "null_exe"
+            subprocess.run(
+                (
+                    CLANG,
+                    f"--target={null_prog.config.triple}",
+                    f"-I{rt}",
+                    str(d / "null.ll"),
+                    str(d / "null_ffi.c"),
+                    str(host_file),
+                    str(rt / "volute_runtime.c"),
+                    "-lm",
+                    "-o",
+                    str(null_exe),
+                ),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run((str(null_exe),), check=True, capture_output=True)
+
+        # Signed narrow ints (`Int8`/`Int16`) are sign-extended in the C ABI (`i32`),
+        # and extern `Bool`/narrow-int returns are normalized.
+        self.assertEqual(
+            execute(compile_text("struct Main def main() -> Int8 = Int8(0) - Int8(1)")),
+            "-1",
+        )
+        self.assertEqual(
+            execute(
+                compile_text("struct Main def main() -> Int16 = Int16(0) - Int16(1)")
+            ),
+            "-1",
+        )
+        narrow_prog = compile_text(
+            textwrap.dedent("""\
+                struct Host
+                  extern def dirty_bool() noa -> Bool from "host_dirty_bool"
+                  extern def dirty_i8() noa -> Int8 from "host_dirty_i8"
+                  extern def dirty_u8() noa -> UInt8 from "host_dirty_u8"
+                  extern def dirty_i16() noa -> Int16 from "host_dirty_i16"
+                  extern def echo_i8(x: Int8) noa -> Int32 from "host_echo_i8"
+                struct Main
+                  def main() -> Int32 =
+                    let b = if Host::dirty_bool() then 1000 else 0 in
+                    let i8 = Host::dirty_i8() in
+                    let u8 = Host::dirty_u8() in
+                    let i16 = Host::dirty_i16() in
+                    b + Host::echo_i8(i8) + Int32(u8) + Int32(i16)
+                """)
+        )
+        narrow_unit = llvm.emit(narrow_prog)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            (d / "n.ll").write_text(narrow_unit.ir, encoding="utf-8")
+            (d / "n_ffi.c").write_text(narrow_unit.ffi, encoding="utf-8")
+            (d / "n.h").write_text(narrow_unit.header, encoding="utf-8")
+            (d / "host.c").write_text(
+                textwrap.dedent("""\
+                    #include <stdint.h>
+                    uint32_t host_dirty_bool(void) { return 42u; }
+                    uint32_t host_dirty_i8(void) { return 0x123400FFu; }
+                    uint32_t host_dirty_u8(void) { return 0xABCD0005u; }
+                    uint32_t host_dirty_i16(void) { return 0x1234FFFEu; }
+                    uint32_t host_echo_i8(uint32_t x) { return (int32_t)x == -1 ? 10u : 0u; }
+                    """),
+                encoding="utf-8",
+            )
+            (d / "driver.c").write_text(
+                textwrap.dedent("""\
+                    #include <inttypes.h>
+                    #include <stdio.h>
+                    #include "n.h"
+                    int main(void) {
+                        printf("%" PRId32 "\\n", (int32_t)volute_main());
+                        return 0;
+                    }
+                    """),
+                encoding="utf-8",
+            )
+            exe = d / "narrow_exe"
+            rt = dist.runtime_dir()
+            subprocess.run(
+                (
+                    CLANG,
+                    f"--target={narrow_prog.config.triple}",
+                    "-DVOLUTE_NO_MAIN",
+                    f"-I{d}",
+                    f"-I{rt}",
+                    str(d / "n.ll"),
+                    str(d / "n_ffi.c"),
+                    str(d / "host.c"),
+                    str(rt / "volute_runtime.c"),
+                    str(d / "driver.c"),
+                    "-lm",
+                    "-o",
+                    str(exe),
+                ),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            res = subprocess.run(
+                (str(exe),), check=True, capture_output=True, text=True
+            )
+            # 1000 (bool) + 10 (echo_i8(-1)) + 5 (u8) + (-2) (i16) = 1013
+            self.assertEqual(res.stdout.strip(), "1013")
+
+        # Duplicate/colliding/reserved extern link names raise ValueError (mapped to `extern-signature`),
+        # while compatible `Handle` + `Option<Handle>` share one `_ffi.c` wrapper.
+        dedup_unit = llvm.emit(
+            compile_text(
+                textwrap.dedent("""\
+                    struct extern Handle
+                      extern def open(id: Int32) -> Handle from "same_open"
+                      extern def try_open(id: Int32) -> Option<Handle> from "same_open"
+                    struct Main
+                      def main() =
+                        let _ = Handle::open(1) in
+                        let _ = Handle::try_open(2) in
+                        ()
+                    """)
+            )
+        )
+        self.assertEqual(dedup_unit.ffi.count("void volute_ffi_"), 2)  # proto + def
+        self.assertNotIn("volute_ffi_1", dedup_unit.ffi)
+
+        bad_externs = (
+            'struct A extern def f(x: Int32) from "dup" extern def g(x: Int64) from "dup" struct Main def main() = A::f(1); A::g(1)',
+            'struct extern H extern def f() -> H from "dup" struct A extern def g() -> Int32 from "dup" struct Main def main() = let _ = H::f() in let _ = A::g() in ()',
+            'struct extern H extern def f(x: Int32) -> H from "dup" extern def g(x: Int64) -> H from "dup" struct Main def main() = let _ = H::f(1) in let _ = H::g(1) in ()',
+            'struct A extern def f() from "return" struct Main def main() = A::f()',
+            'struct A extern def f() from "volute_main" struct Main def main() = A::f()',
+            'struct A extern def f() from "volute_ffi_0" struct Main def main() = A::f()',
+        )
+        for bad in bad_externs:
+            with self.subTest(bad_extern=bad), self.assertRaises(ValueError):
+                llvm.emit(compile_text(bad))
+
+        # Internal function whose sanitized name matches an extern link_name does not collide.
+        collide_unit = llvm.emit(
+            compile_text(
+                textwrap.dedent("""\
+                    struct Ext
+                      extern def call() from "volute_main_Foo_bar"
+                    struct Foo
+                      def bar() = Ext::call()
+                    struct Main
+                      def main() = Foo::bar()
+                    """)
+            )
+        )
+        self.assertIn('declare void @"volute_main_Foo_bar"()', collide_unit.ir)
+        self.assertIn(
+            'define internal tailcc void @"volute_main_Foo_bar_1"()', collide_unit.ir
+        )
+
+        # `returns_never` functions and calls terminate blocks with `unreachable` (no `ret void`).
+        never_unit = llvm.emit(
+            compile_text(
+                textwrap.dedent("""\
+                    struct Die
+                      extern def die() -> Never from "host_die"
+                    struct S { x: Int32 }
+                    struct Main
+                      def wrap() -> Never = Die::die()
+                      def pick(c: Bool) -> S = if c then Main::wrap() else S { x = 1 }
+                      def main() -> S = Main::pick(false)
+                    """)
+            )
+        )
+        self.assertIn("unreachable", never_unit.ir)
+        self.assertIn("volute_main_result", never_unit.header)
+        # Aggregate-returning `main()` runs cleanly through `volute_run()`.
+        self.assertEqual(
+            run(
+                textwrap.dedent("""\
+                    struct S { x: Int32, y: Int64 }
+                    struct Main
+                      def main() -> S = S { x = 1, y = 2 }
+                    """)
+            ),
+            "",
+        )
+
+        # 64-bit saturating float-to-int and Int64 MIN / -1 & % -1 edge cases.
+        self.assertEqual(
+            run(
+                main_program(
+                    textwrap.dedent("""\
+                        let nan = 0.0 / 0.0 in
+                        let inf = 1.0 / 0.0 in
+                        let ninf = -1.0 / 0.0 in
+                        let f32_big: Float32 = 1.0e30 in
+                        let min64: Int64 = -9223372036854775808 in
+                        show(fmt(
+                          "{} {} {} {} {} {} {} {}",
+                          Int64(nan),
+                          Int64(inf),
+                          Int64(ninf),
+                          UInt64(nan),
+                          UInt64(inf),
+                          UInt64(ninf),
+                          Int64(f32_big),
+                          min64 % -1,
+                        ))
+                        """)
+                )
+            ),
+            "0 9223372036854775807 -9223372036854775808 0 18446744073709551615 0 9223372036854775807 0\n",
+        )
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(
+                main_program(
+                    "let min64: Int64 = -9223372036854775808 in show(min64 / -1)"
+                )
+            )
+
 
 #
 # Test helpers
@@ -2709,7 +3081,7 @@ class BackendTests(unittest.TestCase):
 
 
 def execute(program: mir.Program) -> str:
-    assert CC is not None
+    assert CLANG is not None
     main_fn = next(f for f in program.functions if f.export == "main")
     match main_fn.result_scalar:
         case "i32":
@@ -2721,10 +3093,12 @@ def execute(program: mir.Program) -> str:
         case None:
             body = "volute_main();"
     with tempfile.TemporaryDirectory() as directory:
-        unit = c.emit(program)
-        c_source = Path(directory) / "input.c"
+        unit = llvm.emit(program)
+        ll_source = Path(directory) / "input.ll"
+        ffi_source = Path(directory) / "input_ffi.c"
         h_source = Path(directory) / "input.h"
-        c_source.write_text(unit.source, encoding="utf-8")
+        ll_source.write_text(unit.ir, encoding="utf-8")
+        ffi_source.write_text(unit.ffi, encoding="utf-8")
         h_source.write_text(unit.header, encoding="utf-8")
         driver = Path(directory) / "driver.c"
         driver.write_text(
@@ -2744,12 +3118,13 @@ def execute(program: mir.Program) -> str:
         rt = dist.runtime_dir()
         subprocess.run(
             (
-                CC,
-                "-std=c11",
+                CLANG,
+                f"--target={program.config.triple}",
                 "-DVOLUTE_NO_MAIN",
                 f"-I{directory}",
                 f"-I{rt}",
-                str(c_source),
+                str(ll_source),
+                str(ffi_source),
                 str(rt / "volute_runtime.c"),
                 str(driver),
                 "-lm",
