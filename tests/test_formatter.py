@@ -62,10 +62,10 @@ class FormatterTests(unittest.TestCase):
             impl Pair<T,> =
               def sum(self,) -> Int32 = a.f::<Int32,>(first, second,) + [1, 2,][0]
               def take(self, r: Pair<Int32>,) -> Int32 =
-                var Pair { first, second, } = r;
-                var p = Pair<Int32,> { first = first, second = second, };
-                var c = Shape<Int32>::Box { width = first, height = second, };
-                var msg = fmt("{} {}", first, second,);
+                let Pair { first, second, } = r in
+                let p = Pair<Int32,> { first = first, second = second, } in
+                let c = Shape<Int32>::Box { width = first, height = second, } in
+                let msg = fmt("{} {}", first, second,) in
                 Pair::make<Int32,>(first, second,)
             """,
             """
@@ -126,25 +126,25 @@ class FormatterTests(unittest.TestCase):
                 self,
                 r: Pair<Int32>,
               ) -> Int32 =
-                var Pair {
+                let Pair {
                   first,
                   second,
-                } = r;
-                var p = Pair<
+                } = r in
+                let p = Pair<
                   Int32,
                 > {
                   first = first,
                   second = second,
-                };
-                var c = Shape<Int32>::Box {
+                } in
+                let c = Shape<Int32>::Box {
                   width = first,
                   height = second,
-                };
-                var msg = fmt(
+                } in
+                let msg = fmt(
                   "{} {}",
                   first,
                   second,
-                );
+                ) in
                 Pair::make<
                   Int32,
                 >(
@@ -211,31 +211,41 @@ class FormatterTests(unittest.TestCase):
             """
             struct S
               def blocks() -> Int32 =
-                var big_value = (var x = 42; var y = 44; x + y);
-                var i = big_value;
-                if i == 0 then 0 else if i == 1 then 1 else (var z = i * 2; z)
+                let big_value = (let x = 42 in let y = 44 in x + y) in
+                let i = big_value in
+                if i == 0 then 0 else if i == 1 then 1 else (let z = i * 2 in z)
 
               def inline_if(x: Int32) -> Int32 = if x > 0 then x else -x
 
               def match_multiline(x: Option<Int32>) -> Int32 =
                 match x with
-                  | Option::Some { value, } -> (var y = value + 1; y)
+                  | Option::Some { value, } -> let y = value + 1 in y
                   | Option::None -> 0
+
+              def nested_let_and_seq(x: Option<Int32>) -> Int32 =
+                let big_value = let a = 42 in let b = 44 in a + b in
+                let matched = match x with | Option::Some { value } -> value | Option::None -> 0 in
+                let seq = S::a(); S::b(); big_value + matched in
+                # Step one.
+                S::a();
+                # Step two.
+                S::b();
+                seq
             """,
             """
             struct S
               def blocks() -> Int32 =
-                var big_value =
-                ( var x = 42;
-                  var y = 44;
-                  x + y );
-                var i = big_value;
+                let big_value =
+                ( let x = 42 in
+                  let y = 44 in
+                  x + y ) in
+                let i = big_value in
                 if i == 0 then
                   0
                 else if i == 1 then
                   1
                 else
-                ( var z = i * 2;
+                ( let z = i * 2 in
                   z )
 
               def inline_if(x: Int32) -> Int32 = if x > 0 then x else -x
@@ -245,9 +255,31 @@ class FormatterTests(unittest.TestCase):
                   | Option::Some {
                       value,
                     } ->
-                    ( var y = value + 1;
-                      y )
+                    let y = value + 1 in
+                    y
                   | Option::None -> 0
+
+              def nested_let_and_seq(x: Option<Int32>) -> Int32 =
+                let big_value =
+                  let a = 42 in
+                  let b = 44 in
+                  a + b
+                in
+                let matched =
+                  match x with
+                    | Option::Some { value } -> value
+                    | Option::None -> 0
+                in
+                let seq =
+                  S::a();
+                  S::b();
+                  big_value + matched
+                in
+                # Step one.
+                S::a();
+                # Step two.
+                S::b();
+                seq
             """,
         )
 
@@ -276,10 +308,10 @@ class FormatterTests(unittest.TestCase):
               # g's comment.
               def g(self) -> Int32 =
                 # Initialize x.
-                var x =
+                let x =
                   # Computed value.
-                  self.n; # Trails init.
-                var y = x; # Trails var.
+                  self.n in # Trails init.
+                let y = x in # Trails let.
                 # Run side effect.
                 S::tick();
                 if x == 0 then
@@ -292,16 +324,16 @@ class FormatterTests(unittest.TestCase):
                   2
 
               def lists() -> Int32 =
-                var xs = [
+                let xs = [
                   # First element.
                   1,
                   # Second element.
                   2,
-                ];
-                var r = A {
+                ] in
+                let r = A {
                   # Field n.
                   n = 1,
-                };
+                } in
                 match xs[0] with
                   # Arm one.
                   | 1 ->
@@ -336,12 +368,13 @@ class FormatterTests(unittest.TestCase):
               # g's comment.
               def g(self) -> Int32 =
                 # Initialize x.
-                var x =
+                let x =
                   # Computed value.
                   # Trails init.
-                  self.n;
-                # Trails var.
-                var y = x;
+                  self.n
+                in
+                # Trails let.
+                let y = x in
                 # Run side effect.
                 S::tick();
                 if x == 0 then
@@ -352,16 +385,16 @@ class FormatterTests(unittest.TestCase):
                   if x == 1 then 1 else 2
 
               def lists() -> Int32 =
-                var xs = [
+                let xs = [
                   # First element.
                   1,
                   # Second element.
                   2,
-                ];
-                var r = A {
+                ] in
+                let r = A {
                   # Field n.
                   n = 1,
-                };
+                } in
                 match xs[0] with
                   # Arm one.
                   | 1 ->

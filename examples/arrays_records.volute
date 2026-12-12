@@ -4,7 +4,7 @@ struct Summary { first: Int32, total: Int32 }
 
 struct Main
   def main() =
-    var Summary { first, total } = ArrayMath::summarize([10, 20, 30]);
+    let Summary { first, total } = ArrayMath::summarize([10, 20, 30]) in
     Print::print(fmt("first {}, total {}\n", first, total))
 
 struct ArrayMath

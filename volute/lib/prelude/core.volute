@@ -1,6 +1,6 @@
 # Core traits, Option, and trapping (primitive operator impls are synthesized by the compiler).
 
-export { Option, Panic, Index, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
+export { Option, Panic, Drop, Index, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
 
 # A value, or none.
 derive(PartialEq, Eq)
@@ -11,6 +11,10 @@ enum Option<T>
 # Unrecoverable runtime abort.
 struct Panic
   intrinsic def trap() noa -> Never from "trap"
+
+# Resource cleanup run automatically when the last reference is dropped.
+trait Drop =
+  def drop(self)
 
 # Indexed lookup `x[key]`.
 trait Index<Key, Out> =

@@ -438,23 +438,23 @@ class Builder:
                 if inner is None:
                     return ast.LiteralExpr(loc=loc, value=None)
                 return self.build_expr(inner)
-            case "var_expr":
+            case "let_expr":
                 ty_node = node.child_by_field_name("type")
-                return ast.VarExpr(
+                return ast.LetExpr(
                     loc=loc,
                     pattern=self.build_pattern(self._required(node, "pattern")),
                     type=self.build_type(ty_node) if ty_node is not None else None,
                     init=self.build_expr(self._required(node, "init")),
-                    rest=self.build_expr(self._required(node, "rest")),
+                    body=self.build_expr(self._required(node, "body")),
                 )
             case "sequence_expr":
-                first = self.build_expr(self._required(node, "first"))
-                rest = self.build_expr(self._required(node, "rest"))
-                return ast.VarExpr(
+                first = self.build_expr(self._required(node, "left"))
+                rest = self.build_expr(self._required(node, "right"))
+                return ast.LetExpr(
                     loc=loc,
                     pattern=ast.WildcardPattern(loc=first.loc),
                     init=first,
-                    rest=rest,
+                    body=rest,
                 )
             case "if_expr":
                 return desugar_if(
@@ -600,14 +600,10 @@ class Builder:
                     loc=loc, name=cast(vocab.PrimitiveType, node_text(node))
                 )
             case "array_type":
-                element = self.build_type(self._required(node, "element"))
-                length = node.child_by_field_name("length")
-                if length is None:
-                    return ast.SpanType(loc=loc, element=element)
                 return ast.ArrayType(
                     loc=loc,
-                    element=element,
-                    length=self.build_expr(length),
+                    element=self.build_type(self._required(node, "element")),
+                    length=self.build_expr(self._required(node, "length")),
                 )
             case _:
                 raise InternalError(f"unexpected type node {node.type!r}", loc)
@@ -765,13 +761,13 @@ def desugar_if(
     cond: ast.ExprNode,
     consequence: ast.ExprNode,
     alternative: ast.ExprNode,
-) -> ast.VarExpr:
-    return ast.VarExpr(
+) -> ast.LetExpr:
+    return ast.LetExpr(
         loc=loc,
         pattern=ast.BindPattern(loc=cond.loc, name="$cond"),
         type=ast.PrimitiveType(loc=cond.loc, name="Bool"),
         init=cond,
-        rest=ast.MatchExpr(
+        body=ast.MatchExpr(
             loc=loc,
             value=ast.LidExpr(loc=cond.loc, name="$cond"),
             arms=(
@@ -790,25 +786,25 @@ def desugar_if(
     )
 
 
-def require_bool(expr: ast.ExprNode) -> ast.VarExpr:
-    return ast.VarExpr(
+def require_bool(expr: ast.ExprNode) -> ast.LetExpr:
+    return ast.LetExpr(
         loc=expr.loc,
         pattern=ast.BindPattern(loc=expr.loc, name="$bool"),
         type=ast.PrimitiveType(loc=expr.loc, name="Bool"),
         init=expr,
-        rest=ast.LidExpr(loc=expr.loc, name="$bool"),
+        body=ast.LidExpr(loc=expr.loc, name="$bool"),
     )
 
 
 def desugar_and(
     loc: source.Loc, left: ast.ExprNode, right: ast.ExprNode
-) -> ast.VarExpr:
+) -> ast.LetExpr:
     return desugar_if(
         loc, left, require_bool(right), ast.LiteralExpr(loc=loc, value=False)
     )
 
 
-def desugar_or(loc: source.Loc, left: ast.ExprNode, right: ast.ExprNode) -> ast.VarExpr:
+def desugar_or(loc: source.Loc, left: ast.ExprNode, right: ast.ExprNode) -> ast.LetExpr:
     return desugar_if(
         loc, left, ast.LiteralExpr(loc=loc, value=True), require_bool(right)
     )

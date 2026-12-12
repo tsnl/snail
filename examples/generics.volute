@@ -2,10 +2,10 @@
 
 struct Main
   def main() =
-    var box = Box<Int32> { value = 42 };
-    var nested: Box<Box<Int32>> = Box { value = box };
-    var number = Identity::apply<Int32>(nested.get().get());
-    var text = Identity::apply("hello\n");
+    let box = Box<Int32> { value = 42 } in
+    let nested: Box<Box<Int32>> = Box { value = box } in
+    let number = Identity::apply<Int32>(nested.get().get()) in
+    let text = Identity::apply("hello\n") in
     Print::print(fmt("{} {}", number, box.keep::<Text>(text)))
 
 # A value with its type preserved.

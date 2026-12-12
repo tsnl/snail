@@ -307,12 +307,12 @@ class Formatter:
                 text = self.field_text(node, "name")
             case "paren_expr":
                 text = self.format_paren(node)
-            case "var_expr":
-                text = self.format_var(node)
+            case "let_expr":
+                text = self.format_let(node)
             case "sequence_expr":
-                first = self.format_expr(self.required(node, "first"))
-                rest = self.format_expr(self.required(node, "rest"))
-                text = f"{first};\n{rest}"
+                left = self.format_expr(self.required(node, "left"))
+                right = self.format_expr(self.required(node, "right"))
+                text = f"{left};\n{right}"
             case "if_expr":
                 text = self.format_if(node)
             case "match_expr":
@@ -400,18 +400,25 @@ class Formatter:
         if inner_node is None:
             return "()"
         inner = self.format_expr(inner_node)
-        if inner_node.type in ("var_expr", "sequence_expr") or "\n" in inner:
+        if "\n" in inner:
             return f"( {indent_rest(inner)} )"
         return f"({inner})"
 
-    def format_var(self, node: tree_sitter.Node) -> str:
+    def format_let(self, node: tree_sitter.Node) -> str:
         ty_node = node.child_by_field_name("type")
         annotation = f": {self.format_type(ty_node)}" if ty_node is not None else ""
         init_node = self.required(node, "init")
         init = self.format_expr(init_node)
         pat = self.format_pattern(self.required(node, "pattern"))
-        head = f"var {pat}{annotation} ={self.hang_rhs(init_node, init)};"
-        return f"{head}\n{self.format_expr(self.required(node, 'rest'))}"
+        body = self.format_expr(self.required(node, "body"))
+        if self.is_paren_block(init_node, init):
+            return f"let {pat}{annotation} =\n{init} in\n{body}"
+        if self.node_comments(init_node) or (
+            "\n" in init
+            and init_node.type in ("if_expr", "let_expr", "match_expr", "sequence_expr")
+        ):
+            return f"let {pat}{annotation} =\n{indent(init)}\nin\n{body}"
+        return f"let {pat}{annotation} = {init} in\n{body}"
 
     def format_if(self, node: tree_sitter.Node, *, multiline: bool = False) -> str:
         cond = self.format_expr(self.required(node, "condition"))
@@ -462,13 +469,6 @@ class Formatter:
         if node.type == "if_expr" and not self.node_comments(node):
             return f" {self.format_if(node, multiline=True)}"
         return self.hang_branch(node, self.format_expr(node))
-
-    def hang_rhs(self, node: tree_sitter.Node, text: str) -> str:
-        if self.is_paren_block(node, text):
-            return f"\n{text}"
-        if self.node_comments(node) or ("\n" in text and node.type == "if_expr"):
-            return f"\n{indent(text)}"
-        return f" {text}"
 
     #
     # Patterns and types
@@ -537,8 +537,7 @@ class Formatter:
             case "primitive_type":
                 return node_text(node)
             case _:
-                length_node = node.child_by_field_name("length")
-                length = "" if length_node is None else self.format_expr(length_node)
+                length = self.format_expr(self.required(node, "length"))
                 return f"[{length}]{self.format_type(self.required(node, 'element'))}"
 
     def format_type_args(self, node: tree_sitter.Node | None) -> str:
@@ -714,8 +713,8 @@ def starts_a_line(
             | ("match_expr", "arm")
             | ("match_arm", "body")
             | ("paren_expr", "value")
-            | ("var_expr", "init" | "rest")
-            | ("sequence_expr", "rest")
+            | ("let_expr", "init" | "body")
+            | ("sequence_expr", "right")
             | ("if_expr", "consequence" | "alternative")
         ):
             return True

@@ -40,6 +40,7 @@ __all__ = [
     "Import",
     "IncludeStrExpr",
     "IndexExpr",
+    "LetExpr",
     "LidExpr",
     "LiteralExpr",
     "LiteralPattern",
@@ -51,14 +52,12 @@ __all__ = [
     "PatternNode",
     "PrimitiveType",
     "Program",
-    "SpanType",
     "StaticMethodCallExpr",
     "Struct",
     "StructExpr",
     "StructPattern",
     "Trait",
     "TypeNode",
-    "VarExpr",
     "WildcardPattern",
 ]
 
@@ -229,12 +228,12 @@ class LidExpr:
 
 
 @dataclass(frozen=True, kw_only=True)
-class VarExpr:
+class LetExpr:
     loc: Loc
     pattern: PatternNode
     type: TypeNode | None = None
     init: ExprNode
-    rest: ExprNode
+    body: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -322,7 +321,7 @@ type ExprNode = (
     LiteralExpr
     | IncludeStrExpr
     | LidExpr
-    | VarExpr
+    | LetExpr
     | MatchExpr
     | DotExpr
     | IndexExpr
@@ -360,13 +359,7 @@ class ArrayType:
     length: ExprNode
 
 
-@dataclass(frozen=True, kw_only=True)
-class SpanType:
-    loc: Loc
-    element: TypeNode
-
-
-type TypeNode = PrimitiveType | IdType | ArrayType | SpanType
+type TypeNode = PrimitiveType | IdType | ArrayType
 
 type GenericArg = TypeNode | ExprNode
 

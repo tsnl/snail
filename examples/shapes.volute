@@ -2,11 +2,11 @@
 
 struct Main
   def main() =
-    var shapes = [
+    let shapes = [
       Shape::Circle { radius = 2 },
       Shape::Rect { width = 3, height = 4 },
       Shape::Empty,
-    ];
+    ] in
     Print::print(fmt("total area {}\n", ShapeDemo::total(shapes, 0, 0)))
 
 struct ShapeDemo

@@ -1,13 +1,14 @@
-# Built-in span methods (extended with generic Arc<T>, Span<T>, Ptr<T>, Drop in Phase 1).
+# Built-in generic heap references (`Arc<T>`, `Span<T>`) and their methods.
 
 export { SpanEq }
 
 import {
   prelude.core { PartialEq, Eq }
+  prelude.text { Text, Display }
 }
 
 struct SpanEq
-  def eq_from<T: PartialEq>(a: []T, b: []T, index: USize) -> Bool =
+  def eq_from<T: PartialEq>(a: Span<T>, b: Span<T>, index: USize) -> Bool =
     if index >= a.len() then
       true
     else if a[index] != b[index] then
@@ -16,13 +17,38 @@ struct SpanEq
       SpanEq::eq_from<T>(a, b, index + 1)
 
 for<T>
-impl []T =
+impl Arc<T> =
+  intrinsic def new(value: T) -> Arc<T> from "arc_new"
+
+  intrinsic def get(self) noa -> T from "arc_get"
+
+for<T: PartialEq>
+impl Arc<T>: PartialEq =
+  def eq(self, other: Arc<T>) -> Bool = self.get() == other.get()
+
+for<T: Eq>
+impl Arc<T>: Eq
+
+for<T: Display>
+impl Arc<T>: Display =
+  def display(self) -> Text = self.get().display()
+
+for<T>
+impl Span<T> =
+  intrinsic def alloc(len: USize, fill: T) -> Span<T> from "span_alloc"
+
   intrinsic def len(self) noa -> USize from "span_len"
+
+  intrinsic def subspan(self, start: USize, len: USize) noa -> Span<T> from "span_subspan"
+
+  intrinsic def set(self, index: USize, value: T) -> Span<T> from "span_set"
+
+  intrinsic def raw(self) noa -> Ptr<T> from "span_raw"
 
 # Spans are equal when their elements are, in order.
 for<T: PartialEq>
-impl []T: PartialEq =
-  def eq(self, other: []T) -> Bool = if self.len() != other.len() then false else SpanEq::eq_from<T>(self, other, 0)
+impl Span<T>: PartialEq =
+  def eq(self, other: Span<T>) -> Bool = if self.len() != other.len() then false else SpanEq::eq_from<T>(self, other, 0)
 
 for<T: Eq>
-impl []T: Eq
+impl Span<T>: Eq

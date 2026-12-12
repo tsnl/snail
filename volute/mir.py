@@ -86,7 +86,7 @@ def verify(program: Program) -> None:
 #
 
 
-type ValType = Literal["i32", "i64", "f32", "f64"]
+type ValType = Literal["i32", "i64", "f32", "f64", "ptr"]
 type Storage = Literal["scalar", "slot", "addr"]
 
 
@@ -146,10 +146,6 @@ class Layout:
     @property
     def has_arc(self) -> bool:
         return self.arc is not None
-
-    @property
-    def stride(self) -> int:
-        return align_up(self.size, self.align)
 
 
 @dataclass(frozen=True)
@@ -443,6 +439,10 @@ class Lowerer:
                 lay = Layout(size, size, vt, prim=name)
             case tir.SpanType():
                 lay = Layout(PTR_SIZE * 3, PTR_SIZE, None, arc=ArcWord(PTR_SIZE * 2))
+            case tir.ArcType():
+                lay = Layout(PTR_SIZE, PTR_SIZE, None, arc=ArcWord(0))
+            case tir.PtrType():
+                lay = Layout(PTR_SIZE, PTR_SIZE, "ptr")
             case tir.ArrayType(element=element, length=length):
                 assert isinstance(length, tir.ValueConst) and isinstance(
                     length.value, int
@@ -458,7 +458,7 @@ class Lowerer:
                 if elem is None or elem.zero_size:
                     lay = Layout(0, 1, None)
                 else:
-                    total = count * elem.stride
+                    total = count * elem.size
                     if total >= 1 << 63:
                         raise UserError(
                             self.program.entry.loc,
@@ -466,7 +466,7 @@ class Lowerer:
                             f"array {tir.describe(type_)} exceeds 64-bit size limit",
                         )
                     arc = (
-                        ArcArray(count, elem.stride, elem.arc)
+                        ArcArray(count, elem.size, elem.arc)
                         if elem.arc is not None
                         else None
                     )
@@ -704,7 +704,7 @@ class FnLowerer:
             self.live = saved_live
 
     def _bind_local(self, tir_id: int, name: str, ty: tir.Type, init: tir.Expr) -> None:
-        """Bind a `var` local into `self.tir_locals`."""
+        """Bind a `let` local into `self.tir_locals`."""
         if self.layout_of(ty).zero_size:
             self._lower_dropped(init)
             self.tir_locals[tir_id] = None
@@ -802,7 +802,7 @@ class FnLowerer:
         )
         idx = self._lower_scalar(index)
         self.emit(BoundsCheck(idx, arr_ty.length.value, const_limit=True))
-        stride = self.layout_of(arr_ty.element).stride
+        stride = self.layout_of(arr_ty.element).size
         if stride == 0:
             return base
         out = self.new_addr()
@@ -859,6 +859,8 @@ class FnLowerer:
                 self.emit(Convert(dst, val))
             case tir.Array():
                 self._lower_array(node, self.sub(node.type), dst)
+            case tir.ArrayToSpan():
+                raise InternalError("array.span() lowering requires Phase 3 Perceus RC")
             case tir.Build():
                 self._lower_build(node, self.sub(node.type), dst)
             case tir.Call() | tir.TraitCall():
@@ -954,7 +956,7 @@ class FnLowerer:
         self.emit(BoundsCheck(idx, limit))
         base = self.new_addr()
         self.emit(LoadScalar(base, span_slot, 0))
-        stride = self.layout_of(recv_ty.element).stride
+        stride = self.layout_of(recv_ty.element).size
         if stride == 0:
             return base
         out = self.new_addr()
@@ -1033,7 +1035,7 @@ class FnLowerer:
         self, node: tir.Array, concrete: tir.Type, dst: int | None
     ) -> None:
         assert isinstance(concrete, tir.ArrayType)
-        stride = self.layout_of(concrete.element).stride
+        stride = self.layout_of(concrete.element).size
         self._lower_aggregate(
             node,
             concrete,
@@ -1060,16 +1062,12 @@ class FnLowerer:
                 return struct.pack(PRIM_PACK[concrete.name], val.value)
             case tir.Array(elements=elements):
                 assert isinstance(concrete, tir.ArrayType)
-                elem_lay = self.layout_of(concrete.element)
-                pad = b"\x00" * (elem_lay.stride - elem_lay.size)
                 buf = bytearray()
                 for element in elements:
                     raw = self._const_bytes(element, concrete.element)
                     if raw is None:
                         return None
                     buf.extend(raw)
-                    if pad:
-                        buf.extend(pad)
                 return bytes(buf)
             case tir.Build(tag=tag, fields=fields):
                 assert isinstance(concrete, tir.DataType)
@@ -1159,6 +1157,17 @@ class FnLowerer:
                     addr = self._lower_addr(all_args[0])
                     self.emit(LoadScalar(dst, addr, PTR_SIZE))
                 return
+            case (
+                "arc_new"
+                | "arc_get"
+                | "span_alloc"
+                | "span_subspan"
+                | "span_set"
+                | "span_raw"
+            ):
+                raise InternalError(
+                    f"intrinsic {link_name!r} lowering requires Phase 3 Perceus RC"
+                )
             case _:
                 raise InternalError(f"unknown intrinsic {link_name!r}")
 

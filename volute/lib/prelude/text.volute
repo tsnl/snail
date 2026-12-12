@@ -7,7 +7,7 @@ import {
 }
 
 # Immutable UTF-8 text.
-struct Text { bytes: []UInt8 }
+struct Text { bytes: Span<UInt8> }
   def len(self) noa -> USize = self.bytes.len()
 
   def byte(self, index: USize) noa -> UInt8 = self.bytes[index]

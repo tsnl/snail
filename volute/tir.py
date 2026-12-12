@@ -28,7 +28,9 @@ __all__ = [
     "UINT8",
     "UNIT",
     "USIZE",
+    "ArcType",
     "Array",
+    "ArrayToSpan",
     "ArrayType",
     "Build",
     "Call",
@@ -60,6 +62,7 @@ __all__ = [
     "PrimUnary",
     "PrimitiveType",
     "Program",
+    "PtrType",
     "Seq",
     "SpanType",
     "StructDecl",
@@ -88,6 +91,7 @@ __all__ = [
     "is_type",
     "map_types",
     "match_trait_impl",
+    "resolve_drop_impl",
     "resolve_trait_impl",
     "struct_fields_of",
     "substitute",
@@ -120,6 +124,7 @@ def elaborate(
         entry=main,
         config=config,
         impls_by_trait={tr: tuple(xs) for tr, xs in el.impls_by_trait.items()},
+        drop_trait=el.core_trait("Drop"),
     )
 
 
@@ -130,6 +135,7 @@ class Program:
     entry: MethodDecl
     config: vocab.BuildConfig
     impls_by_trait: Mapping[TraitDecl, tuple[ImplDecl, ...]]
+    drop_trait: TraitDecl
 
 
 def is_type(arg: GenericArg) -> TypeIs[Type]:
@@ -145,6 +151,10 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
             return fn(ArrayType(map_types(element, fn), length))
         case SpanType(element=element):
             return fn(SpanType(map_types(element, fn)))
+        case ArcType(target=target):
+            return fn(ArcType(map_types(target, fn)))
+        case PtrType(target=target):
+            return fn(PtrType(map_types(target, fn)))
         case DataType(decl=decl, args=args):
             return fn(
                 DataType(
@@ -186,6 +196,10 @@ def substitute(type_: Type, env: Mapping[GenericParam, GenericArg]) -> Type:
             return ArrayType(substitute(element, env), substitute_value(length, env))
         case SpanType(element=element):
             return SpanType(substitute(element, env))
+        case ArcType(target=target):
+            return ArcType(substitute(target, env))
+        case PtrType(target=target):
+            return PtrType(substitute(target, env))
         case DataType(decl=decl, args=args):
             return DataType(decl, tuple(substitute_arg(a, env) for a in args))
 
@@ -217,6 +231,8 @@ def free_params(type_: Type) -> frozenset[GenericParam]:
                     found.add(length)
             case SpanType(element=element):
                 walk(element)
+            case ArcType(target=target) | PtrType(target=target):
+                walk(target)
             case DataType(args=args):
                 for a in args:
                     if is_type(a):
@@ -342,21 +358,26 @@ def resolve_trait_impl(
     receiver: Type,
 ) -> tuple[ImplDecl, tuple[GenericArg, ...]]:
     """Find the concrete impl of `trait` for `receiver` during specialization."""
-
-    def implements_concrete(ty: Type, tr: TraitRef) -> bool:
-        return any(
-            match_trait_impl(impl, ty, tr.args, implements_concrete) is not None
-            for impl in impls_by_trait.get(tr.decl, ())
-        )
-
-    for impl in impls_by_trait.get(trait.decl, ()):
-        bindings = match_trait_impl(impl, receiver, trait.args, implements_concrete)
-        if bindings is not None:
-            return impl, bindings
+    found = find_trait_impl(impls_by_trait, trait, receiver, set())
+    if found is not None:
+        return found
     raise InternalError(
         f"missing impl of {describe_trait(trait, qualified=True)} for"
         f" {describe(receiver)}"
     )
+
+
+def resolve_drop_impl(
+    impls_by_trait: Mapping[TraitDecl, Iterable[ImplDecl]],
+    drop_trait: TraitDecl,
+    receiver: Type,
+) -> tuple[MethodDecl, ImplDecl, tuple[GenericArg, ...]] | None:
+    """Return the concrete `Drop::drop` impl for `receiver`, if any."""
+    found = find_trait_impl(impls_by_trait, TraitRef(drop_trait, ()), receiver, set())
+    if found is None:
+        return None
+    impl, bindings = found
+    return impl.methods["drop"], impl, bindings
 
 
 def describe_value(val: ValueArg) -> str:
@@ -388,7 +409,11 @@ def describe(type_: Type, qualified: bool = False) -> str:
         case ArrayType(element=element, length=length):
             return f"[{describe_value(length)}]{describe(element, qualified)}"
         case SpanType(element=element):
-            return f"[]{describe(element, qualified)}"
+            return f"Span<{describe(element, qualified)}>"
+        case ArcType(target=target):
+            return f"Arc<{describe(target, qualified)}>"
+        case PtrType(target=target):
+            return f"Ptr<{describe(target, qualified)}>"
         case DataType(decl=decl, args=args):
             name = decl.qualified if qualified else decl.name
             if not args:
@@ -663,6 +688,23 @@ class SpanType:
     element: Type
 
 
+@dataclass(frozen=True)
+class ArcType:
+    target: Type
+
+
+@dataclass(frozen=True)
+class PtrType:
+    target: Type
+
+
+BUILTIN_GENERICS: Mapping[str, type[ArcType | SpanType | PtrType]] = {
+    "Arc": ArcType,
+    "Span": SpanType,
+    "Ptr": PtrType,
+}
+
+
 @dataclass(eq=False)
 class ParamType:
     """A rigid type parameter; compared and hashed by identity across declarations."""
@@ -688,7 +730,9 @@ class ValueConst:
     type: PrimitiveType
 
 
-type Type = PrimitiveType | DataType | ArrayType | SpanType | ParamType
+type Type = (
+    PrimitiveType | DataType | ArrayType | SpanType | ArcType | PtrType | ParamType
+)
 type ValueArg = ValueConst | ValueParam
 type GenericParam = ParamType | ValueParam
 type GenericArg = Type | ValueArg
@@ -700,7 +744,6 @@ AST_TYPE_NODES = (
     ast.PrimitiveType,
     ast.IdType,
     ast.ArrayType,
-    ast.SpanType,
 )
 
 BOOL = PrimitiveType("Bool")
@@ -798,6 +841,12 @@ class Array:
 
 
 @dataclass(frozen=True)
+class ArrayToSpan:
+    array: Expr
+    type: SpanType
+
+
+@dataclass(frozen=True)
 class Build:
     """Construct a data value (`fields` in source eval order; `tag=0` for structs)."""
 
@@ -846,6 +895,7 @@ type Expr = (
     | Index
     | Tag
     | Array
+    | ArrayToSpan
     | Build
     | Convert
     | Call
@@ -1247,13 +1297,12 @@ class Elaborator:
         if impl.trait is not None:
             self.impls_by_trait.setdefault(impl.trait.decl, []).append(impl)
 
-    def _attach_impl_to_modules(self, impl: ImplDecl, node: ast.Impl | None) -> None:
+    def _attach_impl_to_modules(self, impl: ImplDecl) -> None:
         if impl.trait is not None:
             for mod in self.modules_seeing.get(impl.trait.decl, ()):
                 add_module_impl(mod, impl)
-        elif node is not None and isinstance(node.type, ast.IdType):
-            decl = impl.module.visible[node.type.name]
-            for mod in self.modules_seeing.get(decl, ()):
+        elif isinstance(impl.target, DataType):
+            for mod in self.modules_seeing.get(impl.target.decl, ()):
                 add_module_impl(mod, impl)
         else:
             for mod in self.modules.values():
@@ -1297,7 +1346,7 @@ class Elaborator:
                 )
             self.prim_impls.append(impl)
             self._record_impl(impl)
-            self._attach_impl_to_modules(impl, None)
+            self._attach_impl_to_modules(impl)
 
         peq = core_trait("PartialEq")
         eq = core_trait("Eq")
@@ -1410,7 +1459,7 @@ class Elaborator:
             pending.resolved = impl
             self.pending_impl_methods[impl] = defs
             self._record_impl(impl)
-            self._attach_impl_to_modules(impl, pending.node)
+            self._attach_impl_to_modules(impl)
             return impl
         finally:
             self.resolving_impls.discard(pending)
@@ -1998,10 +2047,6 @@ class Elaborator:
         match node:
             case ast.PrimitiveType(name=name):
                 return PrimitiveType(name)
-            case ast.SpanType(element=element):
-                return SpanType(
-                    self._resolve(element, scope, module, check_bounds=check_bounds)
-                )
             case ast.ArrayType(element=element, length=length):
                 elem = self._resolve(element, scope, module, check_bounds=check_bounds)
                 val = self.resolve_value_arg(length, USIZE, scope, module)
@@ -2017,6 +2062,23 @@ class Elaborator:
                         )
                 return ArrayType(elem, val)
             case ast.IdType(name=name, arguments=arguments):
+                if name in BUILTIN_GENERICS:
+                    if len(arguments) != 1:
+                        raise UserError(
+                            node.loc,
+                            "type-argument-count",
+                            f"{name} expects 1 type argument",
+                        )
+                    arg = arguments[0]
+                    if not isinstance(arg, AST_TYPE_NODES):
+                        raise UserError(
+                            arg.loc,
+                            "type-mismatch",
+                            f"expected a type argument for {name}",
+                        )
+                    return BUILTIN_GENERICS[name](
+                        self._resolve(arg, scope, module, check_bounds=check_bounds)
+                    )
                 if name not in scope:
                     raise UserError(
                         node.loc, "missing-symbol", f"unknown type {name!r}"
@@ -2103,7 +2165,11 @@ class Elaborator:
         *,
         check_bounds: bool,
     ) -> TraitRef:
-        if isinstance(node, ast.IdType) and node.name not in scope:
+        if (
+            isinstance(node, ast.IdType)
+            and node.name not in scope
+            and node.name not in BUILTIN_GENERICS
+        ):
             raise UserError(node.loc, "missing-symbol", f"unknown trait {node.name!r}")
         found = scope.get(node.name) if isinstance(node, ast.IdType) else None
         if not isinstance(found, TraitDecl):
@@ -2205,30 +2271,16 @@ class Elaborator:
     def implements(self, type_: Type, trait: TraitRef) -> bool:
         if isinstance(type_, ParamType) and trait in type_.bounds:
             return True
-        self.ensure_trait_impls(trait.decl, type_)
-        key = (type_, trait)
-        if key in self.proving:
-            raise UserError(
-                trait.decl.loc,
-                "bound-cycle",
-                f"whether {describe(type_)} implements {describe_trait(trait)}"
-                " depends on itself",
+        return (
+            find_trait_impl(
+                self.impls_by_trait,
+                trait,
+                type_,
+                self.proving,
+                ensure=self.ensure_trait_impls,
             )
-        if len(self.proving) >= IMPL_DEPTH_LIMIT:
-            raise UserError(
-                trait.decl.loc,
-                "bound-cycle",
-                f"trait resolution depth limit ({IMPL_DEPTH_LIMIT}) exceeded"
-                f" while checking {trait.decl.name}",
-            )
-        self.proving.add(key)
-        try:
-            return any(
-                match_trait_impl(impl, type_, trait.args, self.implements) is not None
-                for impl in self.impls_by_trait.get(trait.decl, ())
-            )
-        finally:
-            self.proving.discard(key)
+            is not None
+        )
 
     def match_impl_partial(
         self,
@@ -2410,13 +2462,17 @@ class BodyElaborator:
     ids: Iterator[int]
     in_noa: bool = False
 
-    def check_noa_call(self, method: MethodDecl, loc: Loc) -> None:
-        if self.in_noa and not method.noa:
+    def check_noa(self, name: str, loc: Loc) -> None:
+        if self.in_noa:
             raise UserError(
                 loc,
                 "noa-violation",
-                f"noa function cannot call allocating method {method.name!r}",
+                f"noa function cannot call allocating method {name!r}",
             )
+
+    def check_noa_call(self, method: MethodDecl, loc: Loc) -> None:
+        if not method.noa:
+            self.check_noa(method.name, loc)
 
     def fresh_local(self, name: str, ty: Type) -> Local:
         return Local(next(self.ids), name, ty)
@@ -2456,8 +2512,8 @@ class BodyElaborator:
                 )
             case ast.LidExpr(name=name):
                 return self.lookup_value(name, node.loc)
-            case ast.VarExpr():
-                return self.var(node, expected)
+            case ast.LetExpr():
+                return self.let(node, expected)
             case ast.MatchExpr():
                 return self.match(node, expected)
             case ast.DotExpr():
@@ -2520,7 +2576,7 @@ class BodyElaborator:
             self.elaborator.text_type(),
         )
 
-    def var(self, node: ast.VarExpr, expected: Type | None) -> Expr:
+    def let(self, node: ast.LetExpr, expected: Type | None) -> Expr:
         init = (
             self.expr(node.init)
             if node.type is None
@@ -2528,29 +2584,29 @@ class BodyElaborator:
         )
         match node.pattern:
             case ast.WildcardPattern():
-                rest = self.expr(node.rest, expected)
-                return Seq(init, rest, rest.type)
+                body = self.expr(node.body, expected)
+                return Seq(init, body, body.type)
             case ast.BindPattern(name=name):
                 local = self.fresh_local(name, init.type)
-                rest = self.with_values({name: local}).expr(node.rest, expected)
-                return Var(local, init, rest, rest.type)
+                body = self.with_values({name: local}).expr(node.body, expected)
+                return Var(local, init, body, body.type)
             case _:
                 pat, bindings = self._parse_pattern(node.pattern, init.type)
                 locals_ = unique_map(bindings, "binding")
-                rest = self.with_values(locals_).expr(node.rest, expected)
-                subj = self.fresh_local("var", init.type)
+                body = self.with_values(locals_).expr(node.body, expected)
+                subj = self.fresh_local("let", init.type)
                 used: set[int] = set()
                 tree = self._compile_matrix(
                     (subj,),
                     (PatRow((pat,), 0, ()),),
-                    (rest,),
-                    rest.type,
+                    (body,),
+                    body.type,
                     used,
                     node.pattern.loc,
                     "refutable-pattern",
                     f"this pattern does not match every {describe(init.type)}",
                 )
-                return Var(subj, init, tree, rest.type)
+                return Var(subj, init, tree, body.type)
 
     def conversion(self, node: ast.ConversionExpr) -> Convert:
         value = self.expr(node.value)
@@ -2700,6 +2756,8 @@ class BodyElaborator:
     def static_call(
         self, node: ast.StaticMethodCallExpr, expected: Type | None
     ) -> Expr:
+        if node.receiver.name in BUILTIN_GENERICS and not node.receiver.arguments:
+            return self._builtin_generic_static_call(node.receiver.name, node, expected)
         named = self.types.get(node.receiver.name)
         if isinstance(named, TraitDecl):
             return self.call_through_trait(named, node, expected)
@@ -2740,6 +2798,115 @@ class BodyElaborator:
             expected,
             node.loc,
         )
+
+    def _builtin_generic_static_call(
+        self,
+        name: str,
+        node: ast.StaticMethodCallExpr,
+        expected: Type | None,
+    ) -> Expr:
+        ctor = BUILTIN_GENERICS[name]
+        if not self.elaborator.declarations_resolved:
+            self.elaborator.ensure_inherent_impls(ctor(UNIT))
+        matches: list[tuple[ImplDecl, MethodDecl]] = []
+        for impl in tuple(self.module.inherent_impls):
+            if not isinstance(impl.target, ctor):
+                continue
+            method = (
+                impl.methods.get(node.method)
+                if self.elaborator.declarations_resolved
+                else self.elaborator.ensure_impl_method(impl, node.method)
+            )
+            if method is not None:
+                matches.append((impl, method))
+        if len(matches) > 1:
+            places = ", ".join(impl.loc.as_link() for impl, _ in matches)
+            raise UserError(
+                node.loc,
+                "ambiguous-method",
+                f"{name}::{node.method} is ambiguous: {places}",
+            )
+        if matches and not matches[0][1].has_self:
+            impl, method = matches[0]
+            self.check_noa_call(method, node.loc)
+            if len(node.arguments) != len(method.params):
+                raise UserError(
+                    node.loc,
+                    "argument-count",
+                    f"{method.name} expects {len(method.params)} arguments,"
+                    f" got {len(node.arguments)}",
+                )
+            all_formals = (*impl.formals, *method.formals)
+            all_args, checked, res_type = self.instantiate(
+                all_formals,
+                tuple(ty for _, ty in method.params),
+                method.result,
+                node.type_arguments,
+                node.arguments,
+                expected,
+                node.loc,
+                method.name,
+            )
+            split = len(impl.formals)
+            return Call(
+                method,
+                impl,
+                all_args[:split],
+                all_args[split:],
+                None,
+                checked,
+                res_type,
+            )
+        if not node.arguments:
+            if matches or self._has_builtin_trait_instance_method(ctor, node.method):
+                raise UserError(
+                    node.loc,
+                    "receiver-mismatch",
+                    "instance method requires a value receiver",
+                )
+            raise UserError(
+                node.loc, "missing-method", f"{name} has no method {node.method!r}"
+            )
+        recv = self.expr(node.arguments[0])
+        if isinstance(recv.type, ctor):
+            return self._lookup_and_call(
+                recv.type,
+                recv,
+                node.method,
+                node.type_arguments,
+                node.arguments[1:],
+                expected,
+                node.loc,
+            )
+        if matches or self._has_builtin_trait_instance_method(ctor, node.method):
+            raise UserError(
+                node.arguments[0].loc,
+                "type-mismatch",
+                f"expected {name}<...>, found {describe(recv.type)}",
+            )
+        raise UserError(
+            node.loc, "missing-method", f"{name} has no method {node.method!r}"
+        )
+
+    def _has_builtin_trait_instance_method(
+        self,
+        ctor: type[ArcType | SpanType | PtrType],
+        method_name: str,
+    ) -> bool:
+        probe = ctor(UNIT)
+        if not self.elaborator.declarations_resolved:
+            for decl in dict.fromkeys(self.module.visible.values()):
+                if isinstance(decl, TraitDecl):
+                    self.elaborator.ensure_trait_impls(decl, probe)
+                    self.elaborator.ensure_trait_methods(decl)
+        for trait, bucket in tuple(self.module.trait_impls.items()):
+            trait_method = trait.methods.get(method_name)
+            if trait_method is None or not trait_method.has_self:
+                continue
+            for impl in tuple(bucket):
+                if isinstance(impl.target, ctor | ParamType):
+                    return True
+        return False
 
     def call_through_trait(
         self,
@@ -2968,15 +3135,18 @@ class BodyElaborator:
         if (
             receiver is not None
             and only is None
-            and name == "len"
             and isinstance(receiver.type, ArrayType)
+            and name in ("len", "span")
         ):
             if type_args or arguments:
                 raise UserError(
                     loc,
                     "argument-count",
-                    "len takes a receiver and 0 arguments",
+                    f"{name} takes a receiver and 0 arguments",
                 )
+            if name == "span":
+                self.check_noa("span", loc)
+                return ArrayToSpan(receiver, SpanType(receiver.type.element))
             length = receiver.type.length
             len_expr: Expr = (
                 Const(length.value, USIZE)
@@ -3614,6 +3784,12 @@ class BodyElaborator:
                         "pattern-mismatch",
                         f"extern struct {named.name} cannot be destructured",
                     )
+                if isinstance(named, type):
+                    raise UserError(
+                        node.loc,
+                        "pattern-mismatch",
+                        f"{node.type} cannot be destructured",
+                    )
                 if isinstance(named, StructDecl | EnumDecl):
                     self.elaborator.ensure_data_cases(named)
                 if not isinstance(subject, DataType) or subject.decl is not named:
@@ -3641,6 +3817,12 @@ class BodyElaborator:
                         node.loc,
                         "pattern-mismatch",
                         f"extern struct {named.name} cannot be destructured",
+                    )
+                if isinstance(named, type):
+                    raise UserError(
+                        node.loc,
+                        "pattern-mismatch",
+                        f"{node.type} cannot be destructured",
                     )
                 if isinstance(named, StructDecl | EnumDecl):
                     self.elaborator.ensure_data_cases(named)
@@ -3692,7 +3874,11 @@ class BodyElaborator:
             bindings.extend(sub)
         return PatFields(tag, parts), tuple(bindings)
 
-    def _lookup_type(self, name: str, loc: Loc) -> Type | Decl | ValueParam:
+    def _lookup_type(
+        self, name: str, loc: Loc
+    ) -> Type | Decl | ValueParam | type[ArcType | SpanType | PtrType]:
+        if name in BUILTIN_GENERICS:
+            return BUILTIN_GENERICS[name]
         if name not in self.types:
             raise UserError(loc, "missing-symbol", f"unknown type {name!r}")
         return self.types[name]
@@ -4107,6 +4293,10 @@ def type_children(
             return ((e1, e2), (n1, n2))
         case SpanType(element=e1), SpanType(element=e2):
             return ((e1, e2),)
+        case ArcType(target=t1), ArcType(target=t2):
+            return ((t1, t2),)
+        case PtrType(target=t1), PtrType(target=t2):
+            return ((t1, t2),)
         case _:
             return None
 
@@ -4129,6 +4319,8 @@ def impl_target_key(node: ast.Impl, module: Module) -> TargetKey:
     match node.type:
         case ast.PrimitiveType(name=name):
             return ("prim", name)
+        case ast.IdType(name=name) if name in BUILTIN_GENERICS:
+            return name.lower()
         case ast.IdType(name=name) if isinstance(
             decl := module.visible.get(name),
             StructDecl | ExternStructDecl | EnumDecl,
@@ -4136,8 +4328,6 @@ def impl_target_key(node: ast.Impl, module: Module) -> TargetKey:
             return decl
         case ast.ArrayType():
             return "array"
-        case ast.SpanType():
-            return "span"
         case _:
             return None
 
@@ -4152,6 +4342,10 @@ def type_key(type_: Type) -> TargetKey:
             return "array"
         case SpanType():
             return "span"
+        case ArcType():
+            return "arc"
+        case PtrType():
+            return "ptr"
         case ParamType():
             return None
 
@@ -4159,11 +4353,57 @@ def type_key(type_: Type) -> TargetKey:
 IMPL_DEPTH_LIMIT = 64
 
 
+def find_trait_impl(
+    impls_by_trait: Mapping[TraitDecl, Iterable[ImplDecl]],
+    trait: TraitRef,
+    receiver: Type,
+    proving: set[tuple[Type, TraitRef]],
+    *,
+    ensure: Callable[[TraitDecl, Type], None] | None = None,
+) -> tuple[ImplDecl, tuple[GenericArg, ...]] | None:
+    """Find a concrete impl of `trait` for `receiver` with cycle and depth guards."""
+    if ensure is not None:
+        ensure(trait.decl, receiver)
+    key = (receiver, trait)
+    if key in proving:
+        raise UserError(
+            trait.decl.loc,
+            "bound-cycle",
+            f"whether {describe(receiver)} implements {describe_trait(trait)}"
+            " depends on itself",
+        )
+    if len(proving) >= IMPL_DEPTH_LIMIT:
+        raise UserError(
+            trait.decl.loc,
+            "bound-cycle",
+            f"trait resolution depth limit ({IMPL_DEPTH_LIMIT}) exceeded"
+            f" while checking {trait.decl.name}",
+        )
+    proving.add(key)
+    try:
+
+        def proves(ty: Type, tr: TraitRef) -> bool:
+            if isinstance(ty, ParamType) and tr in ty.bounds:
+                return True
+            return (
+                find_trait_impl(impls_by_trait, tr, ty, proving, ensure=ensure)
+                is not None
+            )
+
+        for impl in impls_by_trait.get(trait.decl, ()):
+            bindings = match_trait_impl(impl, receiver, trait.args, proves)
+            if bindings is not None:
+                return impl, bindings
+        return None
+    finally:
+        proving.discard(key)
+
+
 def is_local_type(type_: Type, module: Module) -> bool:
     if isinstance(type_, DataType):
         return type_.decl.module is module
     return is_prelude(module.name) and isinstance(
-        type_, PrimitiveType | ArrayType | SpanType
+        type_, PrimitiveType | ArrayType | SpanType | ArcType | PtrType
     )
 
 

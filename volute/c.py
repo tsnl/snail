@@ -351,8 +351,13 @@ class FunctionEmitter:
             case mir.BoundsCheck(i, limit, literal):
                 w.stmt(f"if ({v(i)} >= {limit if literal else v(limit)}) abort()")
             case mir.LoadScalar(d, s, off):
-                ty = primitive(loc[d])
-                w.stmt(f"{v(d)} = {narrow(f'vl_get_{MEMORY[ty]}({addr(s, off)})', ty)}")
+                if loc[d].layout.scalar == "ptr":
+                    w.stmt(f"{v(d)} = vl_get_word({addr(s, off)})")
+                else:
+                    ty = primitive(loc[d])
+                    w.stmt(
+                        f"{v(d)} = {narrow(f'vl_get_{MEMORY[ty]}({addr(s, off)})', ty)}"
+                    )
             case mir.CloneMem(d, s):
                 layout = loc[d].layout
                 w.stmt(f"vl_copy({addr(d)}, {addr(s)}, {layout.size})")
@@ -397,7 +402,9 @@ class FunctionEmitter:
 
     def store_value(self, w: CWriter, dst: str, src: int) -> None:
         layout = self.fn.locals[src].layout
-        if layout.prim is not None:
+        if layout.scalar == "ptr":
+            w.stmt(f"vl_put_word({dst}, {self.value(src)})")
+        elif layout.prim is not None:
             w.stmt(f"vl_put_{MEMORY[layout.prim]}({dst}, {self.value(src)})")
         elif layout.size:
             w.stmt(f"vl_copy({dst}, {self.address(src)}, {layout.size})")
@@ -626,3 +633,5 @@ def c_type(vt: mir.ValType | None) -> str:
             return "float"
         case "f64":
             return "double"
+        case "ptr":
+            return "uintptr_t"

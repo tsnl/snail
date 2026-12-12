@@ -96,14 +96,14 @@ All advice applies to both Python and Volute unless explicitly specified or inap
         per-line.
     -   (Python) Use `make format` to enforce formatting.
 
--   (Volute) Indent by two spaces. A block in parentheses opens with `( ` where its line starts, puts each
-    statement on a line of its own after it, and closes with ` )` after its value:
+-   (Volute) Indent by two spaces. Use ML-style `let ... in` bindings and `;` for sequencing:
 
     ```volute
-    var big_value =
-    ( var x = 42;
-      var y = 44;
-      x + y );
+    let big_value =
+      let x = 42 in
+      let y = 44 in
+      x + y
+    in
     big_value
     ```
 
