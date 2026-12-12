@@ -239,9 +239,9 @@ static void submit_dispatch(VoluteWgpuDevice *dev,
  * Public FFI entrypoints
  */
 
-VoluteHostRef volute_wgpu__device_create(uintptr_t wgsl_span_ptr) {
-    uintptr_t src_addr = vl_get_word(wgsl_span_ptr);
-    uintptr_t src_len = vl_get_word(wgsl_span_ptr + sizeof(uintptr_t));
+VoluteHostRef volute_wgpu__device_create(const VoluteSpan *wgsl_span) {
+    const char *src_data = (const char *)wgsl_span->data;
+    size_t src_len = (size_t)wgsl_span->len;
 
     VoluteWgpuDevice *dev = (VoluteWgpuDevice *)calloc(1, sizeof(VoluteWgpuDevice));
     if (!dev) die_wgpu("out of memory");
@@ -287,8 +287,8 @@ VoluteHostRef volute_wgpu__device_create(uintptr_t wgsl_span_ptr) {
     dev->queue = wgpuDeviceGetQueue(dev->device);
 
     WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code.data = (const char *)src_addr;
-    wgsl.code.length = (size_t)src_len;
+    wgsl.code.data = src_data;
+    wgsl.code.length = src_len;
     WGPUShaderModuleDescriptor sm_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     sm_desc.nextInChain = &wgsl.chain;
     dev->shader = wgpuDeviceCreateShaderModule(dev->device, &sm_desc);
@@ -333,18 +333,18 @@ VoluteHostRef volute_wgpu__buffer_alloc(void *dev_ptr, uintptr_t count) {
     return (VoluteHostRef){ .value = buf, .release = release_buffer };
 }
 
-VoluteHostRef volute_wgpu__buffer_upload(void *dev_ptr, uintptr_t data_ptr, uintptr_t count) {
+VoluteHostRef volute_wgpu__buffer_upload(void *dev_ptr, const void *data_ptr, uintptr_t count) {
     VoluteHostRef ref = volute_wgpu__buffer_alloc(dev_ptr, count);
     if (count > 0) {
         VoluteWgpuDevice *dev = (VoluteWgpuDevice *)dev_ptr;
         VoluteWgpuBuffer *buf = (VoluteWgpuBuffer *)ref.value;
-        wgpuQueueWriteBuffer(dev->queue, buf->buffer, 0, (const void *)data_ptr,
+        wgpuQueueWriteBuffer(dev->queue, buf->buffer, 0, data_ptr,
                              (size_t)count * sizeof(float));
     }
     return ref;
 }
 
-void volute_wgpu__buffer_readback(void *dev_ptr, void *buf_ptr, uintptr_t dst_ptr, uintptr_t count) {
+void volute_wgpu__buffer_readback(void *dev_ptr, void *buf_ptr, void *dst_ptr, uintptr_t count) {
     if (count == 0) return;
     VoluteWgpuDevice *dev = (VoluteWgpuDevice *)dev_ptr;
     VoluteWgpuBuffer *src = (VoluteWgpuBuffer *)buf_ptr;
@@ -378,7 +378,7 @@ void volute_wgpu__buffer_readback(void *dev_ptr, void *buf_ptr, uintptr_t dst_pt
 
     const void *mapped = wgpuBufferGetConstMappedRange(staging, 0, (size_t)byte_size);
     if (!mapped) die_wgpu("wgpuBufferGetConstMappedRange returned NULL");
-    memcpy((void *)dst_ptr, mapped, (size_t)byte_size);
+    memcpy(dst_ptr, mapped, (size_t)byte_size);
     wgpuBufferUnmap(staging);
     wgpuBufferRelease(staging);
 }
@@ -397,7 +397,7 @@ void volute_wgpu__dispatch_fill(void *dev_ptr, uint32_t count, float value, void
 
 void volute_wgpu__dispatch2(void *dev_ptr,
                             uint32_t pipeline_id,
-                            uintptr_t params_ptr,
+                            const void *params_ptr,
                             uintptr_t params_len,
                             void *in_a_ptr,
                             void *out_ptr,
@@ -417,7 +417,7 @@ void volute_wgpu__dispatch2(void *dev_ptr,
 }
 
 void volute_wgpu__dispatch_scalar(void *dev_ptr,
-                                  uintptr_t params_ptr,
+                                  const void *params_ptr,
                                   uintptr_t params_len,
                                   float scalar,
                                   void *in_a_ptr,
@@ -441,7 +441,7 @@ void volute_wgpu__dispatch_scalar(void *dev_ptr,
 
 void volute_wgpu__dispatch3(void *dev_ptr,
                             uint32_t pipeline_id,
-                            uintptr_t params_ptr,
+                            const void *params_ptr,
                             uintptr_t params_len,
                             void *in_a_ptr,
                             void *in_b_ptr,

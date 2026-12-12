@@ -1725,6 +1725,18 @@ class Elaborator:
             if impl.trait is not None:
                 assert pending.node.trait is not None
                 self._check_trait_bounds(impl.trait, pending.node.trait.loc)
+                if (
+                    impl.trait.decl.module.name == "prelude.core"
+                    and impl.trait.decl.name == "Drop"
+                    and isinstance(impl.target, DataType)
+                    and isinstance(impl.target.decl, ExternStructDecl)
+                ):
+                    raise UserError(
+                        impl.loc,
+                        "extern-signature",
+                        f"extern struct {impl.target.decl.name} cannot implement Drop;"
+                        " its cleanup is governed by VoluteHostRef.release",
+                    )
         for decl in self.datas:
             self.ensure_data_cases(decl)
         for trait in self.traits:
@@ -1897,6 +1909,16 @@ class Elaborator:
     ) -> None:
         assert impl.trait is not None
         trait_decl = impl.trait.decl
+        if (
+            trait_decl.module.name == "prelude.core"
+            and trait_decl.name == "Drop"
+            and isinstance(written.body, ExternLink)
+        ):
+            raise UserError(
+                written.loc,
+                "extern-signature",
+                "Drop::drop cannot be an extern def; call the extern helper from a Volute def drop(self)",
+            )
         env_trait: dict[GenericParam, GenericArg] = {
             trait_decl.self_param: impl.target,
             **dict(zip(trait_decl.formals, impl.trait.args, strict=True)),
@@ -2594,7 +2616,12 @@ class BodyElaborator:
                 pat, bindings = self._parse_pattern(node.pattern, init.type)
                 locals_ = unique_map(bindings, "binding")
                 body = self.with_values(locals_).expr(node.body, expected)
-                subj = self.fresh_local("let", init.type)
+                if isinstance(init, Local):
+                    subj = init
+                    wrap = False
+                else:
+                    subj = self.fresh_local("let", init.type)
+                    wrap = True
                 used: set[int] = set()
                 tree = self._compile_matrix(
                     (subj,),
@@ -2606,7 +2633,7 @@ class BodyElaborator:
                     "refutable-pattern",
                     f"this pattern does not match every {describe(init.type)}",
                 )
-                return Var(subj, init, tree, body.type)
+                return Var(subj, init, tree, body.type) if wrap else tree
 
     def conversion(self, node: ast.ConversionExpr) -> Convert:
         value = self.expr(node.value)

@@ -7,7 +7,7 @@ from pathlib import Path
 from pprint import pformat
 from typing import Literal, cast
 
-from . import dist, formatter, mir, tir, vocab
+from . import dist, formatter, mir, perceus, tir, vocab
 from .excepts import InternalError, UserError
 from .parser import Parser
 
@@ -53,7 +53,7 @@ def run_compiler(parser: Parser, args: CompileArgs) -> None:
         args.output.with_suffix(".ast"), pformat(entry_file, sort_dicts=False) + "\n"
     )
     checked = tir.elaborate(parsed, args.entry, args.config)
-    lowered = mir.lower(checked)
+    lowered = perceus.apply(mir.lower(checked))
     entry_bin = dist.build(
         lowered,
         args.output,

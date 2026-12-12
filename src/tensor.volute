@@ -10,7 +10,7 @@ import {
 # Polymorphic Float32 tensor algebra implemented by eager CPU, eager GPU, and
 # symbolic traced backends.
 trait Tensor: Add + Add<Float32> + Sub + Sub<Float32> + Mul + Mul<Float32> + Div + Div<Float32> + Neg =
-  def shape(self) -> []USize
+  def shape(self) -> Span<USize>
 
   def exp(self) -> Self
 
@@ -26,11 +26,11 @@ trait Tensor: Add + Add<Float32> + Sub + Sub<Float32> + Mul + Mul<Float32> + Div
 
   def eq_mask(self, other: Self) -> Self
 
-  def reshape(self, shape: []USize) -> Self
+  def reshape(self, shape: Span<USize>) -> Self
 
   def transpose(self, dim0: USize, dim1: USize) -> Self
 
-  def broadcast_to(self, shape: []USize) -> Self
+  def broadcast_to(self, shape: Span<USize>) -> Self
 
   def sum_keepdim(self, axis: USize) -> Self
 
@@ -63,26 +63,26 @@ trait Tensor: Add + Add<Float32> + Sub + Sub<Float32> + Mul + Mul<Float32> + Div
   def mean_all(self) -> Self = self.sum_all() / Float32(self.numel())
 
   def t(self) -> Self =
-    var n = self.ndim();
+    let n = self.ndim() in
     self.transpose(n - 2, n - 1)
 
   def sigmoid(self) -> Self =
-    var one = self.ones_like();
+    let one = self.ones_like() in
     one / (one + (-self).exp())
 
   def softmax(self, axis: USize) -> Self =
-    var shifted = self - self.max_keepdim(axis);
-    var exps = shifted.exp();
+    let shifted = self - self.max_keepdim(axis) in
+    let exps = shifted.exp() in
     exps / exps.sum_keepdim(axis)
 
 # Backend factory for creating root tensors from host data or constants.
 trait TensorContext<T: Tensor> =
-  def from_span(self, data: []Float32, shape: []USize) -> T
+  def from_span(self, data: Span<Float32>, shape: Span<USize>) -> T
 
-  def full(self, shape: []USize, value: Float32) -> T
+  def full(self, shape: Span<USize>, value: Float32) -> T
 
-  def zeros(self, shape: []USize) -> T = self.full(shape, 0.0)
+  def zeros(self, shape: Span<USize>) -> T = self.full(shape, 0.0)
 
-  def ones(self, shape: []USize) -> T = self.full(shape, 1.0)
+  def ones(self, shape: Span<USize>) -> T = self.full(shape, 1.0)
 
   def scalar(self, value: Float32) -> T = self.full(Span::alloc<USize>(0, 0), value)

@@ -62,6 +62,10 @@ void volute_free(void *ptr) {
     free(block->raw);
 }
 
+void volute_release_host_ref(const VoluteHostRef *ref) {
+    if (ref->release) ref->release(ref->value);
+}
+
 size_t volute_report_leaks(void) {
     size_t count = 0;
     for (VoluteBlock *b = volute_blocks; b; b = b->next) {
@@ -71,19 +75,28 @@ size_t volute_report_leaks(void) {
     return count;
 }
 
-static void volute_write_text_span(VoluteSpan *out, const char *src, size_t len) {
+static uint8_t *volute_alloc_byte_span(size_t len, VoluteSpan *out) {
     if (len == 0) {
         out->data = NULL;
         out->len = 0;
         out->box = NULL;
-        return;
+        return NULL;
     }
-    uint8_t *buf = malloc(len);
-    if (!buf) abort();
-    memcpy(buf, src, len);
-    out->data = buf;
+    if (len > SIZE_MAX - 16) abort();
+    uint8_t *base = volute_alloc(16 + len, 16, "Span<UInt8>");
+    uint64_t *meta = (uint64_t *)base;
+    meta[0] = (uint64_t)len;
+    meta[1] = 1;
+    uint8_t *box = base + 16;
+    out->data = box;
     out->len = len;
-    out->box = NULL;
+    out->box = box;
+    return box;
+}
+
+static void volute_write_text_span(VoluteSpan *out, const char *src, size_t len) {
+    uint8_t *buf = volute_alloc_byte_span(len, out);
+    if (buf) memcpy(buf, src, len);
 }
 
 uint32_t volute_text_eq(const VoluteSpan *a, const VoluteSpan *b) {
@@ -95,19 +108,10 @@ uint32_t volute_text_eq(const VoluteSpan *a, const VoluteSpan *b) {
 void volute_text_concat(VoluteSpan *out, const VoluteSpan *a, const VoluteSpan *b) {
     if (a->len > SIZE_MAX - b->len) abort();
     size_t total = a->len + b->len;
-    if (total == 0) {
-        out->data = NULL;
-        out->len = 0;
-        out->box = NULL;
-        return;
-    }
-    uint8_t *buf = malloc(total);
-    if (!buf) abort();
+    uint8_t *buf = volute_alloc_byte_span(total, out);
+    if (!buf) return;
     if (a->len) memcpy(buf, a->data, a->len);
     if (b->len) memcpy(buf + a->len, b->data, b->len);
-    out->data = buf;
-    out->len = total;
-    out->box = NULL;
 }
 
 void volute_format_i64(VoluteSpan *out, int64_t value) {
@@ -164,7 +168,6 @@ void volute_runtime__print_utf8(const VoluteSpan *span) {
 #ifndef VOLUTE_NO_MAIN
 int main(void) {
     volute_run();
-    volute_report_leaks();
-    return 0;
+    return volute_report_leaks() == 0 ? 0 : 2;
 }
 #endif

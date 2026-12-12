@@ -6,7 +6,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from volute import ast, dist, llvm, mir, parser, source, tir, vocab
+from volute import ast, dist, llvm, mir, parser, perceus, source, tir, vocab
 from volute.excepts import InternalError, UserError
 
 __all__ = ["BackendTests"]
@@ -37,8 +37,12 @@ class BackendTests(unittest.TestCase):
         self.assertIsNone(print_impl.defs[0].body)
         self.assertIsInstance(main_impl.defs[0].body, ast.StaticMethodCallExpr)
         src = llvm.emit(
-            mir.lower(
-                tir.elaborate(parser.Parser().program_from_file("main", file), "Main")
+            perceus.apply(
+                mir.lower(
+                    tir.elaborate(
+                        parser.Parser().program_from_file("main", file), "Main"
+                    )
+                )
             )
         ).ir
         self.assertIn('declare void @"print"(ptr', src)
@@ -1219,7 +1223,7 @@ class BackendTests(unittest.TestCase):
                 with self.subTest(path=path.name):
                     expected = entries[path.stem]
                     parsed = parser.Parser().parse_program(path, examples)
-                    program = mir.lower(tir.elaborate(parsed, "Main"))
+                    program = perceus.apply(mir.lower(tir.elaborate(parsed, "Main")))
                     output = Path(directory) / path.stem
                     entry_bin = dist.build(program, output)
                     result = subprocess.run(
@@ -1399,19 +1403,17 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(raised.exception.id, id_)
 
     def test_mir_verifier(self) -> None:
-        span_layout = mir.Layout(24, 8, None, arc=mir.ArcWord(16))
+        span_layout = mir.Layout(24, 8, None, rc=mir.RcSpan(0, 0))
         bool_layout = mir.Layout(1, 1, "i32", prim="Bool")
-        usize_layout = mir.Layout(8, 8, "i64", prim="USize")
         owned_slot = mir.LocalDecl(0, "s", "slot", span_layout)
         flag = mir.LocalDecl(1, "cond", "scalar", bool_layout)
-        length = mir.LocalDecl(2, "len", "scalar", usize_layout)
-        make_zero = (mir.ConstScalar(2, 0), mir.MakeFatPtr(0, None, 2))
+        make_zero = (mir.ConstBytes(0, b""),)
         cases: tuple[tuple[str, mir.Function, str], ...] = (
             (
                 "leak-on-return",
                 mir.Function(
                     "leak",
-                    (owned_slot, flag, length),
+                    (owned_slot, flag),
                     (),
                     None,
                     None,
@@ -1423,7 +1425,7 @@ class BackendTests(unittest.TestCase):
                 "double-drop",
                 mir.Function(
                     "double_drop",
-                    (owned_slot, flag, length),
+                    (owned_slot, flag),
                     (),
                     None,
                     None,
@@ -1440,7 +1442,7 @@ class BackendTests(unittest.TestCase):
                 "overwrite-owned",
                 mir.Function(
                     "overwrite",
-                    (owned_slot, flag, length),
+                    (owned_slot, flag),
                     (),
                     None,
                     None,
@@ -1457,7 +1459,7 @@ class BackendTests(unittest.TestCase):
                 "branch-mismatch",
                 mir.Function(
                     "branch_mismatch",
-                    (owned_slot, flag, length),
+                    (owned_slot, flag),
                     (1,),
                     None,
                     None,
@@ -1468,10 +1470,22 @@ class BackendTests(unittest.TestCase):
                 ),
                 "branch ownership mismatch",
             ),
+            (
+                "leak-before-tailcall",
+                mir.Function(
+                    "leak_tail",
+                    (owned_slot, flag),
+                    (),
+                    None,
+                    None,
+                    (*make_zero, mir.TailCall("leak_tail", ())),
+                ),
+                "leaked owned locals before TailCall",
+            ),
         )
         for label, fn, expected in cases:
             with self.subTest(case=label), self.assertRaises(InternalError) as raised:
-                mir.verify(mir.Program((fn,), ()))
+                perceus.verify(mir.Program((fn,), ()))
             self.assertIn(expected, str(raised.exception))
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
@@ -1866,9 +1880,11 @@ class BackendTests(unittest.TestCase):
         )
         parsed = parser.Parser().program_from_file("main", parse(cross_src))
         mac_ir = llvm.emit(
-            mir.lower(
-                tir.elaborate(
-                    parsed, "Main", vocab.build_config("aarch64-apple-darwin")
+            perceus.apply(
+                mir.lower(
+                    tir.elaborate(
+                        parsed, "Main", vocab.build_config("aarch64-apple-darwin")
+                    )
                 )
             )
         ).ir
@@ -1876,9 +1892,11 @@ class BackendTests(unittest.TestCase):
         self.assertIn("macos_kind", mac_ir)
         self.assertNotIn("linux_kind", mac_ir)
         win_ir = llvm.emit(
-            mir.lower(
-                tir.elaborate(
-                    parsed, "Main", vocab.build_config("x86_64-w64-windows-gnu")
+            perceus.apply(
+                mir.lower(
+                    tir.elaborate(
+                        parsed, "Main", vocab.build_config("x86_64-w64-windows-gnu")
+                    )
                 )
             )
         ).ir
@@ -2694,22 +2712,27 @@ class BackendTests(unittest.TestCase):
         self.assertEqual((unit_arr.size, unit_arr.align), (0, 1))
 
         arc = lowerer.layout_of(tys["arc"])
-        self.assertEqual((arc.size, arc.align, arc.arc), (8, 8, mir.ArcWord(0)))
+        self.assertEqual((arc.size, arc.align, arc.scalar), (8, 8, "ptr"))
+        self.assertIsInstance(arc.rc, mir.RcArc)
 
         sp = lowerer.layout_of(tys["sp"])
-        self.assertEqual((sp.size, sp.align, sp.arc), (24, 8, mir.ArcWord(16)))
+        self.assertEqual((sp.size, sp.align, sp.scalar), (24, 8, None))
+        self.assertIsInstance(sp.rc, mir.RcSpan)
 
         ptr = lowerer.layout_of(tys["ptr"])
-        self.assertEqual(
-            (ptr.size, ptr.align, ptr.scalar, ptr.arc), (8, 8, "ptr", None)
-        )
+        self.assertEqual((ptr.size, ptr.align, ptr.scalar, ptr.rc), (8, 8, "ptr", None))
 
         lst = lowerer.layout_of(tys["lst"])
         self.assertEqual(
             (lst.size, lst.align, lst.tag_size, lst.case_offsets),
             (16, 8, 4, ((), (4, 8))),
         )
-        self.assertEqual(lst.arc, mir.ArcCases(((1, mir.ArcWord(8)),)))
+        assert isinstance(lst.rc, mir.RcCases)
+        self.assertEqual(len(lst.rc.cases), 1)
+        self.assertEqual(lst.rc.cases[0][0], 1)
+        self.assertIsInstance(lst.rc.cases[0][1], mir.RcArc)
+        assert isinstance(lst.rc.cases[0][1], mir.RcArc)
+        self.assertEqual(lst.rc.cases[0][1].offset, 8)
 
         with self.assertRaises(UserError) as raised:
             compile_text(
@@ -3074,6 +3097,352 @@ class BackendTests(unittest.TestCase):
                 )
             )
 
+    @unittest.skipUnless(HAS_TOOLS, "clang and ninja are required")
+    def test_perceus_arc_span_cow_and_drop(self) -> None:
+        # 1. `Arc<T>`, `Span<T>`, `arr.span()`, `subspan`, unique & shared COW `set`,
+        #    duplicate operands, RC-bearing spans, and zero leaks.
+        declarations = textwrap.dedent("""\
+            struct Pair<T> { a: T, b: T }
+            struct Ops
+              def dup_use(a: Arc<Int32>, b: Arc<Int32>) -> Int32 = a.get() + b.get()
+              def ignore(unused: Arc<Text>, keep: Int32) -> Int32 = keep
+              def fill_span(s: Span<Int32>, i: USize, n: USize) -> Span<Int32> =
+                if i >= n then s else Ops::fill_span(s.set(i, Int32(i * 10)), i + 1, n)
+            """)
+        body = textwrap.dedent("""\
+            let x = Arc::new(21) in
+            let dup_sum = Ops::dup_use(x, x) in
+            let p = Pair { a = Arc::new(fmt("v{}", 1)), b = Arc::new(fmt("v{}", 2)) } in
+            let ign = Ops::ignore(Arc::new(fmt("drop{}", 99)), 7) in
+            let a1 = [1, 2, 3, 4].span() in
+            let a2 = a1.set(1, 20) in
+            let a3 = a2.set(2, 30) in
+            let s0 = Span::alloc(5, 0) in
+            let s1 = Ops::fill_span(s0, 0, 5) in
+            let sub = s1.subspan(1, 3) in
+            let sub_cow = sub.set(1, 999) in
+            let empty_sub = s1.subspan(2, 0) in
+            let zero_rc = Span::alloc(0, fmt("zero{}", 1)) in
+            let ts = Span::alloc(3, fmt("hi{}", 1)) in
+            let ts2 = ts.set(1, fmt("bye{}", 2)) in
+            let br = if true then p.a.get() else p.b.get() in
+            show(fmt(
+              "{} {} {} {} {} {} {} {} {} {} {} {}",
+              dup_sum,
+              ign,
+              a1[1],
+              a3[1] + a3[2],
+              s1[2],
+              sub[1],
+              sub_cow[1],
+              empty_sub.len(),
+              zero_rc.len(),
+              ts[1],
+              ts2[1],
+              br,
+            ))
+            """)
+        self.assertEqual(
+            run(main_program(body, declarations)),
+            "42 7 2 50 20 20 999 0 0 hi1 bye2 v1\n",
+        )
+        # OOB traps on `subspan` (including overflow-safe `start + len`) and `set`.
+        for bad in (
+            "let s = [1, 2, 3].span() in let _ = s.subspan(2, 2) in ()",
+            "let s = [1, 2, 3].span() in let _ = s.subspan(1, 18446744073709551615) in ()",
+            "let s = [1, 2].span() in let _ = s.set(2, 9) in ()",
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                run(main_program(bad))
+
+        # 2. `Drop` trait runtime execution order: value `Drop`, zero-field `Drop`,
+        #    shared `Arc<Guard>` dropping exactly once, `Span<Guard>::set` dropping
+        #    replaced element, and `Guard` with inner RC `Text` leaking zero bytes.
+        drop_program = textwrap.dedent("""\
+            struct Print
+              extern def print(text: Text) from "volute_runtime__print_utf8"
+
+            struct Guard { id: Int32, label: Text }
+            impl Guard: Drop =
+              def drop(self) = Print::print(fmt("drop({}:{})\\n", self.id, self.label))
+
+            struct ScopeTag
+            impl ScopeTag: Drop =
+              def drop(self) = Print::print("scope_end\\n")
+
+            struct Main
+              def touch(a: Arc<Guard>, b: Arc<Guard>) -> Int32 = a.get().id + b.get().id
+              def main() =
+                let _ = ScopeTag {} in
+                let shared = Arc::new(Guard { id = 1, label = fmt("s{}", 1) }) in
+                let _ = Main::touch(shared, shared) in
+                let gs = [
+                  Guard { id = 2, label = fmt("a{}", 2) },
+                  Guard { id = 3, label = fmt("b{}", 3) },
+                ].span() in
+                let gs = gs.set(0, Guard { id = 4, label = fmt("c{}", 4) }) in
+                Print::print(fmt("len={}\\n", gs.len()))
+            """)
+        self.assertEqual(
+            run(drop_program),
+            "scope_end\n"
+            "drop(1:s1)\n"
+            "drop(1:s1)\n"
+            "drop(1:s1)\n"
+            "drop(2:a2)\n"
+            "drop(4:c4)\n"
+            "drop(3:b3)\n"
+            "len=2\n",
+        )
+        # Shared `Arc<Guard>` without `.get()` copies drops `Guard` strictly ONCE!
+        arc_once_program = textwrap.dedent("""\
+            struct Print
+              extern def print(text: Text) from "volute_runtime__print_utf8"
+
+            struct Guard { id: Int32, label: Text }
+            impl Guard: Drop =
+              def drop(self) = Print::print(fmt("drop({}:{})\\n", self.id, self.label))
+
+            struct Main
+              def keep_both(a: Arc<Guard>, b: Arc<Guard>) =
+                Print::print("inside\\n");
+                let _ = a in
+                let _ = b in
+                Print::print("done\\n")
+              def main() =
+                let g = Arc::new(Guard { id = 7, label = fmt("once{}", 7) }) in
+                Main::keep_both(g, g)
+            """)
+        self.assertEqual(
+            run(arc_once_program),
+            "inside\ndrop(7:once7)\ndone\n",
+        )
+        # `Span::raw()` keeps its backing `Span<T>` alive across `Ptr<T>` uses
+        # (both straight-line and merged across `if` branches, and when `s` is
+        # simultaneously passed by value alongside `s.raw()`).
+        raw_lifetime = textwrap.dedent("""\
+            struct Guard { id: Int32 }
+            impl Guard: Drop =
+              def drop(self) = Print::print(fmt("drop({})\\n", self.id))
+
+            struct Sum
+              def make(n: Int32) -> Span<Int32> =
+                Span::alloc<Int32>(3, n).set(1, n + 10).set(2, n + 20)
+              def both(p: Ptr<Int32>, s: Span<Int32>) -> Int32 =
+                let _ = p in
+                s[0] + s[1] + s[2]
+              def use_guard_ptr(p: Ptr<Guard>) =
+                let _ = p in
+                Print::print("used\\n")
+              def branch_raw(cond: Bool) =
+                let s1 = [Guard { id = 1 }].span() in
+                let s2 = [Guard { id = 2 }].span() in
+                let p = if cond then s1.raw() else s2.raw() in
+                Sum::use_guard_ptr(p)
+            """)
+        self.assertEqual(
+            run(
+                main_program(
+                    "let s = Sum::make(5) in show(Sum::both(s.raw(), s)); Sum::branch_raw(true)",
+                    raw_lifetime,
+                )
+            ),
+            "45\nused\ndrop(1)\ndrop(2)\n",
+        )
+        # Aborting `if` branch with a non-never call while an RC local is live in sibling branch.
+        abort_branch = textwrap.dedent("""\
+            struct Guarded
+              def pick(ok: Bool, msg: Text) -> Text =
+                if ok then
+                  msg
+                else
+                  ( Print::print("err\\n");
+                    Panic::trap() )
+            """)
+        self.assertEqual(
+            run(
+                main_program(
+                    'show(Guarded::pick(true, fmt("ok{}", 1)))',
+                    abort_branch,
+                )
+            ),
+            "ok1\n",
+        )
+        # Destructuring `let Handle { ... } = self` and rebinding `let h = self` inside
+        # `Drop::drop(self)` must NOT re-arm `Drop::drop` into infinite recursion.
+        drop_destructure = textwrap.dedent("""\
+            struct Print
+              extern def print(text: Text) from "volute_runtime__print_utf8"
+
+            struct Handle { id: Int32, name: Text }
+            impl Handle: Drop =
+              def drop(self) =
+                let h = self in
+                let Handle { id, name } = h in
+                Print::print(fmt("free({}:{})\\n", id, name))
+
+            struct Tag
+            impl Tag: Drop =
+              def drop(self) =
+                let t = self in
+                let _ = t in
+                Print::print("tag\\n")
+
+            struct Main
+              def main() =
+                let _ = Handle { id = 9, name = fmt("h{}", 9) } in
+                let _ = Tag {} in
+                Print::print("end\\n")
+            """)
+        self.assertEqual(run(drop_destructure), "free(9:h9)\ntag\nend\n")
+        # `extern def drop(self)` inside `impl ...: Drop` is rejected at elaboration.
+        with self.assertRaises(UserError) as err:
+            elaborate_text(
+                textwrap.dedent("""\
+                    struct Bad
+                    impl Bad: Drop =
+                      extern def drop(self) from "c_bad_drop"
+                    struct Main
+                      def main() = ()
+                    """)
+            )
+        self.assertEqual(err.exception.id, "extern-signature")
+        # `impl <ExternStruct>: Drop` is rejected at elaboration.
+        with self.assertRaises(UserError) as err2:
+            elaborate_text(
+                textwrap.dedent("""\
+                    struct extern HostObj
+                    impl HostObj: Drop =
+                      def drop(self) = ()
+                    struct Main
+                      def main() = ()
+                    """)
+            )
+        self.assertEqual(err2.exception.id, "extern-signature")
+
+    @unittest.skipUnless(HAS_TOOLS, "clang and ninja are required")
+    def test_tco_and_constant_stack_drop_at_o0(self) -> None:
+        # 1. 1,000,000-deep self-TCO + unique COW `Span::set` + nested `let` Move chain at `-O0`.
+        self_tco = textwrap.dedent("""\
+            struct Loop
+              def sum_and_cow(n: Int64, acc: Int64, buf: Span<Int64>) -> Int64 =
+                if n == 0 then
+                  acc + buf[0]
+                else
+                  let a =
+                    let b = Loop::sum_and_cow(n - 1, acc + n, buf.set(0, n)) in
+                    b
+                  in
+                  a
+            """)
+        self.assertEqual(
+            run(
+                main_program(
+                    "let b = Span::alloc<Int64>(1, 0) in show(Loop::sum_and_cow(1000000, 0, b))",
+                    self_tco,
+                )
+            ),
+            "500000500001\n",
+        )
+
+        # 2. 1,000,000-deep mismatched-arity mutual-TCO with aggregate `Span<Int64>` at `-O0`.
+        mutual_tco = textwrap.dedent("""\
+            struct Mutual
+              def even(n: Int64, buf: Span<Int64>) -> Int64 =
+                if n == 0 then
+                  buf[0]
+                else
+                  Mutual::odd(n - 1, buf, 1, 2)
+
+              def odd(n: Int64, buf: Span<Int64>, a: Int64, b: Int64) -> Int64 =
+                if n == 0 then
+                  a + b
+                else
+                  Mutual::even(n - 1, buf.set(0, buf[0] + a))
+            """)
+        self.assertEqual(
+            run(
+                main_program(
+                    "let b = Span::alloc<Int64>(1, 10) in show(Mutual::even(1000000, b))",
+                    mutual_tco,
+                )
+            ),
+            "500010\n",
+        )
+
+        # 3. 1,000,000-node self-recursive `List<Int64>` built & dropped in O(1) stack at `-O0`.
+        list_drop = textwrap.dedent("""\
+            enum List<T>
+              | Nil
+              | Cons { head: T, tail: Arc<List<T>> }
+
+            struct Lists
+              def build(n: Int64, acc: Arc<List<Int64>>) -> Arc<List<Int64>> =
+                if n == 0 then
+                  acc
+                else
+                  Lists::build(n - 1, Arc::new(List::Cons { head = n, tail = acc }))
+
+              def head_or_zero(xs: Arc<List<Int64>>) -> Int64 =
+                match xs.get() with
+                  | List::Nil -> 0
+                  | List::Cons { head, tail = _ } -> head
+            """)
+        self.assertEqual(
+            run(
+                main_program(
+                    "let xs = Lists::build(1000000, Arc::new(List<Int64>::Nil)) in show(Lists::head_or_zero(xs))",
+                    list_drop,
+                )
+            ),
+            "1\n",
+        )
+
+        # 4. 500,000-node mutually-recursive `EvenNode` <-> `OddNode` dropped in O(1) stack at `-O0`.
+        mutual_drop = textwrap.dedent("""\
+            enum EvenNode
+              | End
+              | More { v: Int32, next: Arc<OddNode> }
+
+            enum OddNode
+              | Stop
+              | Next { a: Int32, b: Int32, next: Arc<EvenNode> }
+
+            struct Chain
+              def build_even(n: Int32, acc: Arc<EvenNode>) -> Arc<EvenNode> =
+                if n == 0 then
+                  acc
+                else
+                  Chain::build_odd(n - 1, Arc::new(OddNode::Next { a = n, b = n, next = acc }))
+
+              def build_odd(n: Int32, acc: Arc<OddNode>) -> Arc<EvenNode> =
+                if n == 0 then
+                  Arc::new(EvenNode::More { v = 0, next = acc })
+                else
+                  Chain::build_even(n - 1, Arc::new(EvenNode::More { v = n, next = acc }))
+            """)
+        self.assertEqual(
+            run(
+                main_program(
+                    "let c = Chain::build_even(500000, Arc::new(EvenNode::End)) in let _ = c in show(1)",
+                    mutual_drop,
+                )
+            ),
+            "1\n",
+        )
+
+    @unittest.skipUnless(HAS_TOOLS, "clang and ninja are required")
+    def test_perceus_fuzzer(self) -> None:
+        from tests import fuzz
+
+        for seed in (1, 2, 3, 4):
+            with self.subTest(seed=seed):
+                declarations, body, expected = fuzz.program(seed, 25)
+                self.assertEqual(run(main_program(body, declarations)), expected)
+
 
 #
 # Test helpers
@@ -3187,7 +3556,7 @@ def elaborate_text(
 def compile_text(
     text: str, config: vocab.BuildConfig = vocab.DEFAULT_CONFIG
 ) -> mir.Program:
-    return mir.lower(elaborate_text(text, config))
+    return perceus.apply(mir.lower(elaborate_text(text, config)))
 
 
 def load_program(files: dict[str, str], entry: str = "app/main.volute") -> mir.Program:
@@ -3198,7 +3567,7 @@ def load_program(files: dict[str, str], entry: str = "app/main.volute") -> mir.P
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(textwrap.dedent(text))
         parsed = parser.Parser().parse_program(root / entry, root / "src")
-        return mir.lower(tir.elaborate(parsed, "Main"))
+        return perceus.apply(mir.lower(tir.elaborate(parsed, "Main")))
 
 
 def parse(text: str) -> ast.File:

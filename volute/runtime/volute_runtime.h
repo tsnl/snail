@@ -21,6 +21,7 @@ typedef struct {
 /* Shared tracked aligned heap allocator (defined in volute_runtime.c). */
 void *volute_alloc(size_t size, size_t align, const char *type_name);
 void volute_free(void *ptr);
+void volute_release_host_ref(const VoluteHostRef *ref);
 size_t volute_report_leaks(void);
 
 /* Core host I/O and text helpers (defined in volute_runtime.c). */
