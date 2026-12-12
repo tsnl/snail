@@ -1488,6 +1488,48 @@ class BackendTests(unittest.TestCase):
                 perceus.verify(mir.Program((fn,), ()))
             self.assertIn(expected, str(raised.exception))
 
+        # Passing the same owned local to both an owned and a borrowed param must fail
+        # regardless of parameter order (`(owned, borrowed)` or `(borrowed, owned)`).
+        p0 = mir.LocalDecl(0, "a", "slot", span_layout)
+        p1 = mir.LocalDecl(1, "b", "slot", span_layout)
+        for label, borrowed_p, call_stmt in (
+            (
+                "alias-owned-borrowed-call",
+                (1,),
+                mir.Call(None, "callee", (0, 0), live_rc=()),
+            ),
+            (
+                "alias-borrowed-owned-call",
+                (0,),
+                mir.Call(None, "callee", (0, 0), live_rc=()),
+            ),
+            (
+                "alias-borrowed-owned-tailcall",
+                (0,),
+                mir.TailCall("callee", (0, 0)),
+            ),
+        ):
+            callee = mir.Function(
+                "callee",
+                (p0, p1),
+                (0, 1),
+                None,
+                None,
+                (mir.Drop(0 if borrowed_p == (1,) else 1), mir.Return(None)),
+                borrowed_params=borrowed_p,
+            )
+            caller = mir.Function(
+                "caller",
+                (owned_slot,),
+                (),
+                None,
+                None,
+                (*make_zero, call_stmt, mir.Return(None)),
+            )
+            with self.subTest(case=label), self.assertRaises(InternalError) as raised:
+                perceus.verify(mir.Program((callee, caller), ()))
+            self.assertIn("use/drop of unowned local", str(raised.exception))
+
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_ufcs_inherent_impls_and_turbofish(self) -> None:
         declarations = textwrap.dedent("""\
@@ -3433,6 +3475,250 @@ class BackendTests(unittest.TestCase):
             ),
             "1\n",
         )
+
+    @unittest.skipUnless(HAS_TOOLS, "clang and ninja are required")
+    def test_phase5_optimizations(self) -> None:
+        # 1. Nullable-pointer optimization (`Option<Arc<T>>`, `Option<Cont<T>>`,
+        #    and custom non-empty-first 2-case enum = 8-byte scalar `"ptr"`).
+        nullable_decls = textwrap.dedent("""\
+            enum Maybe
+              | Just { value: Arc<Int64> }
+              | Empty
+
+            struct PairOpt { opt: Option<Arc<Int64>>, n: Int64 }
+            struct PairMaybe { m: Maybe, n: Int64 }
+
+            struct OptOps
+              def touch(
+                a: Option<Arc<Int64>>,
+                b: PairOpt,
+                c: PairMaybe,
+                d: Option<Cont<Int32>>,
+              ) -> Int64 =
+                let x: Int64 = match a with | Option::None -> 0 | Option::Some { value } -> value.get() in
+                let y: Int64 = match b.opt with | Option::None -> 0 | Option::Some { value } -> value.get() in
+                let z: Int64 = match c.m with | Maybe::Empty -> 0 | Maybe::Just { value } -> value.get() in
+                let _ = d in
+                x + y + z + b.n + c.n
+            """)
+        nullable_prog = compile_text(
+            main_program(
+                "let a: Option<Arc<Int64>> = Option::Some { value = Arc::new(10) } in "
+                "let b = PairOpt { opt = a, n = 2 } in "
+                "let c = PairMaybe { m = Maybe::Just { value = Arc::new(30) }, n = 3 } in "
+                "let d: Option<Cont<Int32>> = Option::None in "
+                "show(OptOps::touch(a, b, c, d))",
+                nullable_decls,
+            )
+        )
+        touch_fn = next(f for f in nullable_prog.functions if f.name.endswith(".touch"))
+        p_layouts = [touch_fn.locals[pid].layout for pid in touch_fn.param_locals]
+        # `Option<Arc<Int64>>` is 8-byte scalar ptr with null_tag=0.
+        self.assertEqual(
+            (p_layouts[0].size, p_layouts[0].align, p_layouts[0].scalar), (8, 8, "ptr")
+        )
+        self.assertEqual(p_layouts[0].nullable_null_tag, 0)
+        # `{ opt: Option<Arc<Int64>>, n: Int64 }` is 16 bytes (not 24!).
+        self.assertEqual((p_layouts[1].size, p_layouts[1].align), (16, 8))
+        # `{ m: Maybe, n: Int64 }` is 16 bytes (non-empty-first enum also 8 bytes!).
+        self.assertEqual((p_layouts[2].size, p_layouts[2].align), (16, 8))
+        # `Option<Cont<Int32>>` is 8-byte scalar ptr.
+        self.assertEqual(
+            (p_layouts[3].size, p_layouts[3].align, p_layouts[3].scalar), (8, 8, "ptr")
+        )
+        self.assertEqual(
+            run(
+                main_program(
+                    "let a: Option<Arc<Int64>> = Option::Some { value = Arc::new(10) } in "
+                    "let b = PairOpt { opt = a, n = 2 } in "
+                    "let c = PairMaybe { m = Maybe::Just { value = Arc::new(30) }, n = 3 } in "
+                    "let d: Option<Cont<Int32>> = Option::None in "
+                    "let e: Option<Arc<Int64>> = Option::None in "
+                    "let f = PairOpt { opt = e, n = 1 } in "
+                    "let g = PairMaybe { m = Maybe::Empty, n = 4 } in "
+                    "show(OptOps::touch(a, b, c, d) + OptOps::touch(e, f, g, d))",
+                    nullable_decls,
+                )
+            ),
+            "60\n",
+        )
+
+        # 2. Static immortal `ConstArc`, `TakeArc` in-place reuse (unique & shared),
+        #    and O(1)-stack box-last-field TRMC (`lmap`, `lfilter`, `lappend`, mutual TRMC) at `-O0`.
+        trmc_decls = textwrap.dedent("""\
+            enum List
+              | Nil
+              | Cons { head: Int64, tail: Arc<List> }
+
+            enum Tree
+              | Leaf { v: Int64 }
+              | Node { left: Arc<Tree>, right: Arc<Tree> }
+
+            struct Ops
+              def build(n: Int64, acc: Arc<List>) -> Arc<List> =
+                if n <= 0 then acc
+                else Ops::build(n - 1, Arc::new(List::Cons { head = n, tail = acc }))
+
+              def lmap(xs: Arc<List>) -> Arc<List> =
+                match xs.get() with
+                  | List::Nil -> Arc::new(List::Nil)
+                  | List::Cons { head, tail } ->
+                    Arc::new(List::Cons { head = head + 1, tail = Ops::lmap(tail) })
+
+              def lfilter(xs: Arc<List>) -> Arc<List> =
+                match xs.get() with
+                  | List::Nil -> Arc::new(List::Nil)
+                  | List::Cons { head, tail } ->
+                    if head % 2 == 0 then
+                      Arc::new(List::Cons { head = head, tail = Ops::lfilter(tail) })
+                    else
+                      Ops::lfilter(tail)
+
+              def lappend(xs: Arc<List>, ys: Arc<List>) -> Arc<List> =
+                match xs.get() with
+                  | List::Nil -> ys
+                  | List::Cons { head, tail } ->
+                    Arc::new(List::Cons { head = head, tail = Ops::lappend(tail, ys) })
+
+              def even_map(xs: Arc<List>) -> Arc<List> =
+                match xs.get() with
+                  | List::Nil -> Arc::new(List::Nil)
+                  | List::Cons { head, tail } ->
+                    Arc::new(List::Cons { head = head + 1, tail = Ops::odd_map(tail) })
+
+              def odd_map(xs: Arc<List>) -> Arc<List> =
+                match xs.get() with
+                  | List::Nil -> Arc::new(List::Nil)
+                  | List::Cons { head, tail } ->
+                    Arc::new(List::Cons { head = head + 2, tail = Ops::even_map(tail) })
+
+              def lsum(xs: Arc<List>, acc: Int64) -> Int64 =
+                match xs.get() with
+                  | List::Nil -> acc
+                  | List::Cons { head, tail } -> Ops::lsum(tail, acc + head)
+
+              def inc_tree(t: Arc<Tree>) -> Arc<Tree> =
+                match t.get() with
+                  | Tree::Leaf { v } -> Arc::new(Tree::Leaf { v = v + 1 })
+                  | Tree::Node { left, right } ->
+                    Arc::new(Tree::Node { left = Ops::inc_tree(left), right = Ops::inc_tree(right) })
+
+              def sum_tree(t: Arc<Tree>) -> Int64 =
+                match t.get() with
+                  | Tree::Leaf { v } -> v
+                  | Tree::Node { left, right } -> Ops::sum_tree(left) + Ops::sum_tree(right)
+            """)
+        trmc_body = textwrap.dedent("""\
+            let nil = Arc::new(List::Nil) in
+            let _ = nil.get() in
+            let xs = Ops::build(1000000, nil) in
+            let mapped = Ops::lmap(xs) in
+            let filtered = Ops::lfilter(mapped) in
+            let s1 = Ops::lsum(filtered, 0) in
+            let a = Ops::build(250000, Arc::new(List::Nil)) in
+            let b = Ops::build(250000, Arc::new(List::Nil)) in
+            let s2 = Ops::lsum(Ops::even_map(Ops::lappend(a, b)), 0) in
+            let sh = Ops::build(10, Arc::new(List::Nil)) in
+            let sh2 = Ops::lmap(sh) in
+            let s3 = Ops::lsum(sh, 0) + Ops::lsum(sh2, 0) in
+            let t = Arc::new(Tree::Node {
+              left = Arc::new(Tree::Leaf { v = 3 }),
+              right = Arc::new(Tree::Leaf { v = 4 }),
+            }) in
+            let t_shared = Ops::inc_tree(t) in
+            let t_uniq = Ops::inc_tree(t_shared) in
+            let s4 = Ops::sum_tree(t) + Ops::sum_tree(t_uniq) in
+            Print::print(fmt("{} {} {} {}\\n", s1, s2, s3, s4))
+            """)
+        trmc_prog = compile_text(main_program(trmc_body, trmc_decls))
+        by_name = {f.name: f for f in trmc_prog.functions}
+        # Immortal `ConstArc` emitted for `Arc::new(List::Nil)`.
+        self.assertTrue(
+            any(
+                isinstance(s, mir.ConstArc)
+                for s in perceus.iter_stmts(by_name["main.Main.main"].body)
+            )
+        )
+        # TRMC `$into` variants generated with `WriteArcHole(..., reuse=...)` + `TailCall`.
+        for fn_name in (
+            "main.Ops.lmap$into",
+            "main.Ops.lfilter$into",
+            "main.Ops.lappend$into",
+            "main.Ops.even_map$into",
+            "main.Ops.odd_map$into",
+        ):
+            self.assertIn(fn_name, by_name)
+            stmts = perceus.iter_stmts(by_name[fn_name].body)
+            self.assertTrue(any(isinstance(s, mir.TakeArc) for s in stmts))
+            self.assertTrue(
+                any(
+                    isinstance(s, mir.WriteArcHole) and s.reuse is not None
+                    for s in stmts
+                )
+            )
+            self.assertTrue(any(isinstance(s, mir.TailCall) for s in stmts))
+        # `inc_tree` also TRMC-specializes its right spine (`inc_tree$into`), reusing
+        # `TakeArc` tokens via BOTH `AllocArc(reuse=...)` (Leaf) and `WriteArcHole(reuse=...)` (Node)!
+        inc_stmts = perceus.iter_stmts(by_name["main.Ops.inc_tree$into"].body)
+        self.assertTrue(any(isinstance(s, mir.TakeArc) for s in inc_stmts))
+        self.assertTrue(
+            any(isinstance(s, mir.AllocArc) and s.reuse is not None for s in inc_stmts)
+        )
+        self.assertTrue(
+            any(
+                isinstance(s, mir.WriteArcHole) and s.reuse is not None
+                for s in inc_stmts
+            )
+        )
+        # `lmap` keeps `xs` owned (for reuse) and `lsum` keeps `xs` owned (for TCO).
+        self.assertEqual(by_name["main.Ops.lmap"].borrowed_params, ())
+        self.assertEqual(by_name["main.Ops.lsum"].borrowed_params, ())
+        # Expected:
+        # s1: evens in 2..1000001 = 2+4+...+1000000 = 500000 * 500001 = 250000500000
+        # s2: two copies of 1..250000 = 2 * 31250125000 = 62500250000, plus 250000*(1+2) = 750000 -> 62501000000
+        # s3: 55 + 65 = 120
+        # s4: (3+4) + (5+6) = 18
+        self.assertEqual(
+            run(main_program(trmc_body, trmc_decls)),
+            "250000500000 62501000000 120 18\n",
+        )
+
+        # 3. TCO-preserving borrowed parameters: zero `Dup` at call sites & `TailCall` preserved,
+        #    plus mixed borrowed + owned same-variable call.
+        borrow_decls = textwrap.dedent("""\
+            struct ReadOps
+              def sum_at(s: Span<Int64>, i: USize, acc: Int64) -> Int64 =
+                if i >= s.len() then acc
+                else ReadOps::sum_at(s, i + 1, acc + s[i])
+
+              def mix(borrowed: Span<Int64>, owned: Span<Int64>) -> Int64 =
+                let updated = owned.set(0, 99) in
+                borrowed[0] + updated[0]
+            """)
+        borrow_body = (
+            "let arr: [4]Int64 = [1, 2, 3, 4] in "
+            "let s = arr.span() in "
+            "let r = ReadOps::sum_at(s, 0, 0) + ReadOps::sum_at(s, 0, 0) in "
+            "let m = ReadOps::mix(s, s) in "
+            "show(r + m)"
+        )
+        borrow_prog = compile_text(main_program(borrow_body, borrow_decls))
+        b_fns = {f.name: f for f in borrow_prog.functions}
+        sum_fn = b_fns["main.ReadOps.sum_at"]
+        mix_fn = b_fns["main.ReadOps.mix"]
+        self.assertEqual(sum_fn.borrowed_params, (sum_fn.param_locals[0],))
+        self.assertTrue(
+            any(isinstance(s, mir.TailCall) for s in perceus.iter_stmts(sum_fn.body))
+        )
+        self.assertEqual(mix_fn.borrowed_params, (mix_fn.param_locals[0],))
+        # Calling `sum_at(s, ...)` twice requires zero `Dup`s; only `mix(s, s)` needs 1 `Dup`.
+        main_dups = [
+            s
+            for s in perceus.iter_stmts(b_fns["main.Main.main"].body)
+            if isinstance(s, mir.Dup)
+        ]
+        self.assertEqual(len(main_dups), 1)
+        self.assertEqual(run(main_program(borrow_body, borrow_decls)), "120\n")
 
     @unittest.skipUnless(HAS_TOOLS, "clang and ninja are required")
     def test_perceus_fuzzer(self) -> None:

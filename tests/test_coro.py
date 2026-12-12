@@ -662,3 +662,76 @@ class CoroutineTests(unittest.TestCase):
                     """)
             )
         self.assertEqual(err.exception.id, "type-mismatch")
+
+    @unittest.skipUnless(HAS_TOOLS, "clang is required")
+    def test_trmc_forced_unwind_drops_partial_chain_zero_leaks(self) -> None:
+        # Forced coroutine unwind mid-way through a TRMC `lmap$into` drops the
+        # already-allocated partial chain (ending in the `NULL` hole) with zero leaks.
+        decls = textwrap.dedent("""\
+            struct Guard { tag: Text }
+            impl Guard: Drop =
+              def drop(self) = Print::print(fmt("drop({})\\n", self.tag))
+
+            enum List
+              | Nil
+              | Cons { g: Guard, n: Int64, tail: Arc<List> }
+
+            struct Ops
+              def step(n: Int64, k: Cont<Int64>) =
+                if n == 3 then
+                  let _ = k in
+                  Print::print("abort_at_3\\n")
+                else
+                  k.resume(n * 10)
+
+              def build(n: Int64, acc: Arc<List>) -> Arc<List> =
+                if n <= 0 then acc
+                else Ops::build(
+                  n - 1,
+                  Arc::new(List::Cons {
+                    g = Guard { tag = fmt("in{}", n) },
+                    n = n,
+                    tail = acc,
+                  }),
+                )
+
+              def trmc_map(xs: Arc<List>) -> Arc<List> =
+                match xs.get() with
+                  | List::Nil -> Arc::new(List::Nil)
+                  | List::Cons { g, n, tail } ->
+                    let v = await Ops::step(n) in
+                    let _ = g in
+                    Arc::new(List::Cons {
+                      g = Guard { tag = fmt("out{}", v) },
+                      n = v,
+                      tail = Ops::trmc_map(tail),
+                    })
+
+            struct Driver
+            impl Driver: TaskFn =
+              def run(self) =
+                let xs = Ops::build(4, Arc::new(List::Nil)) in
+                let _ = Ops::trmc_map(xs) in
+                Print::print("UNREACHABLE\\n")
+            """)
+        prog = compile_text(
+            main_program(
+                "Task::start(Driver {}, Task::default_stack_size()).run()",
+                decls,
+            )
+        )
+        self.assertTrue(any(f.name.endswith("trmc_map$into") for f in prog.functions))
+        out = run(
+            main_program(
+                "Task::start(Driver {}, Task::default_stack_size()).run()",
+                decls,
+            )
+        )
+        # Nodes 1 and 2 constructed into partial chain (`out10`, `out20`), then unwind
+        # at node 3 drops in-flight `in3`, remaining `in4`, and partial chain `out10`/`out20`.
+        self.assertIn("abort_at_3\n", out)
+        self.assertIn("drop(out10)\n", out)
+        self.assertIn("drop(out20)\n", out)
+        self.assertIn("drop(in3)\n", out)
+        self.assertIn("drop(in4)\n", out)
+        self.assertNotIn("UNREACHABLE", out)

@@ -7,6 +7,7 @@ layouts, COW `Span::set`, and `ccc` + `<entry>_ffi.c` for C FFI.
 """
 
 import re
+import struct
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -212,6 +213,7 @@ class Emitter:
     rc_helpers: dict[tuple[mir.RcPlan, bool], ir.Function] = field(default_factory=dict)
     arc_drop_fns: dict[int, ir.Function] = field(default_factory=dict)
     span_drop_fns: dict[int, ir.Function] = field(default_factory=dict)
+    reuse_drop_fns: dict[int, ir.Function] = field(default_factory=dict)
     host_ref_drop_fn: ir.Function | None = None
     cont_drop_fn: ir.Function | None = None
     c_drop_thunks: dict[mir.RcPlan, ir.Function] = field(default_factory=dict)
@@ -294,7 +296,7 @@ class Emitter:
                 llvm_scalar(ext.result.valtype)
                 if isinstance(ext.result, mir.ExternDirect)
                 else PTR
-                if isinstance(ext.result, mir.ExternRef)
+                if isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef)
                 else VOID
             )
             ir_fn = ir.Function(
@@ -410,6 +412,14 @@ class Emitter:
     def c_string(self, text: str) -> ir.GlobalVariable:
         return self.constant(text.encode("utf-8") + b"\x00", 1)
 
+    def const_arc(self, b: ir.IRBuilder, content: bytes, box_id: int) -> ir.Value:
+        """Return pointer to a static immortal `Arc<T>` payload (`rc = -1` in rodata)."""
+        desc = self.program.boxes[box_id]
+        pad = b"\x00" * (desc.header - mir.PTR_SIZE)
+        raw = pad + struct.pack("<q", -1) + content
+        gv = self.constant(raw, desc.header)
+        return byte_gep(b, gv, desc.header)
+
     #
     # Perceus retain and static constant-stack drop helpers
     #
@@ -428,14 +438,24 @@ class Emitter:
 
         b = ir.IRBuilder(fn.append_basic_block("entry"))
         payload_ptr = fn.args[0]
+        check_bb = fn.append_basic_block("check")
+        done_bb = fn.append_basic_block("done")
+        b.cbranch(b.icmp_unsigned("!=", payload_ptr, NULL_PTR), check_bb, done_bb)
+
+        b.position_at_end(check_bb)
         rc_ptr = byte_gep(b, payload_ptr, -mir.PTR_SIZE)
         rc = b.load(rc_ptr, typ=I64, align=mir.PTR_SIZE)
-        new_rc = b.sub(rc, I64(1))
-        b.store(new_rc, rc_ptr, align=mir.PTR_SIZE)
-        is_zero = b.icmp_unsigned("==", new_rc, I64(0))
         free_bb = fn.append_basic_block("free")
-        done_bb = fn.append_basic_block("done")
-        b.cbranch(is_zero, free_bb, done_bb)
+        not_one_bb = fn.append_basic_block("not_one")
+        dec_bb = fn.append_basic_block("dec")
+        b.cbranch(b.icmp_unsigned("==", rc, I64(1)), free_bb, not_one_bb)
+
+        b.position_at_end(not_one_bb)
+        b.cbranch(b.icmp_signed(">", rc, I64(1)), dec_bb, done_bb)
+
+        b.position_at_end(dec_bb)
+        b.store(b.sub(rc, I64(1)), rc_ptr, align=mir.PTR_SIZE)
+        b.branch(done_bb)
 
         b.position_at_end(done_bb)
         b.ret_void()
@@ -510,7 +530,7 @@ class Emitter:
         match plan:
             case None:
                 return False
-            case mir.RcDrop() | mir.RcHostRef() | mir.RcCont():
+            case mir.RcDrop() | mir.RcHostRef() | mir.RcCont() | mir.RcReuse():
                 return True
             case mir.RcArc(box_id=bid):
                 key = ("arc", bid)
@@ -599,12 +619,16 @@ class Emitter:
         fn.attributes.add("uwtable")
         b = ir.IRBuilder(fn.append_basic_block("entry"))
         ctrl = fn.args[0]
+        check_bb = fn.append_basic_block("check")
+        free_bb = fn.append_basic_block("free")
+        done_bb = fn.append_basic_block("done")
+        b.cbranch(b.icmp_unsigned("!=", ctrl, NULL_PTR), check_bb, done_bb)
+
+        b.position_at_end(check_bb)
         rc_ptr = byte_gep(b, ctrl, -HOST_REF_HEADER)
         rc = b.load(rc_ptr, typ=I64, align=mir.PTR_SIZE)
         new_rc = b.sub(rc, I64(1))
         b.store(new_rc, rc_ptr, align=mir.PTR_SIZE)
-        free_bb = fn.append_basic_block("free")
-        done_bb = fn.append_basic_block("done")
         b.cbranch(b.icmp_unsigned("==", new_rc, I64(0)), free_bb, done_bb)
 
         b.position_at_end(done_bb)
@@ -629,6 +653,29 @@ class Emitter:
                 "volute_drop_cont", self.volute_cont_drop_fn()
             )
         return self.cont_drop_fn
+
+    def drop_reuse_fn(self, box_id: int) -> ir.Function:
+        header = self.program.boxes[box_id].header
+        if header in self.reuse_drop_fns:
+            return self.reuse_drop_fns[header]
+        fn = ir.Function(
+            self.module, ir.FunctionType(VOID, [PTR]), f"volute_drop_reuse_{header}"
+        )
+        fn.linkage = "internal"
+        fn.calling_convention = "tailcc"
+        fn.attributes.add("uwtable")
+        self.reuse_drop_fns[header] = fn
+        b = ir.IRBuilder(fn.append_basic_block("entry"))
+        tok = fn.args[0]
+        free_bb = fn.append_basic_block("free")
+        done_bb = fn.append_basic_block("done")
+        b.cbranch(b.icmp_unsigned("!=", tok, NULL_PTR), free_bb, done_bb)
+        b.position_at_end(free_bb)
+        b.call(self.volute_free_fn(), [byte_gep(b, tok, -header)])
+        b.branch(done_bb)
+        b.position_at_end(done_bb)
+        b.ret_void()
+        return fn
 
     def c_drop_thunk(self, plan: mir.RcPlan) -> ir.Function:
         """C-ABI (`ccc`) wrapper around a `tailcc` drop helper for fiber runtime cleanup."""
@@ -701,10 +748,10 @@ class Emitter:
         b = ir.IRBuilder(fn.append_basic_block("entry"))
         base = fn.args[0]
         match plan:
-            case mir.RcArc(offset=off, box_id=bid):
+            case mir.RcArc(offset=off, box_id=bid, nullable=nullable):
                 p = b.load(byte_gep(b, base, off), typ=PTR, align=mir.PTR_SIZE)
                 if retain:
-                    emit_inc_rc(fn, b, p, nullable=False)
+                    emit_inc_rc(fn, b, p, nullable=nullable, immortal=True)
                     b.ret_void()
                 else:
                     b.call(self.drop_arc_fn(bid), [p], cconv="tailcc", tail=True)
@@ -721,22 +768,27 @@ class Emitter:
                 else:
                     b.call(self.drop_span_fn(sid), [box], cconv="tailcc", tail=True)
                     b.ret_void()
-            case mir.RcHostRef(offset=off):
+            case mir.RcHostRef(offset=off, nullable=nullable):
                 ctrl = b.load(byte_gep(b, base, off), typ=PTR, align=mir.PTR_SIZE)
                 if retain:
-                    emit_inc_rc(fn, b, ctrl, nullable=False)
+                    emit_inc_rc(fn, b, ctrl, nullable=nullable)
                     b.ret_void()
                 else:
                     b.call(self.drop_host_ref_fn(), [ctrl], cconv="tailcc", tail=True)
                     b.ret_void()
-            case mir.RcCont(offset=off):
+            case mir.RcCont(offset=off, nullable=nullable):
                 cont = b.load(byte_gep(b, base, off), typ=PTR, align=mir.PTR_SIZE)
                 if retain:
-                    emit_inc_rc(fn, b, cont, nullable=False)
+                    emit_inc_rc(fn, b, cont, nullable=nullable)
                     b.ret_void()
                 else:
                     b.call(self.drop_cont_fn(), [cont], cconv="tailcc", tail=True)
                     b.ret_void()
+            case mir.RcReuse(box_id=bid):
+                assert not retain, "reuse tokens are linear and cannot be retained"
+                tok = b.load(base, typ=PTR, align=mir.PTR_SIZE)
+                b.call(self.drop_reuse_fn(bid), [tok], cconv="tailcc", tail=True)
+                b.ret_void()
             case mir.RcDrop(drop_fn=drop_name, size=size, align=align, inner=inner):
                 if retain:
                     if inner is not None:
@@ -878,18 +930,15 @@ class Emitter:
                 c_param_types.append(PTR)
                 c_args.append(val)
             else:
-                tag = b.load(arg, typ=I32, align=4)
-                is_some = b.icmp_unsigned("!=", tag, I32(0))
+                # `Option<ExternStruct>` is a nullable `ptr` (`null` = `None`, non-null = `VoluteHostRef *`).
+                is_some = b.icmp_unsigned("!=", arg, NULL_PTR)
                 some_bb = wrapper.append_basic_block("opt_some")
                 merge_bb = wrapper.append_basic_block("opt_merge")
                 entry_bb = b.block
                 assert entry_bb is not None
                 b.cbranch(is_some, some_bb, merge_bb)
                 b.position_at_end(some_bb)
-                ctrl = b.load(
-                    byte_gep(b, arg, abi.val_offset), typ=PTR, align=mir.PTR_SIZE
-                )
-                val = b.load(ctrl, typ=PTR, align=mir.PTR_SIZE)
+                val = b.load(arg, typ=PTR, align=mir.PTR_SIZE)
                 b.branch(merge_bb)
                 b.position_at_end(merge_bb)
                 phi = b.phi(PTR, name="opt_ref")
@@ -906,22 +955,13 @@ class Emitter:
             host_val = b.load(tmp, typ=PTR, align=mir.PTR_SIZE)
             is_null = b.icmp_unsigned("==", host_val, NULL_PTR)
             if isinstance(ext.result, mir.ExternOptionRef):
-                assert out_arg is not None
                 null_bb = wrapper.append_basic_block("ret_none")
                 some_bb = wrapper.append_basic_block("ret_some")
                 b.cbranch(is_null, null_bb, some_bb)
                 b.position_at_end(null_bb)
-                b.store(I32(0), out_arg, align=4)
-                b.ret_void()
+                b.ret(NULL_PTR)
                 b.position_at_end(some_bb)
-                b.store(I32(1), out_arg, align=4)
-                ctrl = self._alloc_host_ref(b, host_val, tmp)
-                b.store(
-                    ctrl,
-                    byte_gep(b, out_arg, ext.result.val_offset),
-                    align=mir.PTR_SIZE,
-                )
-                b.ret_void()
+                b.ret(self._alloc_host_ref(b, host_val, tmp))
                 return
             trap_bb = wrapper.append_basic_block("null_trap")
             ok_bb = wrapper.append_basic_block("not_null")
@@ -1162,6 +1202,8 @@ class FunctionEmitter:
                         byte_gep(b, base, mir.PTR_SIZE * 2),
                         align=mir.PTR_SIZE,
                     )
+                case mir.ConstArc(d, content, box_id):
+                    self._store_local(d, self.emitter.const_arc(b, content, box_id))
                 case mir.InitBytes(d, data, align):
                     if not any(data):
                         b.call(
@@ -1193,7 +1235,7 @@ class FunctionEmitter:
                         val = self._val(s)
                         self._store_local(d, val)
                         if layout.rc is not None:
-                            emit_inc_rc(self.ir_fn, b, val, nullable=False)
+                            emit_inc_scalar_rc(self.ir_fn, b, val, layout.rc)
                     else:
                         if layout.size:
                             b.call(
@@ -1227,10 +1269,24 @@ class FunctionEmitter:
                         ),
                     )
                 case mir.LoadTag(d, s):
-                    self._store_local(d, b.load(self._slot(s), typ=I32, align=4))
+                    null_tag = loc[s].layout.nullable_null_tag
+                    if null_tag is not None:
+                        is_null = b.icmp_unsigned("==", self._val(s), NULL_PTR)
+                        self._store_local(
+                            d, b.select(is_null, I32(null_tag), I32(1 - null_tag))
+                        )
+                    else:
+                        self._store_local(d, b.load(self._slot(s), typ=I32, align=4))
                 case mir.Project(d, s, off):
                     if d is not None:
-                        self._copy_and_retain(d, byte_gep(b, self._slot(s), off))
+                        if loc[s].storage == "scalar":
+                            val = self._val(s)
+                            self._store_local(d, val)
+                            dst_rc = loc[d].layout.rc
+                            if dst_rc is not None:
+                                emit_inc_scalar_rc(self.ir_fn, b, val, dst_rc)
+                        else:
+                            self._copy_and_retain(d, byte_gep(b, self._slot(s), off))
                 case mir.IndexLoad(d, s, idx_lid, is_span, stride, arr_len):
                     idx = self._val(idx_lid)
                     if is_span:
@@ -1265,33 +1321,25 @@ class FunctionEmitter:
                             )
                             self._copy_and_retain(d, elem_ptr)
                 case mir.Assemble(d, tag, fields):
-                    base = self._slot(d)
-                    if tag is not None:
-                        b.store(I32(tag), base, align=4)
-                    for off, src in fields:
-                        self._store_value(byte_gep(b, base, off), src)
-                case mir.AllocArc(d, src, box_id):
-                    desc = self.emitter.program.boxes[box_id]
-                    base = b.call(
-                        self.emitter.volute_alloc_fn(),
-                        [
-                            I64(desc.header + desc.payload.size),
-                            I64(desc.header),
-                            self.emitter.c_string(desc.name),
-                        ],
-                    )
-                    payload_ptr = byte_gep(b, base, desc.header)
-                    b.store(
-                        I64(1),
-                        byte_gep(b, payload_ptr, -mir.PTR_SIZE),
-                        align=mir.PTR_SIZE,
-                    )
-                    if src is not None:
-                        self._store_value(payload_ptr, src)
-                    self._store_local(d, payload_ptr)
+                    null_tag = loc[d].layout.nullable_null_tag
+                    if null_tag is not None:
+                        if tag == null_tag:
+                            self._store_local(d, NULL_PTR)
+                        else:
+                            self._store_local(d, self._val(fields[0][1]))
+                    else:
+                        base = self._slot(d)
+                        if tag is not None:
+                            b.store(I32(tag), base, align=4)
+                        for off, src in fields:
+                            self._store_value(byte_gep(b, base, off), src)
+                case mir.AllocArc(d, src, box_id, reuse):
+                    self._emit_alloc_arc(d, src, box_id, reuse)
                 case mir.LoadArc(d, src, _):
                     if d is not None:
                         self._copy_and_retain(d, self._val(src))
+                case mir.TakeArc(d, tok, src, box_id):
+                    self._emit_take_arc(d, tok, src, box_id)
                 case mir.ArrayToSpan(d, src, length, span_id):
                     self._emit_array_to_span(d, src, length, span_id)
                 case mir.SpanAlloc(d, count_lid, fill, span_id):
@@ -1317,6 +1365,22 @@ class FunctionEmitter:
                     self._emit_call(d, callee, args, tail=False, live_rc=live_rc)
                 case mir.TailCall(callee, args):
                     self._emit_call(self.fn.ret_slot, callee, args, tail=True)
+                case mir.WriteArcHole(
+                    next_out, out_ptr, box_id, tag, fields, hole_off, reuse
+                ):
+                    box = self._emit_alloc_arc_ptr(box_id, reuse)
+                    if tag is not None:
+                        b.store(I32(tag), box, align=4)
+                    for off, src in fields:
+                        self._store_value(byte_gep(b, box, off), src)
+                    hole_ptr = byte_gep(b, box, hole_off)
+                    b.store(NULL_PTR, hole_ptr, align=mir.PTR_SIZE)
+                    b.store(box, self._val(out_ptr), align=mir.PTR_SIZE)
+                    self._store_local(next_out, hole_ptr)
+                case mir.StoreArc(out_ptr, src):
+                    b.store(self._val(src), self._val(out_ptr), align=mir.PTR_SIZE)
+                case mir.CallInto(d, callee, args, live_rc):
+                    self._emit_call_into(d, callee, args, live_rc)
                 case mir.Await(d, callee, args, live_rc, returns_never):
                     self._emit_await(d, callee, args, live_rc, returns_never)
                 case mir.TaskStart(d, body, stack_size, entry_fn):
@@ -1352,6 +1416,8 @@ class FunctionEmitter:
                     b.call(self.emitter.drop_host_ref_fn(), [val], cconv="tailcc")
                 case mir.RcCont():
                     b.call(self.emitter.drop_cont_fn(), [val], cconv="tailcc")
+                case mir.RcReuse(box_id=bid):
+                    b.call(self.emitter.drop_reuse_fn(bid), [val], cconv="tailcc")
                 case _:
                     raise AssertionError(f"unexpected scalar RcPlan {plan!r}")
         else:
@@ -1359,7 +1425,81 @@ class FunctionEmitter:
                 self.emitter.rc_helper(plan, False), [self._slot(lid)], cconv="tailcc"
             )
 
+    def _alloc_box_payload(self, desc: mir.BoxDesc) -> ir.Value:
+        base = self.b.call(
+            self.emitter.volute_alloc_fn(),
+            [
+                I64(desc.header + desc.payload.size),
+                I64(desc.header),
+                self.emitter.c_string(desc.name),
+            ],
+        )
+        return byte_gep(self.b, base, desc.header)
+
+    def _emit_alloc_arc_ptr(self, box_id: int, reuse: int | None) -> ir.Value:
+        """Obtain a fresh or reused `Arc<T>` payload pointer with `rc = 1`."""
+        b = self.b
+        desc = self.emitter.program.boxes[box_id]
+        if reuse is None:
+            payload_ptr = self._alloc_box_payload(desc)
+        else:
+            tok_val = self._val(reuse)
+            reuse_bb = self.ir_fn.append_basic_block("arc_reuse")
+            alloc_bb = self.ir_fn.append_basic_block("arc_alloc")
+            init_bb = self.ir_fn.append_basic_block("arc_init")
+            b.cbranch(b.icmp_unsigned("!=", tok_val, NULL_PTR), reuse_bb, alloc_bb)
+            b.position_at_end(reuse_bb)
+            b.branch(init_bb)
+            b.position_at_end(alloc_bb)
+            fresh = self._alloc_box_payload(desc)
+            b.branch(init_bb)
+            b.position_at_end(init_bb)
+            phi = b.phi(PTR, name="arc_ptr")
+            phi.add_incoming(tok_val, reuse_bb)
+            phi.add_incoming(fresh, alloc_bb)
+            payload_ptr = phi
+        b.store(I64(1), byte_gep(b, payload_ptr, -mir.PTR_SIZE), align=mir.PTR_SIZE)
+        return payload_ptr
+
+    def _emit_alloc_arc(
+        self, dst: int, src: int | None, box_id: int, reuse: int | None
+    ) -> None:
+        payload_ptr = self._emit_alloc_arc_ptr(box_id, reuse)
+        if src is not None:
+            self._store_value(payload_ptr, src)
+        self._store_local(dst, payload_ptr)
+
+    def _emit_take_arc(self, dst: int, tok: int | None, src: int, box_id: int) -> None:
+        b = self.b
+        desc = self.emitter.program.boxes[box_id]
+        p = self._val(src)
+        rc = b.load(byte_gep(b, p, -mir.PTR_SIZE), typ=I64, align=mir.PTR_SIZE)
+        unique_bb = self.ir_fn.append_basic_block("take_unique")
+        shared_bb = self.ir_fn.append_basic_block("take_shared")
+        done_bb = self.ir_fn.append_basic_block("take_done")
+        b.cbranch(b.icmp_unsigned("==", rc, I64(1)), unique_bb, shared_bb)
+
+        b.position_at_end(unique_bb)
+        self._copy_from_ptr(dst, p, retain=False)
+        if tok is not None:
+            self._store_local(tok, p)
+        else:
+            b.call(self.emitter.volute_free_fn(), [byte_gep(b, p, -desc.header)])
+        b.branch(done_bb)
+
+        b.position_at_end(shared_bb)
+        self._copy_from_ptr(dst, p, retain=True)
+        b.call(self.emitter.drop_arc_fn(box_id), [p], cconv="tailcc")
+        if tok is not None:
+            self._store_local(tok, NULL_PTR)
+        b.branch(done_bb)
+
+        b.position_at_end(done_bb)
+
     def _copy_and_retain(self, dst: int, src_ptr: ir.Value) -> None:
+        self._copy_from_ptr(dst, src_ptr, retain=True)
+
+    def _copy_from_ptr(self, dst: int, src_ptr: ir.Value, *, retain: bool) -> None:
         b = self.b
         decl = self.fn.locals[dst]
         layout = decl.layout
@@ -1367,8 +1507,8 @@ class FunctionEmitter:
             if layout.scalar == "ptr":
                 val = b.load(src_ptr, typ=PTR, align=mir.PTR_SIZE)
                 self._store_local(dst, val)
-                if layout.rc is not None:
-                    emit_inc_rc(self.ir_fn, b, val, nullable=False)
+                if retain and layout.rc is not None:
+                    emit_inc_scalar_rc(self.ir_fn, b, val, layout.rc)
             else:
                 prim = primitive(decl)
                 mem_ty, align = MEM_TYPES[prim]
@@ -1380,7 +1520,7 @@ class FunctionEmitter:
                     self.emitter.memmove_fn(),
                     [self._slot(dst), src_ptr, I64(layout.size), I1(0)],
                 )
-            if layout.rc is not None:
+            if retain and layout.rc is not None:
                 b.call(
                     self.emitter.rc_helper(layout.rc, True),
                     [self._slot(dst)],
@@ -1660,18 +1800,11 @@ class FunctionEmitter:
         self.b.position_at_end(cur)
         return al
 
-    def _emit_call(
-        self,
-        dst: int | None,
-        callee: str,
-        args: tuple[int, ...],
-        *,
-        tail: bool,
-        live_rc: tuple[int, ...] = (),
-    ) -> None:
+    def _marshal_call_args(
+        self, args: tuple[int, ...], *, is_extern: bool
+    ) -> list[ir.Value]:
         b = self.b
         loc = self.fn.locals
-        is_extern = callee in self.emitter.extern_names
         values: list[ir.Value] = []
         for a in args:
             decl = loc[a]
@@ -1687,6 +1820,20 @@ class FunctionEmitter:
                         align=decl.layout.align,
                     )
                 )
+        return values
+
+    def _emit_call(
+        self,
+        dst: int | None,
+        callee: str,
+        args: tuple[int, ...],
+        *,
+        tail: bool,
+        live_rc: tuple[int, ...] = (),
+    ) -> None:
+        b = self.b
+        is_extern = callee in self.emitter.extern_names
+        values = self._marshal_call_args(args, is_extern=is_extern)
         if callee in self.emitter.aggregate_results:
             assert dst is not None
             values.insert(0, self._slot(dst))
@@ -1707,6 +1854,22 @@ class FunctionEmitter:
             b.unreachable()
         elif dst is not None and callee not in self.emitter.aggregate_results:
             self._store_local(dst, res)
+
+    def _emit_call_into(
+        self,
+        dst: int,
+        callee: str,
+        args: tuple[int, ...],
+        live_rc: tuple[int, ...],
+    ) -> None:
+        self.b.store(NULL_PTR, self.allocas[dst], align=mir.PTR_SIZE)
+        values = [self.allocas[dst], *self._marshal_call_args(args, is_extern=False)]
+        target = self.emitter.funcs[callee]
+        cconv = target.calling_convention or None
+        if callee in self.emitter.noa_callees:
+            self.b.call(target, values, cconv=cconv)
+        else:
+            self._emit_unwindable_call(target, values, cconv, (*live_rc, dst))
 
     def _packed_value_ptr(self, lid: int | None) -> tuple[ir.Value, int, int]:
         """Return `(ptr, size, align)` holding `lid`'s packed memory representation."""
@@ -2066,8 +2229,25 @@ def load_packed_value(b: ir.IRBuilder, ptr: ir.Value, layout: mir.Layout) -> ir.
     return b.load(ptr, typ=agg_param_type(layout), align=layout.align)
 
 
+def emit_inc_scalar_rc(
+    fn: ir.Function, b: ir.IRBuilder, box: ir.Value, plan: mir.RcPlan
+) -> None:
+    match plan:
+        case mir.RcArc(nullable=nullable):
+            emit_inc_rc(fn, b, box, nullable=nullable, immortal=True)
+        case mir.RcHostRef(nullable=nullable) | mir.RcCont(nullable=nullable):
+            emit_inc_rc(fn, b, box, nullable=nullable, immortal=False)
+        case _:
+            raise AssertionError(f"unexpected scalar RcPlan {plan!r}")
+
+
 def emit_inc_rc(
-    fn: ir.Function, b: ir.IRBuilder, box: ir.Value, *, nullable: bool
+    fn: ir.Function,
+    b: ir.IRBuilder,
+    box: ir.Value,
+    *,
+    nullable: bool,
+    immortal: bool = False,
 ) -> None:
     done_bb: ir.Block | None = None
     if nullable:
@@ -2076,11 +2256,14 @@ def emit_inc_rc(
         b.cbranch(b.icmp_unsigned("!=", box, NULL_PTR), inc_bb, done_bb)
         b.position_at_end(inc_bb)
     rc_ptr = byte_gep(b, box, -mir.PTR_SIZE)
-    b.store(
-        b.add(b.load(rc_ptr, typ=I64, align=mir.PTR_SIZE), I64(1)),
-        rc_ptr,
-        align=mir.PTR_SIZE,
-    )
+    rc = b.load(rc_ptr, typ=I64, align=mir.PTR_SIZE)
+    if immortal:
+        store_bb = fn.append_basic_block("rc_store")
+        if done_bb is None:
+            done_bb = fn.append_basic_block("rc_done")
+        b.cbranch(b.icmp_signed(">", rc, I64(0)), store_bb, done_bb)
+        b.position_at_end(store_bb)
+    b.store(b.add(rc, I64(1)), rc_ptr, align=mir.PTR_SIZE)
     if done_bb is not None:
         b.branch(done_bb)
         b.position_at_end(done_bb)

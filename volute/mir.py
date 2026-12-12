@@ -23,6 +23,8 @@ __all__ = [
     "Binary",
     "BoxDesc",
     "Call",
+    "CallInto",
+    "ConstArc",
     "ConstBytes",
     "ConstScalar",
     "ContBind",
@@ -54,6 +56,7 @@ __all__ = [
     "RcFields",
     "RcHostRef",
     "RcPlan",
+    "RcReuse",
     "RcSpan",
     "Return",
     "SpanAlloc",
@@ -64,12 +67,15 @@ __all__ = [
     "SpanSubspan",
     "Stmt",
     "Storage",
+    "StoreArc",
     "TailCall",
+    "TakeArc",
     "TaskRun",
     "TaskStart",
     "Unary",
     "Unreachable",
     "ValType",
+    "WriteArcHole",
     "align_up",
     "lower",
     "prim_layout",
@@ -101,6 +107,7 @@ class RcArc:
 
     offset: int
     box_id: int
+    nullable: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,7 @@ class RcHostRef:
     """An 8-byte stb-style `VoluteHostRef` pointer (`rc` at `ptr - 8`)."""
 
     offset: int
+    nullable: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +131,14 @@ class RcCont:
     """An 8-byte stb-style one-shot `Cont<T>` pointer (`rc` at `ptr - 8`)."""
 
     offset: int
+    nullable: bool = False
+
+
+@dataclass(frozen=True)
+class RcReuse:
+    """An 8-byte nullable reuse token pointing to a uniquely owned `Arc` payload buffer."""
+
+    box_id: int
 
 
 @dataclass(frozen=True)
@@ -159,7 +175,15 @@ class RcCases:
 
 
 type RcPlan = (
-    RcArc | RcSpan | RcHostRef | RcCont | RcDrop | RcFields | RcArray | RcCases
+    RcArc
+    | RcSpan
+    | RcHostRef
+    | RcCont
+    | RcReuse
+    | RcDrop
+    | RcFields
+    | RcArray
+    | RcCases
 )
 
 
@@ -174,6 +198,7 @@ class Layout:
     rc: RcPlan | None = None
     case_offsets: tuple[tuple[int, ...], ...] = ()
     tag_size: int = 0
+    nullable_null_tag: int | None = None
 
     @property
     def zero_size(self) -> bool:
@@ -228,6 +253,7 @@ class Function:
     returns_never: bool = False
     result_rc: RcPlan | None = None
     noa: bool = False
+    borrowed_params: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -243,7 +269,7 @@ class ExternRef:
 
 @dataclass(frozen=True)
 class ExternOptionRef:
-    val_offset: int
+    pass
 
 
 type ExternAbi = ExternDirect | ExternRef | ExternOptionRef
@@ -286,6 +312,15 @@ class ConstBytes:
 
     dst: int
     content: bytes
+
+
+@dataclass(frozen=True)
+class ConstArc:
+    """Write a static immortal `Arc<T>` pointer (`rc = -1` in rodata) into `dst`."""
+
+    dst: int
+    content: bytes
+    box_id: int
 
 
 @dataclass(frozen=True)
@@ -381,11 +416,12 @@ class Assemble:
 
 @dataclass(frozen=True)
 class AllocArc:
-    """Allocate an stb-style `Arc<T>` box (`rc = 1`), consuming `src`."""
+    """Allocate (or reuse via `reuse`) an stb-style `Arc<T>` box (`rc = 1`), consuming `src`."""
 
     dst: int
     src: int | None
     box_id: int
+    reuse: int | None = None
 
 
 @dataclass(frozen=True)
@@ -393,6 +429,16 @@ class LoadArc:
     """Copy payload `T` out of borrowed `Arc<T>` `src` into `dst` (retaining RC)."""
 
     dst: int | None
+    src: int
+    box_id: int
+
+
+@dataclass(frozen=True)
+class TakeArc:
+    """Consume `src: Arc<T>`: move out uncounted (keeping `token` or freeing) if unique, else retain+dec."""
+
+    dst: int
+    token: int | None
     src: int
     box_id: int
 
@@ -472,6 +518,37 @@ class TailCall:
 
 
 @dataclass(frozen=True)
+class WriteArcHole:
+    """TRMC: allocate/reuse `Arc<T>` with a `NULL` hole at `hole_offset`, store it into `*out_ptr`, and yield `&box[hole_offset]` in `next_out`."""
+
+    next_out: int
+    out_ptr: int
+    box_id: int
+    tag: int | None
+    fields: tuple[tuple[int, int], ...]
+    hole_offset: int
+    reuse: int | None = None
+
+
+@dataclass(frozen=True)
+class StoreArc:
+    """TRMC base case: move owning `src: Arc<T>` into `*out_ptr`."""
+
+    out_ptr: int
+    src: int
+
+
+@dataclass(frozen=True)
+class CallInto:
+    """TRMC wrapper call: initialize `dst: Arc<T>` to `NULL`, call `callee(&dst, *args)` with unwind cleanup on `dst`."""
+
+    dst: int
+    callee: str
+    args: tuple[int, ...]
+    live_rc: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
 class Await:
     """Suspend current fiber, passing `Cont<T>` to `callee(*args, cont)` on trampoline."""
 
@@ -538,6 +615,7 @@ class Unreachable:
 type Stmt = (
     ConstScalar
     | ConstBytes
+    | ConstArc
     | InitBytes
     | Move
     | Dup
@@ -551,6 +629,7 @@ type Stmt = (
     | Assemble
     | AllocArc
     | LoadArc
+    | TakeArc
     | ArrayToSpan
     | SpanAlloc
     | SpanLen
@@ -559,6 +638,9 @@ type Stmt = (
     | SpanSet
     | Call
     | TailCall
+    | WriteArcHole
+    | StoreArc
+    | CallInto
     | Await
     | TaskStart
     | TaskRun
@@ -763,6 +845,37 @@ class Lowerer:
 
     def _data_layout(self, type_: tir.DataType) -> Layout:
         cases = tir.cases_of(type_)
+        drop_found = tir.resolve_drop_impl(
+            self.program.impls_by_trait, self.program.drop_trait, type_
+        )
+        # Nullable-pointer optimization: 2-case enum with 1 empty case + 1 single
+        # non-null RC pointer payload (and no custom `Drop`) fits in 1 scalar `ptr`.
+        if len(cases) == 2 and drop_found is None:
+            case_non_zero: list[list[Layout]] = [
+                [fl for f in fields if not (fl := self.layout_of(f.type)).zero_size]
+                for _, _, fields in cases
+            ]
+            for null_tag in (0, 1):
+                some_tag = 1 - null_tag
+                if not case_non_zero[null_tag] and len(case_non_zero[some_tag]) == 1:
+                    inner_lay = case_non_zero[some_tag][0]
+                    if (
+                        inner_lay.scalar == "ptr"
+                        and isinstance(inner_lay.rc, RcArc | RcHostRef | RcCont)
+                        and not inner_lay.rc.nullable
+                    ):
+                        return Layout(
+                            size=PTR_SIZE,
+                            align=PTR_SIZE,
+                            scalar="ptr",
+                            rc=replace(inner_lay.rc, offset=0, nullable=True),
+                            case_offsets=tuple(
+                                tuple(0 for _ in fields) for _, _, fields in cases
+                            ),
+                            tag_size=0,
+                            nullable_null_tag=null_tag,
+                        )
+
         tag_size = 4 if len(cases) > 1 else 0
         max_align, max_end = (4 if tag_size else 1), tag_size
         case_offsets: list[tuple[int, ...]] = []
@@ -784,9 +897,6 @@ class Lowerer:
             inner = rc_cases[0][1]
         else:
             inner = RcCases(tuple(rc_cases))
-        drop_found = tir.resolve_drop_impl(
-            self.program.impls_by_trait, self.program.drop_trait, type_
-        )
         if drop_found is not None:
             drop_method, drop_impl, impl_args = drop_found
             drop_name = self.request(Spec(drop_method, drop_impl, type_, impl_args, ()))
@@ -811,7 +921,7 @@ class Lowerer:
         if tir.is_extern_struct(ty):
             return ExternRef()
         if tir.extern_option_inner(ty) is not None:
-            return ExternOptionRef(lay.case_offsets[1][0])
+            return ExternOptionRef()
         return ExternDirect(lay.scalar or "ptr", prim=lay.prim)
 
     def _specialize(self, spec: Spec, export: str | None = None) -> None:
@@ -1183,7 +1293,7 @@ class FnLowerer:
 
     def _lower_tag(self, subject: tir.Expr, dst: int) -> None:
         lay = self.layout_of(self.sub(subject.type))
-        if lay.tag_size == 0:
+        if lay.tag_size == 0 and lay.nullable_null_tag is None:
             self._lower_discarded(subject)
             self.emit(ConstScalar(dst, 0))
             return
@@ -1234,11 +1344,12 @@ class FnLowerer:
         lay = self.layout_of(concrete)
         declared = tir.case_fields_of(concrete, node.tag)
         offsets = lay.case_offsets[node.tag]
+        has_tag = lay.tag_size > 0 or lay.nullable_null_tag is not None
         self._lower_aggregate(
             node,
             concrete,
             dst,
-            node.tag if lay.tag_size else None,
+            node.tag if has_tag else None,
             ((expr, declared[idx].type, offsets[idx]) for idx, expr in node.fields),
         )
 
@@ -1255,9 +1366,11 @@ class FnLowerer:
             ((e, concrete.element, i * stride) for i, e in enumerate(node.elements)),
         )
 
-    def _const_bytes(self, expr: tir.Expr, concrete: tir.Type) -> bytes | None:
+    def _const_bytes(
+        self, expr: tir.Expr, concrete: tir.Type, *, allow_enum_rc: bool = False
+    ) -> bytes | None:
         lay = self.layout_of(concrete)
-        if lay.has_rc:
+        if lay.has_rc and not (allow_enum_rc and not isinstance(lay.rc, RcDrop)):
             return None
         match expr:
             case tir.Const(value=None):
@@ -1282,6 +1395,10 @@ class FnLowerer:
                 return bytes(buf)
             case tir.Build(tag=tag, fields=fields):
                 assert isinstance(concrete, tir.DataType)
+                if lay.nullable_null_tag is not None:
+                    if tag == lay.nullable_null_tag and not fields:
+                        return b"\x00" * PTR_SIZE
+                    return None
                 buf = bytearray(lay.size)
                 if lay.tag_size:
                     struct.pack_into("<I", buf, 0, tag)
@@ -1416,8 +1533,14 @@ class FnLowerer:
                 raise Diverged
             case "arc_new":
                 assert dst is not None and isinstance(receiver_ty, tir.ArcType)
-                src = self._lower_val(all_args[0], "$box")
                 bid = self.lowerer.box_id_of(receiver_ty.target)
+                const_data = self._const_bytes(
+                    all_args[0], receiver_ty.target, allow_enum_rc=True
+                )
+                if const_data is not None:
+                    self.emit(ConstArc(dst, const_data, bid))
+                    return
+                src = self._lower_val(all_args[0], "$box")
                 self.emit(AllocArc(dst, src, bid))
             case "arc_get":
                 assert isinstance(receiver_ty, tir.ArcType)
@@ -1538,14 +1661,14 @@ def align_up(offset: int, align: int) -> int:
 
 def append_rc_field(items: list[tuple[int, RcPlan]], offset: int, plan: RcPlan) -> None:
     match plan:
-        case RcArc(offset=inner, box_id=bid):
-            items.append((0, RcArc(offset + inner, bid)))
+        case RcArc(offset=inner, box_id=bid, nullable=nullable):
+            items.append((0, RcArc(offset + inner, bid, nullable)))
         case RcSpan(offset=inner, span_id=sid):
             items.append((0, RcSpan(offset + inner, sid)))
-        case RcHostRef(offset=inner):
-            items.append((0, RcHostRef(offset + inner)))
-        case RcCont(offset=inner):
-            items.append((0, RcCont(offset + inner)))
+        case RcHostRef(offset=inner, nullable=nullable):
+            items.append((0, RcHostRef(offset + inner, nullable)))
+        case RcCont(offset=inner, nullable=nullable):
+            items.append((0, RcCont(offset + inner, nullable)))
         case RcFields(fields=sub):
             for sub_off, child in sub:
                 append_rc_field(items, offset + sub_off, child)
