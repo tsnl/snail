@@ -165,7 +165,9 @@ class FnPerceus:
         rev: list[mir.Stmt],
         raw_owners: dict[int, frozenset[int]],
     ) -> None:
-        diverges = isinstance(stmt, mir.Call) and stmt.callee in self.never_callees
+        diverges = (
+            isinstance(stmt, mir.Call) and stmt.callee in self.never_callees
+        ) or (isinstance(stmt, mir.Await) and stmt.returns_never)
         dst = def_of(stmt)
         if diverges:
             live.clear()
@@ -196,7 +198,7 @@ class FnPerceus:
         live_across = tuple(sorted(live))
         ops = owned_uses(stmt, self.extern_names, self.owning)
         if not ops:
-            if isinstance(stmt, mir.Call):
+            if isinstance(stmt, mir.Call | mir.Await | mir.TaskRun | mir.ContResume):
                 rev.append(replace(stmt, live_rc=live_across))
             else:
                 rev.append(stmt)
@@ -215,7 +217,7 @@ class FnPerceus:
             else:
                 live.add(u)
         rewritten = replace_owned_uses(stmt, self.owning, replacements)
-        if isinstance(rewritten, mir.Call):
+        if isinstance(rewritten, mir.Call | mir.Await | mir.TaskRun | mir.ContResume):
             rewritten = replace(rewritten, live_rc=live_across)
         rev.append(rewritten)
         # Emit `Dup`s in left-to-right operand order before `rewritten`.
@@ -315,6 +317,8 @@ def block_terminates(
                 return True
             case mir.Call(callee=callee) if callee in never_callees:
                 return True
+            case mir.Await(returns_never=True):
+                return True
             case mir.If(then=yes, otherwise=no):
                 if block_terminates(yes, never_callees) and block_terminates(
                     no, never_callees
@@ -345,6 +349,8 @@ def def_of(stmt: mir.Stmt) -> int | None:
             | mir.SpanRaw(dst=d)
             | mir.SpanSubspan(dst=d)
             | mir.SpanSet(dst=d)
+            | mir.TaskStart(dst=d)
+            | mir.ContBind(dst=d)
         ):
             return d
         case (
@@ -352,16 +358,31 @@ def def_of(stmt: mir.Stmt) -> int | None:
             | mir.IndexLoad(dst=d)
             | mir.LoadArc(dst=d)
             | mir.Call(dst=d)
+            | mir.Await(dst=d)
         ):
             return d
-        case mir.Drop() | mir.TailCall() | mir.If() | mir.Return() | mir.Unreachable():
+        case (
+            mir.Drop()
+            | mir.TailCall()
+            | mir.TaskRun()
+            | mir.ContResume()
+            | mir.If()
+            | mir.Return()
+            | mir.Unreachable()
+        ):
             return None
 
 
 def all_uses(stmt: mir.Stmt) -> tuple[int, ...]:
     match stmt:
-        case mir.Call(args=args) | mir.TailCall(args=args):
+        case mir.Call(args=args) | mir.TailCall(args=args) | mir.Await(args=args):
             return args
+        case mir.TaskStart(body=b, stack_size=s):
+            return (b, s) if b is not None else (s,)
+        case mir.TaskRun(task=t):
+            return (t,)
+        case mir.ContResume(cont=c, value=v) | mir.ContBind(cont=c, value=v):
+            return (c, v) if v is not None else (c,)
         case mir.Assemble(fields=fields):
             return tuple(src for _, src in fields)
         case mir.AllocArc(src=s) | mir.ArrayToSpan(src=s) | mir.SpanAlloc(fill=s):
@@ -417,8 +438,49 @@ def owned_uses(
             return tuple(items)
         case mir.Call(callee=callee, args=args) if callee not in extern_names:
             return tuple(a for a in args if a in owning)
+        case mir.Await(args=args):
+            return tuple(a for a in args if a in owning)
+        case mir.TaskStart(body=b):
+            return (b,) if b is not None and b in owning else ()
+        case mir.TaskRun(task=t):
+            return (t,) if t in owning else ()
+        case mir.ContResume(cont=c, value=v) | mir.ContBind(cont=c, value=v):
+            items_c: list[int] = []
+            if c in owning:
+                items_c.append(c)
+            if v is not None and v in owning:
+                items_c.append(v)
+            return tuple(items_c)
         case _:
             return ()
+
+
+def replace_owned_seq(
+    args: tuple[int, ...], owning: set[int], replacements: dict[int, int]
+) -> tuple[int, ...]:
+    idx = 0
+    out: list[int] = []
+    for a in args:
+        if a in owning:
+            out.append(replacements.get(idx, a))
+            idx += 1
+        else:
+            out.append(a)
+    return tuple(out)
+
+
+def replace_owned_pair(
+    first: int, second: int | None, owning: set[int], replacements: dict[int, int]
+) -> tuple[int, int | None]:
+    idx = 0
+    new_first = first
+    if first in owning:
+        new_first = replacements.get(idx, first)
+        idx += 1
+    new_second = second
+    if second is not None and second in owning:
+        new_second = replacements.get(idx, second)
+    return new_first, new_second
 
 
 def replace_owned_uses(
@@ -428,15 +490,16 @@ def replace_owned_uses(
         return stmt
     match stmt:
         case mir.Assemble(dst=d, tag=tag, fields=fields):
-            idx = 0
-            new_fields: list[tuple[int, int]] = []
-            for off, src in fields:
-                if src in owning:
-                    new_fields.append((off, replacements.get(idx, src)))
-                    idx += 1
-                else:
-                    new_fields.append((off, src))
-            return mir.Assemble(d, tag, tuple(new_fields))
+            new_srcs = replace_owned_seq(
+                tuple(src for _, src in fields), owning, replacements
+            )
+            return mir.Assemble(
+                d,
+                tag,
+                tuple(
+                    (off, src) for (off, _), src in zip(fields, new_srcs, strict=True)
+                ),
+            )
         case mir.AllocArc(dst=d, src=s, box_id=bid):
             assert s is not None
             return mir.AllocArc(d, replacements.get(0, s), bid)
@@ -446,25 +509,29 @@ def replace_owned_uses(
         case mir.SpanSubspan(dst=d, src=s, start=st, length=ln, span_id=sid):
             return mir.SpanSubspan(d, replacements.get(0, s), st, ln, sid)
         case mir.SpanSet(dst=d, src=s, index=ix, value=v, span_id=sid):
-            idx = 0
-            new_s = s
-            if s in owning:
-                new_s = replacements.get(idx, s)
-                idx += 1
-            new_v = v
-            if v is not None and v in owning:
-                new_v = replacements.get(idx, v)
+            new_s, new_v = replace_owned_pair(s, v, owning, replacements)
             return mir.SpanSet(d, new_s, ix, new_v, sid)
         case mir.Call(dst=d, callee=callee, args=args, live_rc=live_rc):
-            idx = 0
-            new_args: list[int] = []
-            for a in args:
-                if a in owning:
-                    new_args.append(replacements.get(idx, a))
-                    idx += 1
-                else:
-                    new_args.append(a)
-            return mir.Call(d, callee, tuple(new_args), live_rc)
+            return mir.Call(
+                d, callee, replace_owned_seq(args, owning, replacements), live_rc
+            )
+        case mir.Await(
+            dst=d, callee=callee, args=args, live_rc=live_rc, returns_never=rn
+        ):
+            return mir.Await(
+                d, callee, replace_owned_seq(args, owning, replacements), live_rc, rn
+            )
+        case mir.TaskStart(dst=d, body=b, stack_size=s, entry_fn=ef):
+            assert b is not None
+            return mir.TaskStart(d, replacements.get(0, b), s, ef)
+        case mir.TaskRun(task=t, live_rc=live_rc):
+            return mir.TaskRun(replacements.get(0, t), live_rc)
+        case mir.ContResume(cont=c, value=v, live_rc=live_rc):
+            new_c, new_v = replace_owned_pair(c, v, owning, replacements)
+            return mir.ContResume(new_c, new_v, live_rc)
+        case mir.ContBind(dst=d, cont=c, value=v):
+            new_c, new_v = replace_owned_pair(c, v, owning, replacements)
+            return mir.ContBind(d, new_c, new_v)
         case _:
             raise InternalError(f"cannot replace owned uses on {stmt!r}")
 
@@ -594,6 +661,48 @@ def verify_function(
                             f"leaked owned locals before TailCall({callee}): {sorted(cur)}"
                         )
                     return None, raw_owners, defined
+                case mir.Await(
+                    dst=d,
+                    callee=callee,
+                    args=args,
+                    live_rc=live_rc,
+                    returns_never=rn,
+                ):
+                    for a in args:
+                        consume(cur, a)
+                    expected_live = frozenset(cur)
+                    if frozenset(live_rc) != expected_live:
+                        fail(
+                            f"Await({callee}) live_rc={live_rc} != live={sorted(expected_live)}"
+                        )
+                    if rn:
+                        return None, raw_owners, defined
+                    produce(cur, d)
+                case mir.TaskStart(dst=d, body=b):
+                    if b is not None:
+                        consume(cur, b)
+                    produce(cur, d)
+                case mir.TaskRun(task=t, live_rc=live_rc):
+                    consume(cur, t)
+                    expected_live = frozenset(cur)
+                    if frozenset(live_rc) != expected_live:
+                        fail(
+                            f"TaskRun live_rc={live_rc} != live={sorted(expected_live)}"
+                        )
+                case mir.ContResume(cont=c, value=v, live_rc=live_rc):
+                    consume(cur, c)
+                    if v is not None:
+                        consume(cur, v)
+                    expected_live = frozenset(cur)
+                    if frozenset(live_rc) != expected_live:
+                        fail(
+                            f"ContResume live_rc={live_rc} != live={sorted(expected_live)}"
+                        )
+                case mir.ContBind(dst=d, cont=c, value=v):
+                    consume(cur, c)
+                    if v is not None:
+                        consume(cur, v)
+                    produce(cur, d)
                 case mir.If(then=yes, otherwise=no):
                     pre_if = frozenset(cur)
                     yes_out, yes_raw, yes_def = walk(yes, cur, raw_owners)

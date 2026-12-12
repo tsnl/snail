@@ -46,6 +46,7 @@
   "extern"
   "intrinsic"
   "from"
+  "await"
 ] @keyword
 
 [

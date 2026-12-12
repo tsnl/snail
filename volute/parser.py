@@ -550,6 +550,10 @@ class Builder:
                     ),
                     arguments=self._expr_list(node.child_by_field_name("arguments")),
                 )
+            case "await_expr":
+                call = self.build_expr(self._required(node, "call"))
+                assert isinstance(call, (ast.MethodCallExpr, ast.StaticMethodCallExpr))
+                return ast.AwaitExpr(loc=loc, call=call)
             case "unary_expr":
                 op = self._field_text(node, "operator")
                 operand_node = self._required(node, "operand")

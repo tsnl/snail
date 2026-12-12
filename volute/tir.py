@@ -32,10 +32,12 @@ __all__ = [
     "Array",
     "ArrayToSpan",
     "ArrayType",
+    "Await",
     "Build",
     "Call",
     "CaseDecl",
     "Const",
+    "ContType",
     "Convert",
     "DataDecl",
     "DataType",
@@ -125,6 +127,7 @@ def elaborate(
         config=config,
         impls_by_trait={tr: tuple(xs) for tr, xs in el.impls_by_trait.items()},
         drop_trait=el.core_trait("Drop"),
+        task_fn_trait=el.prelude_trait("prelude.coro", "TaskFn"),
     )
 
 
@@ -136,6 +139,7 @@ class Program:
     config: vocab.BuildConfig
     impls_by_trait: Mapping[TraitDecl, tuple[ImplDecl, ...]]
     drop_trait: TraitDecl
+    task_fn_trait: TraitDecl
 
 
 def is_type(arg: GenericArg) -> TypeIs[Type]:
@@ -155,6 +159,8 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
             return fn(ArcType(map_types(target, fn)))
         case PtrType(target=target):
             return fn(PtrType(map_types(target, fn)))
+        case ContType(target=target):
+            return fn(ContType(map_types(target, fn)))
         case DataType(decl=decl, args=args):
             return fn(
                 DataType(
@@ -200,6 +206,8 @@ def substitute(type_: Type, env: Mapping[GenericParam, GenericArg]) -> Type:
             return ArcType(substitute(target, env))
         case PtrType(target=target):
             return PtrType(substitute(target, env))
+        case ContType(target=target):
+            return ContType(substitute(target, env))
         case DataType(decl=decl, args=args):
             return DataType(decl, tuple(substitute_arg(a, env) for a in args))
 
@@ -231,7 +239,11 @@ def free_params(type_: Type) -> frozenset[GenericParam]:
                     found.add(length)
             case SpanType(element=element):
                 walk(element)
-            case ArcType(target=target) | PtrType(target=target):
+            case (
+                ArcType(target=target)
+                | PtrType(target=target)
+                | ContType(target=target)
+            ):
                 walk(target)
             case DataType(args=args):
                 for a in args:
@@ -414,6 +426,8 @@ def describe(type_: Type, qualified: bool = False) -> str:
             return f"Arc<{describe(target, qualified)}>"
         case PtrType(target=target):
             return f"Ptr<{describe(target, qualified)}>"
+        case ContType(target=target):
+            return f"Cont<{describe(target, qualified)}>"
         case DataType(decl=decl, args=args):
             name = decl.qualified if qualified else decl.name
             if not args:
@@ -698,10 +712,18 @@ class PtrType:
     target: Type
 
 
-BUILTIN_GENERICS: Mapping[str, type[ArcType | SpanType | PtrType]] = {
+@dataclass(frozen=True)
+class ContType:
+    target: Type
+
+
+type BuiltinGenericCtor = type[ArcType | SpanType | PtrType | ContType]
+
+BUILTIN_GENERICS: Mapping[str, BuiltinGenericCtor] = {
     "Arc": ArcType,
     "Span": SpanType,
     "Ptr": PtrType,
+    "Cont": ContType,
 }
 
 
@@ -731,7 +753,14 @@ class ValueConst:
 
 
 type Type = (
-    PrimitiveType | DataType | ArrayType | SpanType | ArcType | PtrType | ParamType
+    PrimitiveType
+    | DataType
+    | ArrayType
+    | SpanType
+    | ArcType
+    | PtrType
+    | ContType
+    | ParamType
 )
 type ValueArg = ValueConst | ValueParam
 type GenericParam = ParamType | ValueParam
@@ -883,6 +912,14 @@ class TraitCall:
     type: Type
 
 
+@dataclass(frozen=True)
+class Await:
+    """Suspend the current fiber, passing a one-shot `Cont<T>` as `call`'s last argument."""
+
+    call: Call | TraitCall
+    type: Type
+
+
 type Expr = (
     Const
     | ValueRef
@@ -900,6 +937,7 @@ type Expr = (
     | Convert
     | Call
     | TraitCall
+    | Await
 )
 
 
@@ -1868,17 +1906,24 @@ class Elaborator:
             if node.return_type is None
             else self.resolve(node.return_type, scope, module)
         )
-        if (
-            node.link_name is not None
-            and not node.is_intrinsic
-            and node.noa
-            and returns_extern_struct(result)
-        ):
-            raise UserError(
-                node.loc,
-                "noa-violation",
-                f"noa extern method {node.name!r} cannot return an extern struct",
-            )
+        if node.link_name is not None and not node.is_intrinsic:
+            if node.noa and returns_extern_struct(result):
+                raise UserError(
+                    node.loc,
+                    "noa-violation",
+                    f"noa extern method {node.name!r} cannot return an extern struct",
+                )
+            ext_types = [
+                *([] if not node.has_self else [self_type]),
+                *params_map.values(),
+                result,
+            ]
+            if any(isinstance(ty, ContType) for ty in ext_types):
+                raise UserError(
+                    node.loc,
+                    "extern-signature",
+                    f"extern method {node.name!r} cannot take or return Cont<T>",
+                )
         body: MethodBody
         if node.is_intrinsic:
             assert node.link_name is not None
@@ -2423,11 +2468,14 @@ class Elaborator:
         assert isinstance(decl, StructDecl)
         return DataType(decl)
 
-    def core_trait(self, name: str) -> TraitDecl:
-        decl = self.modules["prelude.core"].visible[name]
+    def prelude_trait(self, module_name: str, name: str) -> TraitDecl:
+        decl = self.modules[module_name].visible[name]
         assert isinstance(decl, TraitDecl)
         self.ensure_trait_methods(decl)
         return decl
+
+    def core_trait(self, name: str) -> TraitDecl:
+        return self.prelude_trait("prelude.core", name)
 
     def partial_eq_trait(self) -> TraitDecl:
         return self.core_trait("PartialEq")
@@ -2563,6 +2611,8 @@ class BodyElaborator:
                 )
             case ast.StaticMethodCallExpr():
                 return self.static_call(node, expected)
+            case ast.AwaitExpr():
+                return self.await_expr(node, expected)
 
     def literal(self, value: ast.LiteralValue, expected: Type | None, loc: Loc) -> Expr:
         if value is None:
@@ -2781,13 +2831,19 @@ class BodyElaborator:
         )
 
     def static_call(
-        self, node: ast.StaticMethodCallExpr, expected: Type | None
+        self,
+        node: ast.StaticMethodCallExpr,
+        expected: Type | None,
+        *,
+        await_loc: Loc | None = None,
     ) -> Expr:
         if node.receiver.name in BUILTIN_GENERICS and not node.receiver.arguments:
-            return self._builtin_generic_static_call(node.receiver.name, node, expected)
+            return self._builtin_generic_static_call(
+                node.receiver.name, node, expected, await_loc=await_loc
+            )
         named = self.types.get(node.receiver.name)
         if isinstance(named, TraitDecl):
-            return self.call_through_trait(named, node, expected)
+            return self.call_through_trait(named, node, expected, await_loc=await_loc)
         owner = self.resolve(node.receiver)
         hits = self.elaborator.lookup_candidates(
             owner, node.method, node.loc, self.module
@@ -2807,6 +2863,7 @@ class BodyElaborator:
                 node.arguments,
                 expected,
                 node.loc,
+                await_loc=await_loc,
             )
         # UFCS: `Type::method(receiver, args...)`
         if not node.arguments:
@@ -2824,6 +2881,7 @@ class BodyElaborator:
             node.arguments[1:],
             expected,
             node.loc,
+            await_loc=await_loc,
         )
 
     def _builtin_generic_static_call(
@@ -2831,6 +2889,8 @@ class BodyElaborator:
         name: str,
         node: ast.StaticMethodCallExpr,
         expected: Type | None,
+        *,
+        await_loc: Loc | None = None,
     ) -> Expr:
         ctor = BUILTIN_GENERICS[name]
         if not self.elaborator.declarations_resolved:
@@ -2856,18 +2916,24 @@ class BodyElaborator:
         if matches and not matches[0][1].has_self:
             impl, method = matches[0]
             self.check_noa_call(method, node.loc)
-            if len(node.arguments) != len(method.params):
+            params = tuple(ty for _, ty in method.params)
+            res_decl = method.result
+            if await_loc is not None:
+                params, res_decl = check_await_signature(
+                    method, params, res_decl, await_loc
+                )
+            if len(node.arguments) != len(params):
                 raise UserError(
                     node.loc,
                     "argument-count",
-                    f"{method.name} expects {len(method.params)} arguments,"
+                    f"{method.name} expects {len(params)} arguments,"
                     f" got {len(node.arguments)}",
                 )
             all_formals = (*impl.formals, *method.formals)
             all_args, checked, res_type = self.instantiate(
                 all_formals,
-                tuple(ty for _, ty in method.params),
-                method.result,
+                params,
+                res_decl,
                 node.type_arguments,
                 node.arguments,
                 expected,
@@ -2875,15 +2941,16 @@ class BodyElaborator:
                 method.name,
             )
             split = len(impl.formals)
-            return Call(
+            call = Call(
                 method,
                 impl,
                 all_args[:split],
                 all_args[split:],
                 None,
                 checked,
-                res_type,
+                UNIT if await_loc is not None else res_type,
             )
+            return Await(call, res_type) if await_loc is not None else call
         if not node.arguments:
             if matches or self._has_builtin_trait_instance_method(ctor, node.method):
                 raise UserError(
@@ -2904,6 +2971,7 @@ class BodyElaborator:
                 node.arguments[1:],
                 expected,
                 node.loc,
+                await_loc=await_loc,
             )
         if matches or self._has_builtin_trait_instance_method(ctor, node.method):
             raise UserError(
@@ -2915,9 +2983,26 @@ class BodyElaborator:
             node.loc, "missing-method", f"{name} has no method {node.method!r}"
         )
 
+    def await_expr(self, node: ast.AwaitExpr, expected: Type | None) -> Expr:
+        self.check_noa("await", node.loc)
+        call = node.call
+        if isinstance(call, ast.MethodCallExpr):
+            receiver = self.expr(call.receiver)
+            return self._lookup_and_call(
+                receiver.type,
+                receiver,
+                call.method,
+                call.type_arguments,
+                call.arguments,
+                expected,
+                call.loc,
+                await_loc=node.loc,
+            )
+        return self.static_call(call, expected, await_loc=node.loc)
+
     def _has_builtin_trait_instance_method(
         self,
-        ctor: type[ArcType | SpanType | PtrType],
+        ctor: BuiltinGenericCtor,
         method_name: str,
     ) -> bool:
         probe = ctor(UNIT)
@@ -2940,6 +3025,8 @@ class BodyElaborator:
         trait: TraitDecl,
         node: ast.StaticMethodCallExpr,
         expected: Type | None,
+        *,
+        await_loc: Loc | None = None,
     ) -> Expr:
         self.elaborator.ensure_trait_methods(trait)
         raw_args = self.elaborator.resolve_trait_args(
@@ -2977,7 +3064,8 @@ class BodyElaborator:
         # Bidirectional numeric-literal inference when the receiver is a literal
         # and the single argument is not (e.g. `1 + x`, `2.0 * v`, `1 < x`).
         if (
-            len(node.arguments) == 2
+            await_loc is None
+            and len(node.arguments) == 2
             and len(trait_method.params) == 1
             and is_numeric_literal_expr(node.arguments[0])
             and not is_numeric_literal_expr(node.arguments[1])
@@ -3062,6 +3150,7 @@ class BodyElaborator:
             node.loc,
             trait,
             trait_args,
+            await_loc=await_loc,
         )
 
     def _trait_receiver_hint(
@@ -3158,9 +3247,12 @@ class BodyElaborator:
         loc: Loc,
         only: TraitDecl | None = None,
         trait_args: tuple[GenericArg, ...] = (),
+        *,
+        await_loc: Loc | None = None,
     ) -> Expr:
         if (
-            receiver is not None
+            await_loc is None
+            and receiver is not None
             and only is None
             and isinstance(receiver.type, ArrayType)
             and name in ("len", "span")
@@ -3200,7 +3292,14 @@ class BodyElaborator:
                 loc, "missing-method", f"{describe(owner)} has no method {name!r}"
             )
         return self._select_and_finish(
-            hits, owner, receiver, type_args, arguments, expected, loc
+            hits,
+            owner,
+            receiver,
+            type_args,
+            arguments,
+            expected,
+            loc,
+            await_loc=await_loc,
         )
 
     def _signature_view(
@@ -3241,10 +3340,20 @@ class BodyElaborator:
         expected: Type | None,
         loc: Loc,
         pre_eval: Mapping[int, Expr] = {},
+        *,
+        await_loc: Loc | None = None,
     ) -> Expr:
         if len(hits) == 1:
             return self._finish_call(
-                hits[0], owner, receiver, type_args, arguments, expected, loc, pre_eval
+                hits[0],
+                owner,
+                receiver,
+                type_args,
+                arguments,
+                expected,
+                loc,
+                pre_eval,
+                await_loc=await_loc,
             )
         # All hits share the same parameterized trait and method signature shape.
         proto = hits[0].method
@@ -3255,13 +3364,6 @@ class BodyElaborator:
                 else "static method requires a type receiver"
             )
             raise UserError(loc, "receiver-mismatch", message)
-        if len(arguments) != len(proto.params):
-            raise UserError(
-                loc,
-                "argument-count",
-                f"{proto.name} expects {len(proto.params)} arguments,"
-                f" got {len(arguments)}",
-            )
         remaining: list[
             tuple[
                 LookupHit,
@@ -3275,8 +3377,19 @@ class BodyElaborator:
             view, env, unbound = self._signature_view(hit, owner)
             params = tuple(substitute(ty, env) for _, ty in view.params)
             result = substitute(view.result, env)
+            if await_loc is not None:
+                params, result = check_await_signature(
+                    hit.method, params, result, await_loc
+                )
             remaining.append(
                 (hit, params, result, frozenset((*unbound, *view.formals)), {})
+            )
+        expected_argc = len(remaining[0][1])
+        if len(arguments) != expected_argc:
+            raise UserError(
+                loc,
+                "argument-count",
+                f"{proto.name} expects {expected_argc} arguments, got {len(arguments)}",
             )
 
         evaluated: dict[int, Expr] = dict(pre_eval)
@@ -3338,6 +3451,7 @@ class BodyElaborator:
                 expected,
                 loc,
                 pre_eval=evaluated,
+                await_loc=await_loc,
             )
         if not remaining:
             trait_decl = hit_trait_decl(hits[0])
@@ -3365,6 +3479,8 @@ class BodyElaborator:
         expected: Type | None,
         loc: Loc,
         pre_eval: Mapping[int, Expr] = {},
+        *,
+        await_loc: Loc | None = None,
     ) -> Expr:
         method = hit.method
         self.check_noa_call(method, loc)
@@ -3375,16 +3491,17 @@ class BodyElaborator:
                 else "static method requires a type receiver"
             )
             raise UserError(loc, "receiver-mismatch", message)
-        if len(arguments) != len(method.params):
-            raise UserError(
-                loc,
-                "argument-count",
-                f"{method.name} expects {len(method.params)} arguments,"
-                f" got {len(arguments)}",
-            )
         view, env, unbound_impl = self._signature_view(hit, owner)
         params = tuple(substitute(ty, env) for _, ty in view.params)
         result = substitute(view.result, env)
+        if await_loc is not None:
+            params, result = check_await_signature(method, params, result, await_loc)
+        if len(arguments) != len(params):
+            raise UserError(
+                loc,
+                "argument-count",
+                f"{method.name} expects {len(params)} arguments, got {len(arguments)}",
+            )
         all_formals = (*unbound_impl, *view.formals)
         parent_env: Mapping[GenericParam, GenericArg] = (
             hit.impl_bound if isinstance(hit, ResolvedCall) else {}
@@ -3402,22 +3519,25 @@ class BodyElaborator:
             pre_eval=pre_eval,
             parent_env=parent_env,
         )
+        call_res = UNIT if await_loc is not None else res_type
         if unbound_impl:
             assert isinstance(hit, ResolvedCall)
             extra = dict(zip(unbound_impl, all_args[: len(unbound_impl)], strict=True))
             full_bound = {**hit.impl_bound, **extra}
             impl_args = tuple(full_bound[f] for f in hit.impl.formals)
             self.elaborator.check_bounds(hit.impl.formals, impl_args, loc)
-            return Call(
+            inner: Call | TraitCall = Call(
                 hit.method,
                 hit.impl,
                 impl_args,
                 all_args[len(unbound_impl) :],
                 receiver,
                 checked,
-                res_type,
+                call_res,
             )
-        return call_hit(hit, owner, all_args, receiver, checked, res_type)
+        else:
+            inner = call_hit(hit, owner, all_args, receiver, checked, call_res)
+        return Await(inner, res_type) if await_loc is not None else inner
 
     def _finish_checked_call(
         self,
@@ -3903,7 +4023,7 @@ class BodyElaborator:
 
     def _lookup_type(
         self, name: str, loc: Loc
-    ) -> Type | Decl | ValueParam | type[ArcType | SpanType | PtrType]:
+    ) -> Type | Decl | ValueParam | BuiltinGenericCtor:
         if name in BUILTIN_GENERICS:
             return BUILTIN_GENERICS[name]
         if name not in self.types:
@@ -4324,6 +4444,8 @@ def type_children(
             return ((t1, t2),)
         case PtrType(target=t1), PtrType(target=t2):
             return ((t1, t2),)
+        case ContType(target=t1), ContType(target=t2):
+            return ((t1, t2),)
         case _:
             return None
 
@@ -4373,6 +4495,8 @@ def type_key(type_: Type) -> TargetKey:
             return "arc"
         case PtrType():
             return "ptr"
+        case ContType():
+            return "cont"
         case ParamType():
             return None
 
@@ -4430,7 +4554,7 @@ def is_local_type(type_: Type, module: Module) -> bool:
     if isinstance(type_, DataType):
         return type_.decl.module is module
     return is_prelude(module.name) and isinstance(
-        type_, PrimitiveType | ArrayType | SpanType | ArcType | PtrType
+        type_, PrimitiveType | ArrayType | SpanType | ArcType | PtrType | ContType
     )
 
 
@@ -4546,6 +4670,33 @@ def type_scope(
     if self_type is not None:
         scope["Self"] = self_type
     return scope
+
+
+def check_await_signature(
+    method: MethodDecl,
+    params: tuple[Type, ...],
+    result: Type,
+    await_loc: Loc,
+) -> tuple[tuple[Type, ...], Type]:
+    if isinstance(method.body, ExternLink | IntrinsicLink):
+        raise UserError(
+            await_loc,
+            "type-mismatch",
+            f"await callee {method.name!r} cannot be an extern or intrinsic def",
+        )
+    if not params or not isinstance(params[-1], ContType):
+        raise UserError(
+            await_loc,
+            "type-mismatch",
+            f"await callee {method.name!r} must take Cont<T> as its last parameter",
+        )
+    if result != UNIT:
+        raise UserError(
+            await_loc,
+            "type-mismatch",
+            f"await callee {method.name!r} must return Unit, found {describe(result)}",
+        )
+    return params[:-1], params[-1].target
 
 
 def call_hit(

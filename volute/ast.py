@@ -16,6 +16,7 @@ from .source import Loc
 __all__ = [
     "ArrayExpr",
     "ArrayType",
+    "AwaitExpr",
     "BindPattern",
     "CfgPredicate",
     "ConversionExpr",
@@ -317,6 +318,12 @@ class StaticMethodCallExpr:
     arguments: tuple[ExprNode, ...] = ()
 
 
+@dataclass(frozen=True, kw_only=True)
+class AwaitExpr:
+    loc: Loc
+    call: MethodCallExpr | StaticMethodCallExpr
+
+
 type ExprNode = (
     LiteralExpr
     | IncludeStrExpr
@@ -331,6 +338,7 @@ type ExprNode = (
     | ConversionExpr
     | MethodCallExpr
     | StaticMethodCallExpr
+    | AwaitExpr
 )
 
 

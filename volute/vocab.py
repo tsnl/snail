@@ -98,7 +98,7 @@ INTEGERS: tuple[PrimitiveType, ...] = SIGNED + UNSIGNED
 FLOATS: tuple[PrimitiveType, ...] = ("Float32", "Float64")
 NUMBERS: tuple[PrimitiveType, ...] = INTEGERS + FLOATS
 BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(
-    (*NUMBERS, "Bool", "Unit", "Never", "Self", "Arc", "Span", "Ptr")
+    (*NUMBERS, "Bool", "Unit", "Never", "Self", "Arc", "Span", "Ptr", "Cont")
 )
 
 UNARY_TRAITS: Mapping[UnaryOperator, tuple[str, str]] = {

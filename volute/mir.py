@@ -19,11 +19,14 @@ __all__ = [
     "AllocArc",
     "ArrayToSpan",
     "Assemble",
+    "Await",
     "Binary",
     "BoxDesc",
     "Call",
     "ConstBytes",
     "ConstScalar",
+    "ContBind",
+    "ContResume",
     "Convert",
     "Drop",
     "Dup",
@@ -46,6 +49,7 @@ __all__ = [
     "RcArc",
     "RcArray",
     "RcCases",
+    "RcCont",
     "RcDrop",
     "RcFields",
     "RcHostRef",
@@ -61,6 +65,8 @@ __all__ = [
     "Stmt",
     "Storage",
     "TailCall",
+    "TaskRun",
+    "TaskStart",
     "Unary",
     "Unreachable",
     "ValType",
@@ -113,6 +119,13 @@ class RcHostRef:
 
 
 @dataclass(frozen=True)
+class RcCont:
+    """An 8-byte stb-style one-shot `Cont<T>` pointer (`rc` at `ptr - 8`)."""
+
+    offset: int
+
+
+@dataclass(frozen=True)
 class RcDrop:
     """A value with a `Drop::drop` impl plus any inner RC child fields."""
 
@@ -145,7 +158,9 @@ class RcCases:
     cases: tuple[tuple[int, RcPlan], ...]
 
 
-type RcPlan = RcArc | RcSpan | RcHostRef | RcDrop | RcFields | RcArray | RcCases
+type RcPlan = (
+    RcArc | RcSpan | RcHostRef | RcCont | RcDrop | RcFields | RcArray | RcCases
+)
 
 
 @dataclass(frozen=True)
@@ -212,6 +227,7 @@ class Function:
     export: str | None = None
     returns_never: bool = False
     result_rc: RcPlan | None = None
+    noa: bool = False
 
 
 @dataclass(frozen=True)
@@ -456,6 +472,53 @@ class TailCall:
 
 
 @dataclass(frozen=True)
+class Await:
+    """Suspend current fiber, passing `Cont<T>` to `callee(*args, cont)` on trampoline."""
+
+    dst: int | None
+    callee: str
+    args: tuple[int, ...]
+    live_rc: tuple[int, ...] = ()
+    returns_never: bool = False
+
+
+@dataclass(frozen=True)
+class TaskStart:
+    """Create a `Task` running `entry_fn(body)` on a `stack_size`-byte fiber stack."""
+
+    dst: int
+    body: int | None
+    stack_size: int
+    entry_fn: str
+
+
+@dataclass(frozen=True)
+class TaskRun:
+    """Consume and execute `task` on the fiber trampoline."""
+
+    task: int
+    live_rc: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class ContResume:
+    """Consume `cont` and `value`, resuming the suspended fiber (traps on 2nd call)."""
+
+    cont: int
+    value: int | None
+    live_rc: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class ContBind:
+    """Consume `cont` and `value`, producing a `Task` that resumes the fiber."""
+
+    dst: int
+    cont: int
+    value: int | None
+
+
+@dataclass(frozen=True)
 class If:
     cond: int
     then: tuple[Stmt, ...]
@@ -496,6 +559,11 @@ type Stmt = (
     | SpanSet
     | Call
     | TailCall
+    | Await
+    | TaskStart
+    | TaskRun
+    | ContResume
+    | ContBind
     | If
     | Return
     | Unreachable
@@ -627,6 +695,8 @@ class Lowerer:
                 lay = Layout(PTR_SIZE, PTR_SIZE, "ptr", rc=RcArc(0, bid))
             case tir.PtrType():
                 lay = Layout(PTR_SIZE, PTR_SIZE, "ptr")
+            case tir.ContType():
+                lay = Layout(PTR_SIZE, PTR_SIZE, "ptr", rc=RcCont(0))
             case tir.ArrayType(element=element, length=length):
                 assert isinstance(length, tir.ValueConst) and isinstance(
                     length.value, int
@@ -823,6 +893,7 @@ class Lowerer:
                     body,
                     export,
                     strip_self_drop=is_drop_impl,
+                    noa=method.noa,
                 )
                 self.functions.append(fn)
 
@@ -883,6 +954,7 @@ class FnLowerer:
         export: str | None,
         *,
         strip_self_drop: bool = False,
+        noa: bool = False,
     ) -> Function:
         res_lay = self.layout_of(res_ty)
         ret_slot = (
@@ -928,6 +1000,7 @@ class FnLowerer:
             export=export,
             returns_never=res_ty == tir.NEVER,
             result_rc=res_lay.rc,
+            noa=noa,
         )
 
     def _lower_discarded(self, node: tir.Expr) -> None:
@@ -1040,6 +1113,8 @@ class FnLowerer:
                 self._lower_build(node, self.sub(node.type), dst)
             case tir.Call() | tir.TraitCall():
                 self._lower_call(node, dst)
+            case tir.Await():
+                self._lower_await(node, dst)
 
     def _lower_if(
         self, cond: tir.Expr, then: tir.Expr, otherwise: tir.Expr, dst: int | None
@@ -1222,7 +1297,15 @@ class FnLowerer:
             case _:
                 return None
 
-    def _lower_call(self, node: tir.Call | tir.TraitCall, dst: int | None) -> None:
+    def _resolve_call(
+        self, node: tir.Call | tir.TraitCall
+    ) -> tuple[
+        tir.MethodDecl,
+        tir.ImplDecl,
+        tir.Type,
+        tuple[tir.GenericArg, ...],
+        tuple[tir.GenericArg, ...],
+    ]:
         method_args = tuple(tir.substitute_arg(a, self.env) for a in node.method_args)
         if isinstance(node, tir.Call):
             impl = node.impl
@@ -1239,6 +1322,27 @@ class FnLowerer:
             method = (
                 impl.methods.get(node.method) or trait_ref.decl.methods[node.method]
             )
+        return method, impl, receiver_ty, impl_args, method_args
+
+    def _lower_arg_list(self, node: tir.Call | tir.TraitCall) -> tuple[int, ...]:
+        arg_ids: list[int] = []
+        all_args = (
+            (node.receiver, *node.arguments)
+            if node.receiver is not None
+            else node.arguments
+        )
+        for arg in all_args:
+            arg_ty = self.sub(arg.type)
+            if self.layout_of(arg_ty).zero_size:
+                self._lower_discarded(arg)
+                continue
+            val = self._lower_val(arg, "$arg")
+            assert val is not None
+            arg_ids.append(val)
+        return tuple(arg_ids)
+
+    def _lower_call(self, node: tir.Call | tir.TraitCall, dst: int | None) -> None:
+        method, impl, receiver_ty, impl_args, method_args = self._resolve_call(node)
 
         match method.body:
             case tir.PrimUnary(op=op):
@@ -1261,7 +1365,7 @@ class FnLowerer:
                 self.emit(ConstScalar(dst, value))
                 return
             case tir.IntrinsicLink(link_name=link_name):
-                self._lower_intrinsic(link_name, receiver_ty, node, dst)
+                self._lower_intrinsic(link_name, receiver_ty, method_args, node, dst)
                 return
             case _:
                 pass
@@ -1269,28 +1373,35 @@ class FnLowerer:
         callee = self.lowerer.request(
             Spec(method, impl, receiver_ty, impl_args, method_args)
         )
-        arg_ids: list[int] = []
-        all_args = (
-            (node.receiver, *node.arguments)
-            if node.receiver is not None
-            else node.arguments
-        )
-        for arg in all_args:
-            arg_ty = self.sub(arg.type)
-            if self.layout_of(arg_ty).zero_size:
-                self._lower_discarded(arg)
-                continue
-            val = self._lower_val(arg, "$arg")
-            assert val is not None
-            arg_ids.append(val)
-        self.emit(Call(dst, callee, tuple(arg_ids)))
+        arg_ids = self._lower_arg_list(node)
+        self.emit(Call(dst, callee, arg_ids))
         if self.sub(node.type) == tir.NEVER:
+            raise Diverged
+
+    def _lower_await(self, node: tir.Await, dst: int | None) -> None:
+        method, impl, receiver_ty, impl_args, method_args = self._resolve_call(
+            node.call
+        )
+        if isinstance(method.body, tir.ExternLink | tir.IntrinsicLink):
+            raise UserError(
+                method.loc,
+                "extern-signature",
+                f"await target {method.name!r} cannot be an extern or intrinsic def",
+            )
+        callee = self.lowerer.request(
+            Spec(method, impl, receiver_ty, impl_args, method_args)
+        )
+        arg_ids = self._lower_arg_list(node.call)
+        is_never = self.sub(node.type) == tir.NEVER
+        self.emit(Await(dst, callee, arg_ids, returns_never=is_never))
+        if is_never:
             raise Diverged
 
     def _lower_intrinsic(
         self,
         link_name: str,
         receiver_ty: tir.Type,
+        method_args: tuple[tir.GenericArg, ...],
         node: tir.Call | tir.TraitCall,
         dst: int | None,
     ) -> None:
@@ -1345,6 +1456,35 @@ class FnLowerer:
                 src = self._lower_val(all_args[0], "$span")
                 assert src is not None
                 self.emit(SpanRaw(dst, src))
+            case "task_start":
+                assert dst is not None and len(method_args) == 1
+                body_ty = method_args[0]
+                assert tir.is_type(body_ty)
+                trait_ref = tir.TraitRef(self.lowerer.program.task_fn_trait, ())
+                run_impl, run_impl_args = tir.resolve_trait_impl(
+                    self.lowerer.program.impls_by_trait, trait_ref, body_ty
+                )
+                run_method = (
+                    run_impl.methods.get("run") or trait_ref.decl.methods["run"]
+                )
+                entry_fn = self.lowerer.request(
+                    Spec(run_method, run_impl, body_ty, run_impl_args, ())
+                )
+                body_lid = self._lower_val(all_args[0], "$body")
+                stack_lid = self._lower_scalar(all_args[1])
+                self.emit(TaskStart(dst, body_lid, stack_lid, entry_fn))
+            case "task_run":
+                task_lid = self._lower_scalar(all_args[0])
+                self.emit(TaskRun(task_lid))
+            case "cont_resume":
+                cont_lid = self._lower_scalar(all_args[0])
+                val_lid = self._lower_val(all_args[1], "$val")
+                self.emit(ContResume(cont_lid, val_lid))
+            case "cont_bind":
+                assert dst is not None and isinstance(receiver_ty, tir.ContType)
+                cont_lid = self._lower_scalar(all_args[0])
+                val_lid = self._lower_val(all_args[1], "$val")
+                self.emit(ContBind(dst, cont_lid, val_lid))
             case _:
                 raise InternalError(f"unknown intrinsic {link_name!r}")
 
@@ -1404,6 +1544,8 @@ def append_rc_field(items: list[tuple[int, RcPlan]], offset: int, plan: RcPlan) 
             items.append((0, RcSpan(offset + inner, sid)))
         case RcHostRef(offset=inner):
             items.append((0, RcHostRef(offset + inner)))
+        case RcCont(offset=inner):
+            items.append((0, RcCont(offset + inner)))
         case RcFields(fields=sub):
             for sub_off, child in sub:
                 append_rc_field(items, offset + sub_off, child)

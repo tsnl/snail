@@ -385,6 +385,8 @@ class Formatter:
             case "dot_expr":
                 recv = self.format_expr(self.required(node, "receiver"))
                 text = f"{recv}.{self.field_text(node, 'member')}"
+            case "await_expr":
+                text = f"await {self.format_expr(self.required(node, 'call'))}"
             case "unary_expr":
                 op = self.field_text(node, "operator")
                 text = f"{op}{self.format_expr(self.required(node, 'operand'))}"

@@ -1,9 +1,10 @@
 # What every module sees without importing it.
 
-export { Option, Panic, Drop, Index, Text, PartialEq, Eq, PartialOrd, Ord, Display, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
+export { Option, Panic, Drop, Index, Text, Task, TaskFn, PartialEq, Eq, PartialOrd, Ord, Display, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
 
 import {
   prelude.core { Option, Panic, Drop, Index, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
   prelude.arc { SpanEq }
+  prelude.coro { Task, TaskFn }
   prelude.text { Text, Display }
 }

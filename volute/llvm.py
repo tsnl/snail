@@ -153,6 +153,15 @@ RESERVED_LINK_NAMES: frozenset[str] = frozenset(
         "volute_release_host_ref",
         "volute_report_leaks",
         "volute_drop_host_ref",
+        "volute_drop_cont",
+        "volute_fiber_suspend",
+        "volute_task_start",
+        "volute_task_run",
+        "volute_cont_resume",
+        "volute_cont_bind",
+        "volute_cont_drop",
+        "volute_drop_enter",
+        "volute_drop_exit",
         "VoluteHostRef",
         "VoluteSpan",
     )
@@ -164,10 +173,25 @@ RESERVED_LINK_PREFIXES: tuple[str, ...] = (
     "volute_retain_",
     "volute_drop_",
     "volute_ext_",
+    "volute_c_drop_",
+    "volute_task_entry_",
+    "volute_await_thunk_",
 )
 
 HOST_REF_SIZE = mir.PTR_SIZE * 2
 HOST_REF_HEADER = mir.PTR_SIZE
+LP_TY = ir.LiteralStructType([PTR, I32])
+
+
+class PersonalityFunction(ir.Function):
+    """`ir.Function` subclass that appends `personality ptr @...` when landing pads exist."""
+
+    personality: str | None = None
+
+    def descr_prototype(self, buf: list[str]) -> None:
+        super().descr_prototype(buf)
+        if self.personality and self.blocks:
+            buf[-1] = buf[-1].rstrip("\n") + f' personality ptr @"{self.personality}"\n'
 
 
 #
@@ -189,10 +213,19 @@ class Emitter:
     arc_drop_fns: dict[int, ir.Function] = field(default_factory=dict)
     span_drop_fns: dict[int, ir.Function] = field(default_factory=dict)
     host_ref_drop_fn: ir.Function | None = None
+    cont_drop_fn: ir.Function | None = None
+    c_drop_thunks: dict[mir.RcPlan, ir.Function] = field(default_factory=dict)
+    task_entry_thunks: dict[tuple[str, mir.Layout], ir.Function] = field(
+        default_factory=dict
+    )
+    await_thunks: dict[
+        tuple[str, tuple[mir.Layout, ...], tuple[int, ...]], ir.Function
+    ] = field(default_factory=dict)
     ffi_wrappers: list[str] = field(default_factory=list)
     aggregate_results: set[str] = field(default_factory=set)
     extern_names: set[str] = field(default_factory=set)
     never_callees: set[str] = field(default_factory=set)
+    noa_callees: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.module = ir.Module(name="volute")
@@ -203,6 +236,8 @@ class Emitter:
                 self.aggregate_results.add(fn.name)
             if fn.returns_never:
                 self.never_callees.add(fn.name)
+            if fn.noa:
+                self.noa_callees.add(fn.name)
         for ext in self.program.externs:
             self.extern_names.add(ext.name)
             if ext.returns_aggregate:
@@ -238,9 +273,10 @@ class Emitter:
                     else agg_param_type(decl.layout)
                 )
             ret = llvm_return(fn.result_scalar)
-            ir_fn = ir.Function(
+            ir_fn = PersonalityFunction(
                 self.module, ir.FunctionType(ret, params), self.names[fn.name]
             )
+            ir_fn.attributes.add("uwtable")
             if fn.export is None:
                 ir_fn.linkage = "internal"
                 ir_fn.calling_convention = "tailcc"
@@ -315,6 +351,46 @@ class Emitter:
     def volute_release_host_ref_fn(self) -> ir.Function:
         return self.declare_external("volute_release_host_ref", VOID, [PTR])
 
+    def personality_symbol(self) -> str:
+        return (
+            "__gcc_personality_seh0"
+            if self.program.config.os == "windows"
+            else "__gcc_personality_v0"
+        )
+
+    def personality_fn(self) -> ir.Function:
+        name = self.personality_symbol()
+        if name not in self.extern_decls:
+            fn = ir.Function(self.module, ir.FunctionType(I32, [], var_arg=True), name)
+            self.extern_decls[name] = fn
+        return self.extern_decls[name]
+
+    def volute_fiber_suspend_fn(self) -> ir.Function:
+        return self.declare_external("volute_fiber_suspend", VOID, [PTR, PTR, PTR, I64])
+
+    def volute_task_start_fn(self) -> ir.Function:
+        return self.declare_external(
+            "volute_task_start", PTR, [PTR, I64, I64, I64, PTR, PTR]
+        )
+
+    def volute_task_run_fn(self) -> ir.Function:
+        return self.declare_external("volute_task_run", VOID, [PTR])
+
+    def volute_cont_resume_fn(self) -> ir.Function:
+        return self.declare_external("volute_cont_resume", VOID, [PTR, PTR, I64, PTR])
+
+    def volute_cont_bind_fn(self) -> ir.Function:
+        return self.declare_external("volute_cont_bind", PTR, [PTR, PTR, I64, I64, PTR])
+
+    def volute_cont_drop_fn(self) -> ir.Function:
+        return self.declare_external("volute_cont_drop", VOID, [PTR])
+
+    def volute_drop_enter_fn(self) -> ir.Function:
+        return self.declare_external("volute_drop_enter", VOID, [PTR])
+
+    def volute_drop_exit_fn(self) -> ir.Function:
+        return self.declare_external("volute_drop_exit", VOID, [PTR])
+
     def constant(self, data: bytes, align: int) -> ir.GlobalVariable:
         key = (data, align)
         if key not in self.constants:
@@ -347,6 +423,7 @@ class Emitter:
         )
         fn.linkage = "internal"
         fn.calling_convention = "tailcc"
+        fn.attributes.add("uwtable")
         self.arc_drop_fns[box_id] = fn
 
         b = ir.IRBuilder(fn.append_basic_block("entry"))
@@ -376,7 +453,7 @@ class Emitter:
         plan: mir.RcPlan | None,
         base: ir.Value,
     ) -> None:
-        """Drop `slot` and free `base`, using `tail call tailcc` on trailing `Arc<U>` or `Drop`."""
+        """Drop `slot` and free `base`, using `tail call tailcc` on trailing `Arc<U>`."""
         match plan:
             case None:
                 b.call(self.volute_free_fn(), [base])
@@ -386,15 +463,6 @@ class Emitter:
                 nxt = b.load(byte_gep(b, slot, off), typ=PTR, align=mir.PTR_SIZE)
                 b.call(self.volute_free_fn(), [base])
                 b.call(self.drop_arc_fn(next_id), [nxt], cconv="tailcc", tail=True)
-                b.ret_void()
-            case mir.RcDrop(drop_fn=drop_name, size=size, align=align):
-                val = b.load(
-                    slot,
-                    typ=agg_param_type(mir.Layout(size, align, None)),
-                    align=align,
-                )
-                b.call(self.volute_free_fn(), [base])
-                b.call(self.funcs[drop_name], [val], cconv="tailcc", tail=True)
                 b.ret_void()
             case mir.RcFields(fields=fields):
                 tail_idx = self._pick_tail_drop_field(fields)
@@ -442,7 +510,7 @@ class Emitter:
         match plan:
             case None:
                 return False
-            case mir.RcDrop() | mir.RcHostRef():
+            case mir.RcDrop() | mir.RcHostRef() | mir.RcCont():
                 return True
             case mir.RcArc(box_id=bid):
                 key = ("arc", bid)
@@ -476,6 +544,7 @@ class Emitter:
         )
         fn.linkage = "internal"
         fn.calling_convention = "tailcc"
+        fn.attributes.add("uwtable")
         self.span_drop_fns[span_id] = fn
 
         b = ir.IRBuilder(fn.append_basic_block("entry"))
@@ -523,16 +592,11 @@ class Emitter:
         b.ret_void()
         return fn
 
-    def drop_host_ref_fn(self) -> ir.Function:
-        if self.host_ref_drop_fn is not None:
-            return self.host_ref_drop_fn
-        fn = ir.Function(
-            self.module, ir.FunctionType(VOID, [PTR]), "volute_drop_host_ref"
-        )
+    def _stb_drop_fn(self, name: str, release_fn: ir.Function) -> ir.Function:
+        fn = ir.Function(self.module, ir.FunctionType(VOID, [PTR]), name)
         fn.linkage = "internal"
         fn.calling_convention = "tailcc"
-        self.host_ref_drop_fn = fn
-
+        fn.attributes.add("uwtable")
         b = ir.IRBuilder(fn.append_basic_block("entry"))
         ctrl = fn.args[0]
         rc_ptr = byte_gep(b, ctrl, -HOST_REF_HEADER)
@@ -547,8 +611,80 @@ class Emitter:
         b.ret_void()
 
         b.position_at_end(free_bb)
-        b.call(self.volute_release_host_ref_fn(), [ctrl])
+        b.call(release_fn, [ctrl])
         b.call(self.volute_free_fn(), [byte_gep(b, ctrl, -HOST_REF_HEADER)])
+        b.ret_void()
+        return fn
+
+    def drop_host_ref_fn(self) -> ir.Function:
+        if self.host_ref_drop_fn is None:
+            self.host_ref_drop_fn = self._stb_drop_fn(
+                "volute_drop_host_ref", self.volute_release_host_ref_fn()
+            )
+        return self.host_ref_drop_fn
+
+    def drop_cont_fn(self) -> ir.Function:
+        if self.cont_drop_fn is None:
+            self.cont_drop_fn = self._stb_drop_fn(
+                "volute_drop_cont", self.volute_cont_drop_fn()
+            )
+        return self.cont_drop_fn
+
+    def c_drop_thunk(self, plan: mir.RcPlan) -> ir.Function:
+        """C-ABI (`ccc`) wrapper around a `tailcc` drop helper for fiber runtime cleanup."""
+        if plan in self.c_drop_thunks:
+            return self.c_drop_thunks[plan]
+        name = f"volute_c_drop_{len(self.c_drop_thunks)}"
+        fn = ir.Function(self.module, ir.FunctionType(VOID, [PTR]), name)
+        fn.linkage = "internal"
+        fn.attributes.add("uwtable")
+        self.c_drop_thunks[plan] = fn
+        b = ir.IRBuilder(fn.append_basic_block("entry"))
+        b.call(self.rc_helper(plan, False), [fn.args[0]], cconv="tailcc")
+        b.ret_void()
+        return fn
+
+    def task_entry_thunk(self, entry_fn: str, body_layout: mir.Layout) -> ir.Function:
+        """C-ABI (`ccc`) wrapper that loads `body` from `ptr` and invokes `entry_fn(body)`."""
+        key = (entry_fn, body_layout)
+        if key in self.task_entry_thunks:
+            return self.task_entry_thunks[key]
+        name = f"volute_task_entry_{len(self.task_entry_thunks)}"
+        fn = ir.Function(self.module, ir.FunctionType(VOID, [PTR]), name)
+        fn.linkage = "internal"
+        fn.attributes.add("uwtable")
+        self.task_entry_thunks[key] = fn
+        b = ir.IRBuilder(fn.append_basic_block("entry"))
+        target = self.funcs[entry_fn]
+        cconv = target.calling_convention or None
+        args: list[ir.Value] = []
+        if not body_layout.zero_size:
+            args.append(load_packed_value(b, fn.args[0], body_layout))
+        b.call(target, args, cconv=cconv)
+        b.ret_void()
+        return fn
+
+    def await_thunk(
+        self, callee: str, arg_layouts: tuple[mir.Layout, ...], offsets: tuple[int, ...]
+    ) -> ir.Function:
+        """C-ABI (`ccc`) thunk that unpacks `args` from suspended stack and calls `callee(*args, cont)`."""
+        key = (callee, arg_layouts, offsets)
+        if key in self.await_thunks:
+            return self.await_thunks[key]
+        name = f"volute_await_thunk_{len(self.await_thunks)}"
+        fn = ir.Function(self.module, ir.FunctionType(VOID, [PTR, PTR]), name)
+        fn.linkage = "internal"
+        fn.attributes.add("uwtable")
+        self.await_thunks[key] = fn
+        b = ir.IRBuilder(fn.append_basic_block("entry"))
+        args_ptr, cont_ptr = fn.args[0], fn.args[1]
+        call_args = [
+            load_packed_value(b, byte_gep(b, args_ptr, off), lay)
+            for lay, off in zip(arg_layouts, offsets, strict=True)
+        ]
+        call_args.append(cont_ptr)
+        target = self.funcs[callee]
+        b.call(target, call_args, cconv=target.calling_convention or None)
         b.ret_void()
         return fn
 
@@ -560,6 +696,7 @@ class Emitter:
         fn = ir.Function(self.module, ir.FunctionType(VOID, [PTR]), name)
         fn.linkage = "internal"
         fn.calling_convention = "tailcc"
+        fn.attributes.add("uwtable")
         self.rc_helpers[key] = fn
         b = ir.IRBuilder(fn.append_basic_block("entry"))
         base = fn.args[0]
@@ -592,6 +729,14 @@ class Emitter:
                 else:
                     b.call(self.drop_host_ref_fn(), [ctrl], cconv="tailcc", tail=True)
                     b.ret_void()
+            case mir.RcCont(offset=off):
+                cont = b.load(byte_gep(b, base, off), typ=PTR, align=mir.PTR_SIZE)
+                if retain:
+                    emit_inc_rc(fn, b, cont, nullable=False)
+                    b.ret_void()
+                else:
+                    b.call(self.drop_cont_fn(), [cont], cconv="tailcc", tail=True)
+                    b.ret_void()
             case mir.RcDrop(drop_fn=drop_name, size=size, align=align, inner=inner):
                 if retain:
                     if inner is not None:
@@ -603,13 +748,21 @@ class Emitter:
                         )
                     b.ret_void()
                 else:
+                    guard = alloca_opaque(
+                        b,
+                        ir.ArrayType(I8, mir.PTR_SIZE * 2),
+                        mir.PTR_SIZE,
+                        "drop_guard",
+                    )
                     target = self.funcs[drop_name]
                     val = b.load(
                         base,
                         typ=agg_param_type(mir.Layout(size, align, None)),
                         align=align,
                     )
-                    b.call(target, [val], cconv="tailcc", tail=True)
+                    b.call(self.volute_drop_enter_fn(), [guard])
+                    b.call(target, [val], cconv="tailcc")
+                    b.call(self.volute_drop_exit_fn(), [guard])
                     b.ret_void()
             case mir.RcFields(fields=fields):
                 for off, child in fields[:-1]:
@@ -1160,10 +1313,20 @@ class FunctionEmitter:
                     self._emit_span_subspan(d, s, start_lid, len_lid, span_id)
                 case mir.SpanSet(d, s, idx_lid, val_lid, span_id):
                     self._emit_span_set(d, s, idx_lid, val_lid, span_id)
-                case mir.Call(d, callee, args):
-                    self._emit_call(d, callee, args, tail=False)
+                case mir.Call(d, callee, args, live_rc):
+                    self._emit_call(d, callee, args, tail=False, live_rc=live_rc)
                 case mir.TailCall(callee, args):
                     self._emit_call(self.fn.ret_slot, callee, args, tail=True)
+                case mir.Await(d, callee, args, live_rc, returns_never):
+                    self._emit_await(d, callee, args, live_rc, returns_never)
+                case mir.TaskStart(d, body, stack_size, entry_fn):
+                    self._emit_task_start(d, body, stack_size, entry_fn)
+                case mir.TaskRun(task, live_rc):
+                    self._emit_task_run(task, live_rc)
+                case mir.ContResume(cont, value, live_rc):
+                    self._emit_cont_resume(cont, value, live_rc)
+                case mir.ContBind(d, cont, value):
+                    self._emit_cont_bind(d, cont, value)
                 case mir.If(cond, yes, no):
                     self._emit_if(cond, yes, no)
                 case mir.Return(s):
@@ -1187,6 +1350,8 @@ class FunctionEmitter:
                     b.call(self.emitter.drop_arc_fn(bid), [val], cconv="tailcc")
                 case mir.RcHostRef():
                     b.call(self.emitter.drop_host_ref_fn(), [val], cconv="tailcc")
+                case mir.RcCont():
+                    b.call(self.emitter.drop_cont_fn(), [val], cconv="tailcc")
                 case _:
                     raise AssertionError(f"unexpected scalar RcPlan {plan!r}")
         else:
@@ -1463,8 +1628,46 @@ class FunctionEmitter:
 
         b.position_at_end(done_bb)
 
+    def _emit_unwindable_call(
+        self,
+        target: ir.Function,
+        values: list[ir.Value],
+        cconv: str | None,
+        live_rc: tuple[int, ...],
+    ) -> ir.CallInstr:
+        if not live_rc:
+            return self.b.call(target, values, cconv=cconv)
+        assert isinstance(self.ir_fn, PersonalityFunction)
+        self.emitter.personality_fn()
+        self.ir_fn.personality = self.emitter.personality_symbol()
+        normal_bb = self.ir_fn.append_basic_block("invoke_ok")
+        unwind_bb = self.ir_fn.append_basic_block("invoke_lpad")
+        res = self.b.invoke(target, values, normal_bb, unwind_bb, cconv=cconv)
+        self.b.position_at_end(unwind_bb)
+        lp = self.b.landingpad(LP_TY, cleanup=True)
+        for lid in reversed(live_rc):
+            self._emit_drop_local(lid)
+        self.b.resume(lp)
+        self.b.position_at_end(normal_bb)
+        return res
+
+    def _entry_alloca(self, typ: ir.Type, align: int, name: str) -> ir.AllocaInstr:
+        """Emit a fixed stack `alloca` at the start of the function entry block."""
+        cur = self.b.block
+        assert cur is not None
+        self.b.position_at_start(self.ir_fn.blocks[0])
+        al = alloca_opaque(self.b, typ, align, name)
+        self.b.position_at_end(cur)
+        return al
+
     def _emit_call(
-        self, dst: int | None, callee: str, args: tuple[int, ...], *, tail: bool
+        self,
+        dst: int | None,
+        callee: str,
+        args: tuple[int, ...],
+        *,
+        tail: bool,
+        live_rc: tuple[int, ...] = (),
     ) -> None:
         b = self.b
         loc = self.fn.locals
@@ -1489,17 +1692,161 @@ class FunctionEmitter:
             values.insert(0, self._slot(dst))
         target = self.emitter.funcs[callee]
         cconv = target.calling_convention or None
-        res = b.call(target, values, cconv=cconv, tail=tail)
         if tail:
+            res = b.call(target, values, cconv=cconv, tail=True)
             if self.fn.result_scalar is not None:
                 b.ret(res)
             else:
                 b.ret_void()
             return
+        if not is_extern and callee not in self.emitter.noa_callees and live_rc:
+            res = self._emit_unwindable_call(target, values, cconv, live_rc)
+        else:
+            res = b.call(target, values, cconv=cconv)
         if callee in self.emitter.never_callees:
             b.unreachable()
         elif dst is not None and callee not in self.emitter.aggregate_results:
             self._store_local(dst, res)
+
+    def _packed_value_ptr(self, lid: int | None) -> tuple[ir.Value, int, int]:
+        """Return `(ptr, size, align)` holding `lid`'s packed memory representation."""
+        if lid is None:
+            return NULL_PTR, 0, 1
+        decl = self.fn.locals[lid]
+        lay = decl.layout
+        if lay.size == 0:
+            return NULL_PTR, 0, 1
+        if decl.storage == "slot":
+            return self._slot(lid), lay.size, lay.align
+        buf = self._entry_alloca(ir.ArrayType(I8, lay.size), lay.align, "valbuf")
+        self._store_value(buf, lid)
+        return buf, lay.size, lay.align
+
+    def _emit_await(
+        self,
+        dst: int | None,
+        callee: str,
+        args: tuple[int, ...],
+        live_rc: tuple[int, ...],
+        returns_never: bool,
+    ) -> None:
+        b = self.b
+        arg_layouts = tuple(self.fn.locals[a].layout for a in args)
+        offsets: list[int] = []
+        offset, max_align = 0, 1
+        for lay in arg_layouts:
+            offset = mir.align_up(offset, lay.align)
+            offsets.append(offset)
+            offset += lay.size
+            max_align = max(max_align, lay.align)
+        total = mir.align_up(offset, max_align) if offset else 0
+        if total > 0:
+            args_buf: ir.Value = self._entry_alloca(
+                ir.ArrayType(I8, total), max_align, "await_args"
+            )
+            for a, off in zip(args, offsets, strict=True):
+                self._store_value(byte_gep(b, args_buf, off), a)
+        else:
+            args_buf = NULL_PTR
+        thunk = self.emitter.await_thunk(callee, arg_layouts, tuple(offsets))
+        value_size = self.fn.locals[dst].layout.size if dst is not None else 0
+        resume_buf: ir.Value = NULL_PTR
+        scalar_resume = False
+        if dst is not None and value_size > 0:
+            dst_decl = self.fn.locals[dst]
+            if dst_decl.storage == "slot":
+                resume_buf = self._slot(dst)
+            else:
+                resume_buf = self._entry_alloca(
+                    ir.ArrayType(I8, value_size),
+                    dst_decl.layout.align,
+                    "await_res",
+                )
+                scalar_resume = True
+        self._emit_unwindable_call(
+            self.emitter.volute_fiber_suspend_fn(),
+            [thunk, args_buf, resume_buf, I64(value_size)],
+            None,
+            live_rc,
+        )
+        if returns_never:
+            self.b.unreachable()
+            return
+        if scalar_resume:
+            assert dst is not None
+            self._store_local(
+                dst, load_packed_value(self.b, resume_buf, self.fn.locals[dst].layout)
+            )
+
+    def _emit_task_start(
+        self, dst: int, body: int | None, stack_size: int, entry_fn: str
+    ) -> None:
+        body_layout = (
+            self.fn.locals[body].layout if body is not None else mir.Layout(0, 1, None)
+        )
+        body_ptr, size, align = self._packed_value_ptr(body)
+        entry_thunk = self.emitter.task_entry_thunk(entry_fn, body_layout)
+        drop_thunk: ir.Value = (
+            self.emitter.c_drop_thunk(body_layout.rc)
+            if body_layout.rc is not None
+            else NULL_PTR
+        )
+        res = self.b.call(
+            self.emitter.volute_task_start_fn(),
+            [
+                body_ptr,
+                I64(size),
+                I64(align),
+                self._val(stack_size),
+                entry_thunk,
+                drop_thunk,
+            ],
+        )
+        self._store_local(dst, res)
+
+    def _emit_task_run(self, task: int, live_rc: tuple[int, ...]) -> None:
+        task_val = self._val(task)
+        self._emit_unwindable_call(
+            self.emitter.volute_task_run_fn(), [task_val], None, (*live_rc, task)
+        )
+        self._emit_drop_local(task)
+
+    def _emit_cont_resume(
+        self, cont: int, value: int | None, live_rc: tuple[int, ...]
+    ) -> None:
+        val_rc = self.fn.locals[value].layout.rc if value is not None else None
+        val_ptr, size, _ = self._packed_value_ptr(value)
+        drop_thunk: ir.Value = (
+            self.emitter.c_drop_thunk(val_rc) if val_rc is not None else NULL_PTR
+        )
+        cont_val = self._val(cont)
+        self._emit_unwindable_call(
+            self.emitter.volute_cont_resume_fn(),
+            [cont_val, val_ptr, I64(size), drop_thunk],
+            None,
+            (*live_rc, cont),
+        )
+        self._emit_drop_local(cont)
+
+    def _emit_cont_bind(self, dst: int, cont: int, value: int | None) -> None:
+        value_layout = (
+            self.fn.locals[value].layout
+            if value is not None
+            else mir.Layout(0, 1, None)
+        )
+        val_ptr, size, align = self._packed_value_ptr(value)
+        drop_thunk: ir.Value = (
+            self.emitter.c_drop_thunk(value_layout.rc)
+            if value_layout.rc is not None
+            else NULL_PTR
+        )
+        cont_val = self._val(cont)
+        res = self.b.call(
+            self.emitter.volute_cont_bind_fn(),
+            [cont_val, val_ptr, I64(size), I64(align), drop_thunk],
+        )
+        self._store_local(dst, res)
+        self._emit_drop_local(cont)
 
     def _emit_if(
         self, cond: int, yes: tuple[mir.Stmt, ...], no: tuple[mir.Stmt, ...]
@@ -1707,6 +2054,16 @@ def alloca_opaque(
 
 def byte_gep(b: ir.IRBuilder, base: ir.Value, offset: int) -> ir.Value:
     return base if offset == 0 else opaque(b.gep(base, [I64(offset)], source_etype=I8))
+
+
+def load_packed_value(b: ir.IRBuilder, ptr: ir.Value, layout: mir.Layout) -> ir.Value:
+    """Load a Volute value from its natural C memory representation into an SSA value."""
+    if layout.scalar == "ptr":
+        return b.load(ptr, typ=PTR, align=mir.PTR_SIZE)
+    if layout.prim is not None:
+        mem_ty, align = MEM_TYPES[layout.prim]
+        return widen_int(b, b.load(ptr, typ=mem_ty, align=align), layout.prim)
+    return b.load(ptr, typ=agg_param_type(layout), align=layout.align)
 
 
 def emit_inc_rc(

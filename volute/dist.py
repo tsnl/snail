@@ -93,7 +93,15 @@ def render_ninja(
     target_flag = f"--target={config.triple}"
     lto = [f"-O{opt_level}", "-flto"] if opt_level != "0" else []
     llflags = [target_flag, "-Wno-override-module", f"-O{opt_level}", *lto[1:]]
-    cflags = [target_flag, "-std=c11", f"-O{opt_level}", *lto[1:], f"-I{rt}"]
+    cflags = [
+        target_flag,
+        "-std=c11",
+        "-fexceptions",
+        f"-O{opt_level}",
+        *lto[1:],
+        f"-I{rt}",
+    ]
+    asmflags = [target_flag]
     ldflags = [target_flag, *lto, "-lm"]
     entry = (
         output.with_name(f"{output.name}{config.exe_suffix}")
@@ -106,12 +114,15 @@ def render_ninja(
         ("ll", ll_path.stem, ll_path.name),
         ("cc", ffi_path.stem, ffi_path.name),
         ("cc", "volute_runtime", str(rt / "volute_runtime.c")),
+        ("cc", "volute_fiber", str(rt / "volute_fiber.c")),
+        ("asm", "fcontext", str(rt / fcontext_filename(config))),
     )
 
     lines = [
         f"cc = {escape_ninja_var(shlex.quote(compiler))}",
         f"llflags = {escape_ninja_var(shlex.join(llflags))}",
         f"cflags = {escape_ninja_var(shlex.join(cflags))}",
+        f"asmflags = {escape_ninja_var(shlex.join(asmflags))}",
         f"ldflags = {escape_ninja_var(shlex.join(ldflags))}",
         "",
         "rule ll",
@@ -121,6 +132,9 @@ def render_ninja(
         "  command = $cc $cflags -MMD -MF $out.d -c $in -o $out",
         "  depfile = $out.d",
         "  deps = gcc",
+        "",
+        "rule asm",
+        "  command = $cc $asmflags -c $in -o $out",
         "",
         "rule link",
         "  command = $cc $in $ldflags -o $out",
@@ -136,6 +150,18 @@ def render_ninja(
     lines.append(f"default {target_name}")
     lines.append("")
     return "\n".join(lines), entry
+
+
+def fcontext_filename(config: vocab.BuildConfig) -> str:
+    match config.os, config.arch:
+        case (("linux" | "macos"), "x86_64"):
+            return "fcontext_x86_64_sysv.S"
+        case "windows", "x86_64":
+            return "fcontext_x86_64_win.S"
+        case (("linux" | "macos"), "aarch64"):
+            return "fcontext_aarch64_aapcs.S"
+        case "windows", "aarch64":
+            return "fcontext_aarch64_win.S"
 
 
 def escape_ninja_path(text: str) -> str:

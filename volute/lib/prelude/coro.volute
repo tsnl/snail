@@ -1,0 +1,21 @@
+# Stackful one-shot delimited continuations (`Cont<T>`, `Task`, `TaskFn`).
+
+export { Task, TaskFn }
+
+# Callable body for starting a new coroutine `Task`.
+trait TaskFn =
+  def run(self)
+
+# A runnable coroutine task (either freshly started or a bound continuation).
+struct extern Task
+  def default_stack_size() noa -> USize = 262144
+
+  intrinsic def start<F: TaskFn>(body: F, stack_size: USize) -> Task from "task_start"
+
+  intrinsic def run(self) from "task_run"
+
+for<T>
+impl Cont<T> =
+  intrinsic def resume(self, value: T) from "cont_resume"
+
+  intrinsic def bind(self, value: T) -> Task from "cont_bind"

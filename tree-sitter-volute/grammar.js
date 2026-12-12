@@ -243,11 +243,15 @@ export default grammar({
         ...tier("additive", choice("+", "-"), "multiplicative"),
         ...tier("multiplicative", choice("*", "/", "%"), "unary"),
 
-        // A unary operator (`-`, `!`, `~`).
-        _unary_expr: $ => choice($._closed_expr, $.unary_expr),
+        // A unary operator (`-`, `!`, `~`, `await`).
+        _unary_expr: $ => choice($._closed_expr, $.unary_expr, $.await_expr),
         unary_expr: $ => seq(
             field("operator", choice("-", "!", "~")),
             field("operand", $._unary_expr),
+        ),
+        await_expr: $ => seq(
+            "await",
+            field("call", choice($.method_call_expr, $.static_method_call_expr)),
         ),
 
         // A match arm's body: stops above `|` (so `|` always starts the next

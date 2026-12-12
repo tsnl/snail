@@ -90,6 +90,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -197,6 +201,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -320,6 +328,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -408,6 +420,26 @@
     }
   },
   {
+    "type": "await_expr",
+    "named": true,
+    "fields": {
+      "call": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "method_call_expr",
+            "named": true
+          },
+          {
+            "type": "static_method_call_expr",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "binary_expr",
     "named": true,
     "fields": {
@@ -417,6 +449,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -573,6 +609,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -885,6 +925,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -982,6 +1026,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -1564,6 +1612,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -1786,6 +1838,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -1880,6 +1936,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -1971,6 +2031,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -2223,6 +2287,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -2482,6 +2550,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -2573,6 +2645,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -2758,6 +2834,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -2871,6 +2951,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -3121,6 +3205,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -3293,6 +3381,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -3429,6 +3521,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "binary_expr",
             "named": true
           },
@@ -3518,6 +3614,10 @@
         "types": [
           {
             "type": "array_expr",
+            "named": true
+          },
+          {
+            "type": "await_expr",
             "named": true
           },
           {
@@ -3933,6 +4033,10 @@
             "named": true
           },
           {
+            "type": "await_expr",
+            "named": true
+          },
+          {
             "type": "bool_expr",
             "named": true
           },
@@ -4184,6 +4288,10 @@
   },
   {
     "type": "and",
+    "named": false
+  },
+  {
+    "type": "await",
     "named": false
   },
   {
