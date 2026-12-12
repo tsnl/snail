@@ -1,55 +1,97 @@
 export { Shape }
 
-import {
-  prelude.heap { Heap }
-}
-
 #
 # Public API
 #
 struct Shape
-  def numel(shape: []USize) noa -> USize =
-    var total: USize = 1;
-    var i: USize = 0;
-    while i < shape.len() do
-    ( total = total * shape[i];
-      i = i + 1 );
-    total
+  def numel(shape: Span<USize>) noa -> USize = Shape::numel_loop(shape, 0, 1)
 
-  def contiguous_strides(shape: []USize) -> []Int64 =
-    var n = shape.len();
-    var strides = Span::alloc<Int64>(n, 0);
-    var stride: Int64 = 1;
-    var i = n;
-    while i > 0 do
-    ( i = i - 1;
-      strides[i] = stride;
-      stride = stride * Int64(shape[i]) );
-    strides
+  def contiguous_strides(shape: Span<USize>) -> Span<Int64> =
+    let n = shape.len() in
+    Shape::contiguous_strides_loop(shape, Span::alloc<Int64>(n, 0), n, 1)
 
-  def is_contiguous(shape: []USize, strides: []Int64) noa -> Bool =
-    var expected: Int64 = 1;
-    var ok = true;
-    var i = shape.len();
-    while ok and i > 0 do
-    ( i = i - 1;
-      if shape[i] > 1 then
-      ( ok = strides[i] == expected;
-        expected = expected * Int64(shape[i]) )
+  def is_contiguous(shape: Span<USize>, strides: Span<Int64>) noa -> Bool = Shape::is_contiguous_loop(shape, strides, shape.len(), 1)
+
+  def broadcast(a: Span<USize>, b: Span<USize>) -> Span<USize> =
+    let na = a.len() in
+    let nb = b.len() in
+    let out_n = if na > nb then na else nb in
+    Shape::broadcast_loop(a, b, Span::alloc<USize>(out_n, 1), out_n, 0)
+
+  def broadcast_strides(shape: Span<USize>, strides: Span<Int64>, target: Span<USize>) -> Span<Int64> =
+    let ns = shape.len() in
+    let nt = target.len() in
+    if ns > nt then Panic::trap() else Shape::broadcast_strides_loop(shape, strides, target, Span::alloc<Int64>(nt, 0), nt - ns, 0)
+
+  def matmul(a: Span<USize>, b: Span<USize>) -> Span<USize> =
+    let na = a.len() in
+    let nb = b.len() in
+    if na < 2 or nb < 2 then
+      Panic::trap()
+    else
+      let m = a[na - 2] in
+      let ka = a[na - 1] in
+      let kb = b[nb - 2] in
+      let n = b[nb - 1] in
+      if ka != kb then
+        Panic::trap()
       else
-        () );
-    ok
+        let batch = Shape::broadcast(a.subspan(0, na - 2), b.subspan(0, nb - 2)) in
+        let out = Span::alloc<USize>(batch.len() + 2, 0) in
+        let filled = Shape::copy_prefix(batch, out, 0) in
+        filled.set(batch.len(), m).set(batch.len() + 1, n)
 
-  def broadcast(a: []USize, b: []USize) -> []USize =
-    var na = a.len();
-    var nb = b.len();
-    var out_n = if na > nb then na else nb;
-    var out = Span::alloc<USize>(out_n, 1);
-    var i: USize = 0;
-    while i < out_n do
-    ( var da: USize = if i < na then a[na - 1 - i] else 1;
-      var db: USize = if i < nb then b[nb - 1 - i] else 1;
-      var d =
+  def swap_axes(shape: Span<USize>, dim0: USize, dim1: USize) -> Span<USize> =
+    let n = shape.len() in
+    if dim0 >= n or dim1 >= n then
+      Panic::trap()
+    else
+      let a = shape[dim0] in
+      let b = shape[dim1] in
+      shape.set(dim0, b).set(dim1, a)
+
+  def swap_strides(strides: Span<Int64>, dim0: USize, dim1: USize) -> Span<Int64> =
+    let n = strides.len() in
+    if dim0 >= n or dim1 >= n then
+      Panic::trap()
+    else
+      let a = strides[dim0] in
+      let b = strides[dim1] in
+      strides.set(dim0, b).set(dim1, a)
+
+  def replace_axis(shape: Span<USize>, axis: USize, size: USize) -> Span<USize> = if axis >= shape.len() then Panic::trap() else shape.set(axis, size)
+
+  def remove_axis(shape: Span<USize>, axis: USize) -> Span<USize> =
+    let n = shape.len() in
+    if axis >= n then Panic::trap() else Shape::remove_axis_loop(shape, axis, Span::alloc<USize>(n - 1, 0), 0, 0)
+
+  def format(shape: Span<USize>) -> Text = if shape.len() == 0 then "[]" else Shape::format_loop(shape, 0, "[")
+
+  def numel_loop(shape: Span<USize>, i: USize, total: USize) noa -> USize = if i >= shape.len() then total else Shape::numel_loop(shape, i + 1, total * shape[i])
+
+  def contiguous_strides_loop(shape: Span<USize>, out: Span<Int64>, i: USize, stride: Int64) -> Span<Int64> =
+    if i == 0 then
+      out
+    else
+      let idx = i - 1 in
+      Shape::contiguous_strides_loop(shape, out.set(idx, stride), idx, stride * Int64(shape[idx]))
+
+  def is_contiguous_loop(shape: Span<USize>, strides: Span<Int64>, i: USize, expected: Int64) noa -> Bool =
+    if i == 0 then
+      true
+    else
+      let idx = i - 1 in
+      if shape[idx] > 1 then if strides[idx] == expected then Shape::is_contiguous_loop(shape, strides, idx, expected * Int64(shape[idx])) else false else Shape::is_contiguous_loop(shape, strides, idx, expected)
+
+  def broadcast_loop(a: Span<USize>, b: Span<USize>, out: Span<USize>, out_n: USize, i: USize) -> Span<USize> =
+    if i >= out_n then
+      out
+    else
+      let na = a.len() in
+      let nb = b.len() in
+      let da: USize = if i < na then a[na - 1 - i] else 1 in
+      let db: USize = if i < nb then b[nb - 1 - i] else 1 in
+      let d =
         if da == db then
           da
         else if da == 1 then
@@ -57,116 +99,44 @@ struct Shape
         else if db == 1 then
           da
         else
-          Heap::trap();
-      out[out_n - 1 - i] = d;
-      i = i + 1 );
-    out
+          Panic::trap()
+      in
+      Shape::broadcast_loop(a, b, out.set(out_n - 1 - i, d), out_n, i + 1)
 
-  def broadcast_strides(shape: []USize, strides: []Int64, target: []USize) -> []Int64 =
-    var ns = shape.len();
-    var nt = target.len();
-    if ns > nt then Heap::trap() else ();
-    var out = Span::alloc<Int64>(nt, 0);
-    var pad = nt - ns;
-    var i: USize = 0;
-    while i < ns do
-    ( var s = shape[i];
-      var t = target[pad + i];
-      if s == t then
-        out[pad + i] = strides[i]
-      else if s == 1 then
-        out[pad + i] = 0
-      else
-        Heap::trap();
-      i = i + 1 );
-    out
-
-  def matmul(a: []USize, b: []USize) -> []USize =
-    var na = a.len();
-    var nb = b.len();
-    if na < 2 or nb < 2 then Heap::trap() else ();
-    var m = a[na - 2];
-    var ka = a[na - 1];
-    var kb = b[nb - 2];
-    var n = b[nb - 1];
-    if ka != kb then Heap::trap() else ();
-    var batch = Shape::broadcast(a.subspan(0, na - 2), b.subspan(0, nb - 2));
-    var out = Span::alloc<USize>(batch.len() + 2, 0);
-    var i: USize = 0;
-    while i < batch.len() do
-    ( out[i] = batch[i];
-      i = i + 1 );
-    out[batch.len()] = m;
-    out[batch.len() + 1] = n;
-    out
-
-  def swap_axes(shape: []USize, dim0: USize, dim1: USize) -> []USize =
-    var n = shape.len();
-    if dim0 >= n or dim1 >= n then Heap::trap() else ();
-    var out = Shape::clone(shape);
-    var tmp = out[dim0];
-    out[dim0] = out[dim1];
-    out[dim1] = tmp;
-    out
-
-  def swap_strides(strides: []Int64, dim0: USize, dim1: USize) -> []Int64 =
-    var n = strides.len();
-    if dim0 >= n or dim1 >= n then Heap::trap() else ();
-    var out = Shape::clone_strides(strides);
-    var tmp = out[dim0];
-    out[dim0] = out[dim1];
-    out[dim1] = tmp;
-    out
-
-  def replace_axis(shape: []USize, axis: USize, size: USize) -> []USize =
-    if axis >= shape.len() then Heap::trap() else ();
-    var out = Shape::clone(shape);
-    out[axis] = size;
-    out
-
-  def remove_axis(shape: []USize, axis: USize) -> []USize =
-    var n = shape.len();
-    if axis >= n then Heap::trap() else ();
-    var out = Span::alloc<USize>(n - 1, 0);
-    var i: USize = 0;
-    var j: USize = 0;
-    while i < n do
-    ( if i != axis then
-      ( out[j] = shape[i];
-        j = j + 1 )
-      else
-        ();
-      i = i + 1 );
-    out
-
-  def clone(shape: []USize) -> []USize =
-    var n = shape.len();
-    var out = Span::alloc<USize>(n, 0);
-    var i: USize = 0;
-    while i < n do
-    ( out[i] = shape[i];
-      i = i + 1 );
-    out
-
-  def clone_strides(strides: []Int64) -> []Int64 =
-    var n = strides.len();
-    var out = Span::alloc<Int64>(n, 0);
-    var i: USize = 0;
-    while i < n do
-    ( out[i] = strides[i];
-      i = i + 1 );
-    out
-
-  def format(shape: []USize) -> Text =
-    var n = shape.len();
-    if n == 0 then
-      "[]"
+  def broadcast_strides_loop(
+    shape: Span<USize>,
+    strides: Span<Int64>,
+    target: Span<USize>,
+    out: Span<Int64>,
+    pad: USize,
+    i: USize,
+  ) -> Span<Int64> =
+    if i >= shape.len() then
+      out
     else
-    ( var parts = Span::alloc<Text>(n * 2 + 1, "");
-      parts[0] = "[";
-      var i: USize = 0;
-      while i < n do
-      ( parts[i * 2 + 1] = shape[i].display();
-        parts[i * 2 + 2] = if i + 1 < n then ", " else "]";
-        i = i + 1 );
-      Text::join(parts) )
+      let s = shape[i] in
+      let t = target[pad + i] in
+      let v: Int64 =
+        if s == t then
+          strides[i]
+        else if s == 1 then
+          0
+        else
+          Panic::trap()
+      in
+      Shape::broadcast_strides_loop(shape, strides, target, out.set(pad + i, v), pad, i + 1)
+
+  def copy_prefix(src: Span<USize>, out: Span<USize>, i: USize) -> Span<USize> = if i >= src.len() then out else Shape::copy_prefix(src, out.set(i, src[i]), i + 1)
+
+  def remove_axis_loop(shape: Span<USize>, axis: USize, out: Span<USize>, i: USize, j: USize) -> Span<USize> =
+    if i >= shape.len() then
+      out
+    else if i != axis then
+      Shape::remove_axis_loop(shape, axis, out.set(j, shape[i]), i + 1, j + 1)
+    else
+      Shape::remove_axis_loop(shape, axis, out, i + 1, j)
+
+  def format_loop(shape: Span<USize>, i: USize, acc: Text) -> Text =
+    let sep = if i + 1 < shape.len() then ", " else "]" in
+    let next = acc.concat(shape[i].display()).concat(sep) in
+    if i + 1 >= shape.len() then next else Shape::format_loop(shape, i + 1, next)

@@ -1,21 +1,16 @@
-# Enums, match, and a recursive list.
+# Enums and pattern matching.
 
 struct Main
   def main() =
-    var rest = List::Cons { head = Shape::Empty, tail = &List::Nil };
-    var rest = List::Cons { head = Shape::Rect { width = 3, height = 4 }, tail = &rest };
-    var shapes = List::Cons { head = Shape::Circle { radius = 2 }, tail = &rest };
-    Print::print(fmt("total area {}\n", ShapeDemo::total(shapes, 0)))
+    let shapes = [
+      Shape::Circle { radius = 2 },
+      Shape::Rect { width = 3, height = 4 },
+      Shape::Empty,
+    ] in
+    Print::print(fmt("total area {}\n", ShapeDemo::total(shapes, 0, 0)))
 
 struct ShapeDemo
-  def total(shapes: List<Shape>, sum: Int32) noa -> Int32 =
-    match shapes with
-      | List::Nil -> sum
-      | List::Cons { head, tail } -> ShapeDemo::total(*tail, sum + head.area())
-
-enum List<T>
-  | Nil
-  | Cons { head: T, tail: &List<T> }
+  def total(shapes: [3]Shape, index: USize, sum: Int32) noa -> Int32 = if index >= shapes.len() then sum else ShapeDemo::total(shapes, index + 1, sum + shapes[index].area())
 
 enum Shape
   | Circle { radius: Int32 }

@@ -1,24 +1,17 @@
-# Summarize an array through a span, using a loop and a struct.
+# Summarize an array using tail recursion and a struct.
 
 struct Summary { first: Int32, total: Int32 }
 
 struct Main
   def main() =
-    var Summary { first, total } = ArrayMath::summarize([10, 20, 30].span());
+    let Summary { first, total } = ArrayMath::summarize([10, 20, 30]) in
     Print::print(fmt("first {}, total {}\n", first, total))
 
 struct ArrayMath
-  # `[10, 20, 30].span()` passes a span over all three.
-  def summarize(values: []Int32) noa -> Summary = Summary { first = values[0], total = ArrayMath::sum(values) }
+  def summarize(values: [3]Int32) noa -> Summary = Summary { first = values[0], total = ArrayMath::sum_from(values, 0, 0) }
 
   # Add each value to the total so far, from the first to the last.
-  def sum(values: []Int32) noa -> Int32 =
-    var total = 0;
-    var index: USize = 0;
-    while index < values.len() do
-    ( total = total + values[index];
-      index = index + 1 );
-    total
+  def sum_from(values: [3]Int32, index: USize, total: Int32) noa -> Int32 = if index >= values.len() then total else ArrayMath::sum_from(values, index + 1, total + values[index])
 
 struct Print
   extern def print(text: Text) noa from "volute_runtime__print_utf8"

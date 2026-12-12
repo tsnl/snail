@@ -380,7 +380,7 @@ class Builder:
             loc=loc,
             name=self._field_text(node, "name"),
             formals=self._formals(node.child_by_field_name("formals")),
-            self_kind=self._self_kind(params_node),
+            has_self=params_node.child_by_field_name("self") is not None,
             params=tuple(
                 self._param(child)
                 for child in params_node.named_children
@@ -438,29 +438,23 @@ class Builder:
                 if inner is None:
                     return ast.LiteralExpr(loc=loc, value=None)
                 return self.build_expr(inner)
-            case "var_expr":
+            case "let_expr":
                 ty_node = node.child_by_field_name("type")
-                return ast.VarExpr(
+                return ast.LetExpr(
                     loc=loc,
                     pattern=self.build_pattern(self._required(node, "pattern")),
                     type=self.build_type(ty_node) if ty_node is not None else None,
                     init=self.build_expr(self._required(node, "init")),
-                    rest=self.build_expr(self._required(node, "rest")),
+                    body=self.build_expr(self._required(node, "body")),
                 )
             case "sequence_expr":
-                first = self.build_expr(self._required(node, "first"))
-                rest = self.build_expr(self._required(node, "rest"))
-                return ast.VarExpr(
+                first = self.build_expr(self._required(node, "left"))
+                rest = self.build_expr(self._required(node, "right"))
+                return ast.LetExpr(
                     loc=loc,
                     pattern=ast.WildcardPattern(loc=first.loc),
                     init=first,
-                    rest=rest,
-                )
-            case "assign_expr":
-                return ast.AssignExpr(
-                    loc=loc,
-                    target=self.build_expr(self._required(node, "target")),
-                    value=self.build_expr(self._required(node, "value")),
+                    body=rest,
                 )
             case "if_expr":
                 return desugar_if(
@@ -469,23 +463,6 @@ class Builder:
                     self.build_expr(self._required(node, "consequence")),
                     self.build_expr(self._required(node, "alternative")),
                 )
-            case "while_expr":
-                cond = self.build_expr(self._required(node, "condition"))
-                body = self.build_expr(self._required(node, "body"))
-                return ast.LoopExpr(
-                    loc=loc,
-                    body=desugar_if(
-                        loc, cond, body, ast.JumpExpr(loc=loc, kind="break")
-                    ),
-                )
-            case "loop_expr":
-                return ast.LoopExpr(
-                    loc=loc, body=self.build_expr(self._required(node, "body"))
-                )
-            case "break_expr":
-                return ast.JumpExpr(loc=loc, kind="break")
-            case "continue_expr":
-                return ast.JumpExpr(loc=loc, kind="continue")
             case "match_expr":
                 return ast.MatchExpr(
                     loc=loc,
@@ -573,15 +550,13 @@ class Builder:
                     ),
                     arguments=self._expr_list(node.child_by_field_name("arguments")),
                 )
+            case "await_expr":
+                call = self.build_expr(self._required(node, "call"))
+                assert isinstance(call, (ast.MethodCallExpr, ast.StaticMethodCallExpr))
+                return ast.AwaitExpr(loc=loc, call=call)
             case "unary_expr":
                 op = self._field_text(node, "operator")
                 operand_node = self._required(node, "operand")
-                if op == "&":
-                    return ast.AddrOfExpr(
-                        loc=loc, operand=self.build_expr(operand_node)
-                    )
-                if op == "*":
-                    return ast.DerefExpr(loc=loc, operand=self.build_expr(operand_node))
                 if op == "-" and operand_node.type == "int_expr":
                     return ast.LiteralExpr(
                         loc=loc, value=-int(self._field_text(operand_node, "value"))
@@ -629,20 +604,10 @@ class Builder:
                     loc=loc, name=cast(vocab.PrimitiveType, node_text(node))
                 )
             case "array_type":
-                element = self.build_type(self._required(node, "element"))
-                length = node.child_by_field_name("length")
-                if length is None:
-                    return ast.SpanType(loc=loc, element=element)
                 return ast.ArrayType(
                     loc=loc,
-                    element=element,
-                    length=self.build_expr(length),
-                )
-            case "ptr_type":
-                return ast.PtrType(
-                    loc=loc,
-                    kind=PTR_KINDS[self._field_text(node, "kind")],
-                    target=self.build_type(self._required(node, "target")),
+                    element=self.build_type(self._required(node, "element")),
+                    length=self.build_expr(self._required(node, "length")),
                 )
             case _:
                 raise InternalError(f"unexpected type node {node.type!r}", loc)
@@ -789,13 +754,6 @@ class Builder:
     def _field_text(self, node: tree_sitter.Node, name: str) -> str:
         return node_text(self._required(node, name))
 
-    @staticmethod
-    def _self_kind(params: tree_sitter.Node) -> vocab.SelfKind | None:
-        if params.child_by_field_name("self") is None:
-            return None
-        kind = params.child_by_field_name("self_kind")
-        return "value" if kind is None else SELF_KINDS[node_text(kind)]
-
 
 #
 # Desugaring helpers
@@ -807,13 +765,13 @@ def desugar_if(
     cond: ast.ExprNode,
     consequence: ast.ExprNode,
     alternative: ast.ExprNode,
-) -> ast.VarExpr:
-    return ast.VarExpr(
+) -> ast.LetExpr:
+    return ast.LetExpr(
         loc=loc,
         pattern=ast.BindPattern(loc=cond.loc, name="$cond"),
         type=ast.PrimitiveType(loc=cond.loc, name="Bool"),
         init=cond,
-        rest=ast.MatchExpr(
+        body=ast.MatchExpr(
             loc=loc,
             value=ast.LidExpr(loc=cond.loc, name="$cond"),
             arms=(
@@ -832,25 +790,25 @@ def desugar_if(
     )
 
 
-def require_bool(expr: ast.ExprNode) -> ast.VarExpr:
-    return ast.VarExpr(
+def require_bool(expr: ast.ExprNode) -> ast.LetExpr:
+    return ast.LetExpr(
         loc=expr.loc,
         pattern=ast.BindPattern(loc=expr.loc, name="$bool"),
         type=ast.PrimitiveType(loc=expr.loc, name="Bool"),
         init=expr,
-        rest=ast.LidExpr(loc=expr.loc, name="$bool"),
+        body=ast.LidExpr(loc=expr.loc, name="$bool"),
     )
 
 
 def desugar_and(
     loc: source.Loc, left: ast.ExprNode, right: ast.ExprNode
-) -> ast.VarExpr:
+) -> ast.LetExpr:
     return desugar_if(
         loc, left, require_bool(right), ast.LiteralExpr(loc=loc, value=False)
     )
 
 
-def desugar_or(loc: source.Loc, left: ast.ExprNode, right: ast.ExprNode) -> ast.VarExpr:
+def desugar_or(loc: source.Loc, left: ast.ExprNode, right: ast.ExprNode) -> ast.LetExpr:
     return desugar_if(
         loc, left, ast.LiteralExpr(loc=loc, value=True), require_bool(right)
     )
@@ -884,26 +842,15 @@ def desugar_fmt(
         parts.append(ast.LiteralExpr(loc=loc, value=pieces[-1]))
     if not parts:
         return ast.LiteralExpr(loc=loc, value="")
-    if len(parts) == 1:
-        return parts[0]
-    if len(parts) == 2:
-        return ast.StaticMethodCallExpr(
+    result = parts[0]
+    for part in parts[1:]:
+        result = ast.StaticMethodCallExpr(
             loc=loc,
             receiver=ast.IdType(loc=loc, name="Text"),
             method="concat",
-            arguments=(parts[0], parts[1]),
+            arguments=(result, part),
         )
-    span_expr = ast.MethodCallExpr(
-        loc=loc,
-        receiver=ast.ArrayExpr(loc=loc, elements=tuple(parts)),
-        method="span",
-    )
-    return ast.StaticMethodCallExpr(
-        loc=loc,
-        receiver=ast.IdType(loc=loc, name="Text"),
-        method="join",
-        arguments=(span_expr,),
-    )
+    return result
 
 
 def desugar_derive(
@@ -1024,7 +971,7 @@ def desugar_derive(
     eq_def = ast.Def(
         loc=loc,
         name="eq",
-        self_kind="value",
+        has_self=True,
         params=(
             ast.Param(loc=loc, name="other", type=ast.IdType(loc=loc, name="Self")),
         ),
@@ -1049,5 +996,3 @@ def desugar_derive(
 FORMAT = re.compile(r"(\{\{|\}\}|\{\})")
 ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]{1,6}\}|.)")
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"'}
-PTR_KINDS: dict[str, vocab.PtrKind] = {"&": "strong", "^": "weak", "*": "raw"}
-SELF_KINDS: dict[str, vocab.SelfKind] = {"&": "strong", "*": "raw"}

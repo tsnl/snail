@@ -2,8 +2,8 @@
 
 struct Main
   def main() =
-    var point = Point { x = 2, y = 3 };
-    var labelled = LabelledPoint { point = point, label = "origin-ish" };
+    let point = Point { x = 2, y = 3 } in
+    let labelled = LabelledPoint { point = point, label = "origin-ish" } in
     Print::print(fmt("{} {}\n", TraitDemo::greet(labelled), labelled.point))
 
 struct TraitDemo

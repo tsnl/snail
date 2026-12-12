@@ -245,8 +245,7 @@ class Formatter:
         params_node = self.required(node, "params")
         params: list[str] = []
         if params_node.child_by_field_name("self") is not None:
-            sk = params_node.child_by_field_name("self_kind")
-            params.append("self" if sk is None else f"{node_text(sk)}self")
+            params.append("self")
         params.extend(
             self.format_param(c) for c in params_node.named_children if not c.is_extra
         )
@@ -308,30 +307,12 @@ class Formatter:
                 text = self.field_text(node, "name")
             case "paren_expr":
                 text = self.format_paren(node)
-            case "var_expr":
-                text = self.format_var(node)
+            case "let_expr":
+                text = self.format_let(node)
             case "sequence_expr":
-                first = self.format_expr(self.required(node, "first"))
-                rest = self.format_expr(self.required(node, "rest"))
-                text = f"{first};\n{rest}"
-            case "assign_expr":
-                target = self.format_expr(self.required(node, "target"))
-                val_node = self.required(node, "value")
-                text = (
-                    f"{target} ={self.hang_rhs(val_node, self.format_expr(val_node))}"
-                )
-            case "while_expr":
-                cond = self.format_expr(self.required(node, "condition"))
-                body_node = self.required(node, "body")
-                body = self.format_expr(body_node)
-                text = f"while {cond} do{self.hang_loop(body_node, body)}"
-            case "loop_expr":
-                body_node = self.required(node, "body")
-                text = f"loop{self.hang_loop(body_node, self.format_expr(body_node))}"
-            case "break_expr":
-                text = "break"
-            case "continue_expr":
-                text = "continue"
+                left = self.format_expr(self.required(node, "left"))
+                right = self.format_expr(self.required(node, "right"))
+                text = f"{left};\n{right}"
             case "if_expr":
                 text = self.format_if(node)
             case "match_expr":
@@ -404,6 +385,8 @@ class Formatter:
             case "dot_expr":
                 recv = self.format_expr(self.required(node, "receiver"))
                 text = f"{recv}.{self.field_text(node, 'member')}"
+            case "await_expr":
+                text = f"await {self.format_expr(self.required(node, 'call'))}"
             case "unary_expr":
                 op = self.field_text(node, "operator")
                 text = f"{op}{self.format_expr(self.required(node, 'operand'))}"
@@ -419,18 +402,25 @@ class Formatter:
         if inner_node is None:
             return "()"
         inner = self.format_expr(inner_node)
-        if inner_node.type in ("var_expr", "sequence_expr") or "\n" in inner:
+        if "\n" in inner:
             return f"( {indent_rest(inner)} )"
         return f"({inner})"
 
-    def format_var(self, node: tree_sitter.Node) -> str:
+    def format_let(self, node: tree_sitter.Node) -> str:
         ty_node = node.child_by_field_name("type")
         annotation = f": {self.format_type(ty_node)}" if ty_node is not None else ""
         init_node = self.required(node, "init")
         init = self.format_expr(init_node)
         pat = self.format_pattern(self.required(node, "pattern"))
-        head = f"var {pat}{annotation} ={self.hang_rhs(init_node, init)};"
-        return f"{head}\n{self.format_expr(self.required(node, 'rest'))}"
+        body = self.format_expr(self.required(node, "body"))
+        if self.is_paren_block(init_node, init):
+            return f"let {pat}{annotation} =\n{init} in\n{body}"
+        if self.node_comments(init_node) or (
+            "\n" in init
+            and init_node.type in ("if_expr", "let_expr", "match_expr", "sequence_expr")
+        ):
+            return f"let {pat}{annotation} =\n{indent(init)}\nin\n{body}"
+        return f"let {pat}{annotation} = {init} in\n{body}"
 
     def format_if(self, node: tree_sitter.Node, *, multiline: bool = False) -> str:
         cond = self.format_expr(self.required(node, "condition"))
@@ -481,22 +471,6 @@ class Formatter:
         if node.type == "if_expr" and not self.node_comments(node):
             return f" {self.format_if(node, multiline=True)}"
         return self.hang_branch(node, self.format_expr(node))
-
-    def hang_loop(self, node: tree_sitter.Node, text: str) -> str:
-        if self.is_paren_block(node, text):
-            return f"\n{text}"
-        if "\n" in text:
-            return f"\n{indent(text)}"
-        return f" {text}"
-
-    def hang_rhs(self, node: tree_sitter.Node, text: str) -> str:
-        if self.is_paren_block(node, text):
-            return f"\n{text}"
-        if self.node_comments(node) or (
-            "\n" in text and node.type in ("if_expr", "while_expr", "loop_expr")
-        ):
-            return f"\n{indent(text)}"
-        return f" {text}"
 
     #
     # Patterns and types
@@ -564,15 +538,9 @@ class Formatter:
                 return f"{self.field_text(node, 'name')}{args}"
             case "primitive_type":
                 return node_text(node)
-            case "array_type":
-                length_node = node.child_by_field_name("length")
-                length = "" if length_node is None else self.format_expr(length_node)
-                return f"[{length}]{self.format_type(self.required(node, 'element'))}"
             case _:
-                return (
-                    f"{self.field_text(node, 'kind')}"
-                    f"{self.format_type(self.required(node, 'target'))}"
-                )
+                length = self.format_expr(self.required(node, "length"))
+                return f"[{length}]{self.format_type(self.required(node, 'element'))}"
 
     def format_type_args(self, node: tree_sitter.Node | None) -> str:
         if node is None:
@@ -747,11 +715,9 @@ def starts_a_line(
             | ("match_expr", "arm")
             | ("match_arm", "body")
             | ("paren_expr", "value")
-            | ("var_expr", "init" | "rest")
-            | ("sequence_expr", "rest")
+            | ("let_expr", "init" | "body")
+            | ("sequence_expr", "right")
             | ("if_expr", "consequence" | "alternative")
-            | ("while_expr" | "loop_expr", "body")
-            | ("assign_expr", "value")
         ):
             return True
         case (

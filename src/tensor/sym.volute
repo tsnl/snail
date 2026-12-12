@@ -1,7 +1,6 @@
 export { Tracer, Sym }
 
 import {
-  prelude.heap { Heap }
   tensor { Tensor, TensorContext }
   tensor.shape { Shape }
 }
@@ -9,117 +8,48 @@ import {
 #
 # Public API
 #
-# Symbolic tracing context that records a DAG of tensor operations, computes
-# symbolic reverse-mode gradients, and executes graphs on any TensorContext.
-struct Tracer { graph: &Graph }
-  def new() -> Tracer =
-    var empty_node = Node { op = Op::Full { value = 0.0 }, shape = Span::alloc<USize>(0, 0) };
-    var g = Graph { nodes = Span::alloc<Node>(16, empty_node), len = 0, input_count = 0 };
-    Tracer { graph = &g }
+# Pure functional symbolic tracing context: records immutable `Arc<Node>` DAGs,
+# computes symbolic reverse-mode gradients, and evaluates on any TensorContext.
+struct Tracer
+  def new() noa -> Tracer = Tracer {}
 
-  def input(self, name: Text, shape: []USize) -> Sym =
-    var slot = self.graph.input_count;
-    self.graph.input_count = slot + 1;
-    var owned_shape = Shape::clone(shape);
-    var id = self.graph.push(Node { op = Op::Input { slot = slot, name = name }, shape = owned_shape });
-    Sym { graph = self.graph, id = id }
-
-  def node_count(self) noa -> USize = self.graph.len
+  def input(self, slot: USize, name: Text, shape: Span<USize>) -> Sym = Sym::make(Op::Input { slot = slot, name = name }, shape)
 
   def grad(self, loss: Sym, wrt: Sym) -> Sym =
-    var wrts = Span::alloc<Sym>(1, wrt);
-    var out = self.grads(loss, wrts);
+    let out = self.grads(loss, Span::alloc<Sym>(1, wrt)) in
     out[0]
 
-  def grads(self, loss: Sym, wrts: []Sym) -> []Sym =
-    if loss.graph.raw() != self.graph.raw() then Heap::trap() else ();
-    if Shape::numel(loss.shape()) != 1 then Heap::trap() else ();
-    var limit = loss.id + 1;
-    var adjoints = Span::alloc<Option<Sym>>(limit, Option::None);
-    adjoints[loss.id] = Option::Some { value = loss.ones_like() };
-    var i = limit;
-    while i > 0 do
-    ( i = i - 1;
-      match adjoints[i] with
-        | Option::None -> ()
-        | Option::Some { value } -> SymGrad::backward_node(self.graph, i, value, adjoints) );
-    var out = Span::alloc<Sym>(wrts.len(), loss);
-    var k: USize = 0;
-    while k < wrts.len() do
-    ( var w = wrts[k];
-      if w.graph.raw() != self.graph.raw() then Heap::trap() else ();
-      out[k] =
-        if w.id < limit then
-          match adjoints[w.id] with
-            | Option::Some { value } -> value
-            | Option::None -> w.zeros_like()
-        else
-          w.zeros_like();
-      k = k + 1 );
-    out
+  def grads(self, loss: Sym, wrts: Span<Sym>) -> Span<Sym> =
+    if Shape::numel(loss.shape()) != 1 then
+      Panic::trap()
+    else
+      let max_slot = SymGrad::max_input_slot(loss, wrts) in
+      let adjoints = SymGrad::backward(loss, loss.ones_like(), Span::alloc<Option<Sym>>(max_slot, Option::None)) in
+      SymGrad::collect(wrts, adjoints, Span::alloc<Sym>(wrts.len(), loss), 0)
 
-  def eval<T: Tensor, C: TensorContext<T>>(self, ctx: C, outputs: []Sym, inputs: []T) -> []T =
-    if inputs.len() != self.graph.input_count then Heap::trap() else ();
-    var n_out = outputs.len();
-    var max_id: USize = 0;
-    var k: USize = 0;
-    while k < n_out do
-    ( if outputs[k].graph.raw() != self.graph.raw() then Heap::trap() else ();
-      if outputs[k].id >= max_id then max_id = outputs[k].id + 1 else ();
-      k = k + 1 );
-    var live = SymEval::mark_live(self.graph, outputs, max_id);
-    var vals = Span::alloc<Option<T>>(max_id, Option::None);
-    var i: USize = 0;
-    while i < max_id do
-    ( if live[i] then vals[i] = Option::Some { value = SymEval::eval_node<T, C>(ctx, self.graph.nodes[i], vals, inputs) } else ();
-      i = i + 1 );
+  def eval<T: Tensor, C: TensorContext<T>>(self, ctx: C, outputs: Span<Sym>, inputs: Span<T>) -> Span<T> =
+    let n_out = outputs.len() in
     if n_out == 0 then
       Span::alloc<T>(0, ctx.scalar(0.0))
     else
-    ( var first = SymEval::expect<T>(vals[outputs[0].id]);
-      var out = Span::alloc<T>(n_out, first);
-      k = 1;
-      while k < n_out do
-      ( out[k] = SymEval::expect<T>(vals[outputs[k].id]);
-        k = k + 1 );
-      out )
+      let first = SymEval::eval_node<T, C>(ctx, outputs[0], inputs) in
+      SymEval::eval_rest<T, C>(ctx, outputs, inputs, Span::alloc<T>(n_out, first), 1)
 
-  def eval_one<T: Tensor, C: TensorContext<T>>(self, ctx: C, output: Sym, inputs: []T) -> T =
-    var res = self.eval::<T, C>(ctx, Span::alloc<Sym>(1, output), inputs);
-    res[0]
-
-  def display(self) -> Text =
-    var n = self.graph.len;
-    var lines = Span::alloc<Text>(n, "");
-    var i: USize = 0;
-    while i < n do
-    ( lines[i] = SymFormat::format_node(i, self.graph.nodes[i]);
-      i = i + 1 );
-    Text::join(lines)
+  def eval_one<T: Tensor, C: TensorContext<T>>(self, ctx: C, output: Sym, inputs: Span<T>) -> T = SymEval::eval_node<T, C>(ctx, output, inputs)
 
 impl Tracer: TensorContext<Sym> =
-  def from_span(self, data: []Float32, shape: []USize) -> Sym =
-    var n = Shape::numel(shape);
-    if data.len() != n then Heap::trap() else ();
-    var copy = Span::alloc<Float32>(n, 0.0);
-    var i: USize = 0;
-    while i < n do
-    ( copy[i] = data[i];
-      i = i + 1 );
-    var owned_shape = Shape::clone(shape);
-    var id = self.graph.push(Node { op = Op::Const { data = copy }, shape = owned_shape });
-    Sym { graph = self.graph, id = id }
+  def from_span(self, data: Span<Float32>, shape: Span<USize>) -> Sym = if data.len() != Shape::numel(shape) then Panic::trap() else Sym::make(Op::Const { data = data }, shape)
 
-  def full(self, shape: []USize, value: Float32) -> Sym =
-    var owned_shape = Shape::clone(shape);
-    var id = self.graph.push(Node { op = Op::Full { value = value }, shape = owned_shape });
-    Sym { graph = self.graph, id = id }
+  def full(self, shape: Span<USize>, value: Float32) -> Sym = Sym::make(Op::Full { value = value }, shape)
 
-# Symbolic tensor node inside a traced Graph.
-struct Sym { graph: &Graph, id: USize }
+# Immutable symbolic tensor expression backed by an `Arc<Node>`.
+struct Sym { node: Arc<Node> }
+  def make(op: Op, shape: Span<USize>) -> Sym = Sym { node = Arc::new(Node { op = op, shape = shape }) }
+
+  def node_count(self) -> USize = SymFormat::count(self)
 
 impl Sym: Display =
-  def display(self) -> Text = fmt("%{}: {}", self.id, Shape::format(self.graph.nodes[self.id].shape))
+  def display(self) -> Text = SymFormat::format(self)
 
 #
 # Tensor Algebra Implementations
@@ -149,115 +79,80 @@ impl Sym: Div<Float32> =
   def div(self, other: Float32) -> Sym = self / self.full_like(other)
 
 impl Sym: Neg =
-  def neg(self) -> Sym = SymBuild::unary(self, Op::Neg { a = self.id })
+  def neg(self) -> Sym = SymBuild::unary(self, Op::Neg { a = self })
 
 impl Sym: Tensor =
-  def shape(self) -> []USize = Shape::clone(self.graph.nodes[self.id].shape)
+  def shape(self) -> Span<USize> = self.node.get().shape
 
-  def exp(self) -> Sym = SymBuild::unary(self, Op::Exp { a = self.id })
+  def exp(self) -> Sym = SymBuild::unary(self, Op::Exp { a = self })
 
-  def log(self) -> Sym = SymBuild::unary(self, Op::Log { a = self.id })
+  def log(self) -> Sym = SymBuild::unary(self, Op::Log { a = self })
 
-  def sqrt(self) -> Sym = SymBuild::unary(self, Op::Sqrt { a = self.id })
+  def sqrt(self) -> Sym = SymBuild::unary(self, Op::Sqrt { a = self })
 
-  def tanh(self) -> Sym = SymBuild::unary(self, Op::Tanh { a = self.id })
+  def tanh(self) -> Sym = SymBuild::unary(self, Op::Tanh { a = self })
 
-  def relu(self) -> Sym = SymBuild::unary(self, Op::Relu { a = self.id })
+  def relu(self) -> Sym = SymBuild::unary(self, Op::Relu { a = self })
 
   def gt_mask(self, other: Sym) -> Sym = SymBuild::binary(self, other, SymBinOp::GtMask)
 
   def eq_mask(self, other: Sym) -> Sym = SymBuild::binary(self, other, SymBinOp::EqMask)
 
-  def reshape(self, shape: []USize) -> Sym =
-    if Shape::numel(shape) != Shape::numel(self.graph.nodes[self.id].shape) then Heap::trap() else ();
-    var owned_shape = Shape::clone(shape);
-    var id = self.graph.push(Node { op = Op::Reshape { a = self.id }, shape = owned_shape });
-    Sym { graph = self.graph, id = id }
+  def reshape(self, shape: Span<USize>) -> Sym = if Shape::numel(shape) != Shape::numel(self.shape()) then Panic::trap() else Sym::make(Op::Reshape { a = self }, shape)
 
   def transpose(self, dim0: USize, dim1: USize) -> Sym =
-    var out_shape = Shape::swap_axes(self.graph.nodes[self.id].shape, dim0, dim1);
-    var id = self.graph.push(Node { op = Op::Transpose { a = self.id, dim0 = dim0, dim1 = dim1 }, shape = out_shape });
-    Sym { graph = self.graph, id = id }
+    let out_shape = Shape::swap_axes(self.shape(), dim0, dim1) in
+    Sym::make(Op::Transpose { a = self, dim0 = dim0, dim1 = dim1 }, out_shape)
 
-  def broadcast_to(self, shape: []USize) -> Sym =
-    var owned_shape = Shape::clone(shape);
-    var src_shape = self.graph.nodes[self.id].shape;
-    Shape::broadcast_strides(src_shape, Shape::contiguous_strides(src_shape), owned_shape);
-    var id = self.graph.push(Node { op = Op::BroadcastTo { a = self.id }, shape = owned_shape });
-    Sym { graph = self.graph, id = id }
+  def broadcast_to(self, shape: Span<USize>) -> Sym =
+    let src_shape = self.shape() in
+    let _ = Shape::broadcast_strides(src_shape, Shape::contiguous_strides(src_shape), shape) in
+    Sym::make(Op::BroadcastTo { a = self }, shape)
 
   def sum_keepdim(self, axis: USize) -> Sym =
-    var out_shape = Shape::replace_axis(self.graph.nodes[self.id].shape, axis, 1);
-    var id = self.graph.push(Node { op = Op::SumKeepdim { a = self.id, axis = axis }, shape = out_shape });
-    Sym { graph = self.graph, id = id }
+    let out_shape = Shape::replace_axis(self.shape(), axis, 1) in
+    Sym::make(Op::SumKeepdim { a = self, axis = axis }, out_shape)
 
-  def sum_all(self) -> Sym =
-    var id = self.graph.push(Node { op = Op::SumAll { a = self.id }, shape = Span::alloc<USize>(0, 0) });
-    Sym { graph = self.graph, id = id }
+  def sum_all(self) -> Sym = Sym::make(Op::SumAll { a = self }, Span::alloc<USize>(0, 0))
 
   def max_keepdim(self, axis: USize) -> Sym =
-    var src_shape = self.graph.nodes[self.id].shape;
-    if axis >= src_shape.len() or src_shape[axis] == 0 then Heap::trap() else ();
-    var out_shape = Shape::replace_axis(src_shape, axis, 1);
-    var id = self.graph.push(Node { op = Op::MaxKeepdim { a = self.id, axis = axis }, shape = out_shape });
-    Sym { graph = self.graph, id = id }
+    let src_shape = self.shape() in
+    if axis >= src_shape.len() or src_shape[axis] == 0 then Panic::trap() else Sym::make(Op::MaxKeepdim { a = self, axis = axis }, Shape::replace_axis(src_shape, axis, 1))
 
   def matmul(self, other: Sym) -> Sym =
-    if self.graph.raw() != other.graph.raw() then Heap::trap() else ();
-    var out_shape = Shape::matmul(self.graph.nodes[self.id].shape, other.graph.nodes[other.id].shape);
-    var id = self.graph.push(Node { op = Op::MatMul { a = self.id, b = other.id }, shape = out_shape });
-    Sym { graph = self.graph, id = id }
+    let out_shape = Shape::matmul(self.shape(), other.shape()) in
+    Sym::make(Op::MatMul { a = self, b = other }, out_shape)
 
-  def full_like(self, value: Float32) -> Sym =
-    var owned_shape = Shape::clone(self.graph.nodes[self.id].shape);
-    var id = self.graph.push(Node { op = Op::Full { value = value }, shape = owned_shape });
-    Sym { graph = self.graph, id = id }
+  def full_like(self, value: Float32) -> Sym = Sym::make(Op::Full { value = value }, self.shape())
 
 #
-# IR Graph Storage
+# IR Graph Nodes
 #
-struct Graph { nodes: []Node, len: USize, input_count: USize }
-  def push(*self, node: Node) -> USize =
-    if self.len == self.nodes.len() then
-    ( var new_cap = self.nodes.len() * 2;
-      var grown = Span::alloc<Node>(new_cap, self.nodes[0]);
-      var i: USize = 0;
-      while i < self.len do
-      ( grown[i] = self.nodes[i];
-        i = i + 1 );
-      self.nodes = grown )
-    else
-      ();
-    var id = self.len;
-    self.nodes[id] = node;
-    self.len = id + 1;
-    id
-
-struct Node { op: Op, shape: []USize }
+struct Node { op: Op, shape: Span<USize> }
 
 enum Op
   | Input { slot: USize, name: Text }
-  | Const { data: []Float32 }
+  | Const { data: Span<Float32> }
   | Full { value: Float32 }
-  | Add { a: USize, b: USize }
-  | Sub { a: USize, b: USize }
-  | Mul { a: USize, b: USize }
-  | Div { a: USize, b: USize }
-  | GtMask { a: USize, b: USize }
-  | EqMask { a: USize, b: USize }
-  | Neg { a: USize }
-  | Exp { a: USize }
-  | Log { a: USize }
-  | Sqrt { a: USize }
-  | Tanh { a: USize }
-  | Relu { a: USize }
-  | Reshape { a: USize }
-  | Transpose { a: USize, dim0: USize, dim1: USize }
-  | BroadcastTo { a: USize }
-  | SumKeepdim { a: USize, axis: USize }
-  | SumAll { a: USize }
-  | MaxKeepdim { a: USize, axis: USize }
-  | MatMul { a: USize, b: USize }
+  | Add { a: Sym, b: Sym }
+  | Sub { a: Sym, b: Sym }
+  | Mul { a: Sym, b: Sym }
+  | Div { a: Sym, b: Sym }
+  | GtMask { a: Sym, b: Sym }
+  | EqMask { a: Sym, b: Sym }
+  | Neg { a: Sym }
+  | Exp { a: Sym }
+  | Log { a: Sym }
+  | Sqrt { a: Sym }
+  | Tanh { a: Sym }
+  | Relu { a: Sym }
+  | Reshape { a: Sym }
+  | Transpose { a: Sym, dim0: USize, dim1: USize }
+  | BroadcastTo { a: Sym }
+  | SumKeepdim { a: Sym, axis: USize }
+  | SumAll { a: Sym }
+  | MaxKeepdim { a: Sym, axis: USize }
+  | MatMul { a: Sym, b: Sym }
 
 enum SymBinOp
   | Add
@@ -268,216 +163,247 @@ enum SymBinOp
   | EqMask
 
 struct SymBuild
-  def unary(x: Sym, op: Op) -> Sym =
-    var owned_shape = Shape::clone(x.graph.nodes[x.id].shape);
-    var id = x.graph.push(Node { op = op, shape = owned_shape });
-    Sym { graph = x.graph, id = id }
+  def unary(x: Sym, op: Op) -> Sym = Sym::make(op, x.shape())
 
   def binary(a: Sym, b: Sym, kind: SymBinOp) -> Sym =
-    if a.graph.raw() != b.graph.raw() then Heap::trap() else ();
-    var out_shape = Shape::broadcast(a.graph.nodes[a.id].shape, b.graph.nodes[b.id].shape);
-    var op = match kind with
-      | SymBinOp::Add -> Op::Add { a = a.id, b = b.id }
-      | SymBinOp::Sub -> Op::Sub { a = a.id, b = b.id }
-      | SymBinOp::Mul -> Op::Mul { a = a.id, b = b.id }
-      | SymBinOp::Div -> Op::Div { a = a.id, b = b.id }
-      | SymBinOp::GtMask -> Op::GtMask { a = a.id, b = b.id }
-      | SymBinOp::EqMask -> Op::EqMask { a = a.id, b = b.id };
-    var id = a.graph.push(Node { op = op, shape = out_shape });
-    Sym { graph = a.graph, id = id }
+    let out_shape = Shape::broadcast(a.shape(), b.shape()) in
+    let op =
+      match kind with
+        | SymBinOp::Add -> Op::Add { a = a, b = b }
+        | SymBinOp::Sub -> Op::Sub { a = a, b = b }
+        | SymBinOp::Mul -> Op::Mul { a = a, b = b }
+        | SymBinOp::Div -> Op::Div { a = a, b = b }
+        | SymBinOp::GtMask -> Op::GtMask { a = a, b = b }
+        | SymBinOp::EqMask -> Op::EqMask { a = a, b = b }
+    in
+    Sym::make(op, out_shape)
 
 #
 # Reverse-Mode Autodiff
 #
 struct SymGrad
-  def backward_node(graph: &Graph, id: USize, g: Sym, adjoints: []Option<Sym>) =
-    var node = graph.nodes[id];
+  def max_input_slot(loss: Sym, wrts: Span<Sym>) -> USize =
+    let from_loss = SymGrad::max_slot_in(loss, 0) in
+    SymGrad::max_slot_wrts(wrts, 0, from_loss)
+
+  def max_slot_wrts(wrts: Span<Sym>, i: USize, acc: USize) -> USize =
+    if i >= wrts.len() then
+      acc
+    else
+      let slot = SymGrad::input_slot(wrts[i]) in
+      let next = if slot + 1 > acc then slot + 1 else acc in
+      SymGrad::max_slot_wrts(wrts, i + 1, next)
+
+  def max_slot_in(sym: Sym, acc: USize) -> USize =
+    match sym.node.get().op with
+      | Op::Input { slot } -> if slot + 1 > acc then slot + 1 else acc
+      | Op::Const -> acc
+      | Op::Full -> acc
+      | Op::Add { a, b } -> SymGrad::max_slot_in(b, SymGrad::max_slot_in(a, acc))
+      | Op::Sub { a, b } -> SymGrad::max_slot_in(b, SymGrad::max_slot_in(a, acc))
+      | Op::Mul { a, b } -> SymGrad::max_slot_in(b, SymGrad::max_slot_in(a, acc))
+      | Op::Div { a, b } -> SymGrad::max_slot_in(b, SymGrad::max_slot_in(a, acc))
+      | Op::GtMask { a, b } -> SymGrad::max_slot_in(b, SymGrad::max_slot_in(a, acc))
+      | Op::EqMask { a, b } -> SymGrad::max_slot_in(b, SymGrad::max_slot_in(a, acc))
+      | Op::MatMul { a, b } -> SymGrad::max_slot_in(b, SymGrad::max_slot_in(a, acc))
+      | Op::Neg { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::Exp { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::Log { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::Sqrt { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::Tanh { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::Relu { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::Reshape { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::Transpose { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::BroadcastTo { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::SumKeepdim { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::SumAll { a } -> SymGrad::max_slot_in(a, acc)
+      | Op::MaxKeepdim { a } -> SymGrad::max_slot_in(a, acc)
+
+  def input_slot(sym: Sym) noa -> USize =
+    match sym.node.get().op with
+      | Op::Input { slot } -> slot
+      | _ -> Panic::trap()
+
+  def backward(sym: Sym, g: Sym, adjoints: Span<Option<Sym>>) -> Span<Option<Sym>> =
+    let node = sym.node.get() in
     match node.op with
-      | Op::Input -> ()
-      | Op::Const -> ()
-      | Op::Full -> ()
-      | Op::GtMask -> ()
-      | Op::EqMask -> ()
+      | Op::Input { slot } ->
+        let reduced = SymGrad::unbroadcast(g, node.shape) in
+        let updated =
+          match adjoints[slot] with
+            | Option::None -> Option::Some { value = reduced }
+            | Option::Some { value } -> Option::Some { value = value + reduced }
+        in
+        adjoints.set(slot, updated)
+      | Op::Const -> adjoints
+      | Op::Full -> adjoints
+      | Op::GtMask -> adjoints
+      | Op::EqMask -> adjoints
       | Op::Add { a, b } ->
-        ( SymGrad::accumulate(graph, adjoints, a, g);
-          SymGrad::accumulate(graph, adjoints, b, g) )
+        let ga = SymGrad::unbroadcast(g, a.shape()) in
+        let gb = SymGrad::unbroadcast(g, b.shape()) in
+        SymGrad::backward(b, gb, SymGrad::backward(a, ga, adjoints))
       | Op::Sub { a, b } ->
-        ( SymGrad::accumulate(graph, adjoints, a, g);
-          SymGrad::accumulate(graph, adjoints, b, -g) )
+        let ga = SymGrad::unbroadcast(g, a.shape()) in
+        let gb = SymGrad::unbroadcast(-g, b.shape()) in
+        SymGrad::backward(b, gb, SymGrad::backward(a, ga, adjoints))
       | Op::Mul { a, b } ->
-        ( var sa = Sym { graph = graph, id = a };
-          var sb = Sym { graph = graph, id = b };
-          SymGrad::accumulate(graph, adjoints, a, g * sb);
-          SymGrad::accumulate(graph, adjoints, b, g * sa) )
+        let ga = SymGrad::unbroadcast(g * b, a.shape()) in
+        let gb = SymGrad::unbroadcast(g * a, b.shape()) in
+        SymGrad::backward(b, gb, SymGrad::backward(a, ga, adjoints))
       | Op::Div { a, b } ->
-        ( var sa = Sym { graph = graph, id = a };
-          var sb = Sym { graph = graph, id = b };
-          SymGrad::accumulate(graph, adjoints, a, g / sb);
-          SymGrad::accumulate(graph, adjoints, b, -(g * sa) / (sb * sb)) )
-      | Op::Neg { a } -> SymGrad::accumulate(graph, adjoints, a, -g)
-      | Op::Exp { a } ->
-        ( var y = Sym { graph = graph, id = id };
-          SymGrad::accumulate(graph, adjoints, a, g * y) )
-      | Op::Log { a } ->
-        ( var sa = Sym { graph = graph, id = a };
-          SymGrad::accumulate(graph, adjoints, a, g / sa) )
-      | Op::Sqrt { a } ->
-        ( var y = Sym { graph = graph, id = id };
-          SymGrad::accumulate(graph, adjoints, a, g / (y * 2.0)) )
-      | Op::Tanh { a } ->
-        ( var y = Sym { graph = graph, id = id };
-          SymGrad::accumulate(graph, adjoints, a, g * (y.ones_like() - y * y)) )
-      | Op::Relu { a } ->
-        ( var sa = Sym { graph = graph, id = a };
-          SymGrad::accumulate(graph, adjoints, a, g * sa.gt_mask(sa.zeros_like())) )
-      | Op::Reshape { a } -> SymGrad::accumulate(graph, adjoints, a, g.reshape(graph.nodes[a].shape))
-      | Op::Transpose { a, dim0, dim1 } -> SymGrad::accumulate(graph, adjoints, a, g.transpose(dim0, dim1))
-      | Op::BroadcastTo { a } -> SymGrad::accumulate(graph, adjoints, a, g)
-      | Op::SumKeepdim { a } -> SymGrad::accumulate(graph, adjoints, a, g.broadcast_to(graph.nodes[a].shape))
-      | Op::SumAll { a } -> SymGrad::accumulate(graph, adjoints, a, g.broadcast_to(graph.nodes[a].shape))
+        let ga = SymGrad::unbroadcast(g / b, a.shape()) in
+        let gb = SymGrad::unbroadcast(-(g * a) / (b * b), b.shape()) in
+        SymGrad::backward(b, gb, SymGrad::backward(a, ga, adjoints))
+      | Op::Neg { a } -> SymGrad::backward(a, -g, adjoints)
+      | Op::Exp { a } -> SymGrad::backward(a, g * sym, adjoints)
+      | Op::Log { a } -> SymGrad::backward(a, g / a, adjoints)
+      | Op::Sqrt { a } -> SymGrad::backward(a, g / (sym * 2.0), adjoints)
+      | Op::Tanh { a } -> SymGrad::backward(a, g * (sym.ones_like() - sym * sym), adjoints)
+      | Op::Relu { a } -> SymGrad::backward(a, g * a.gt_mask(a.zeros_like()), adjoints)
+      | Op::Reshape { a } -> SymGrad::backward(a, g.reshape(a.shape()), adjoints)
+      | Op::Transpose { a, dim0, dim1 } -> SymGrad::backward(a, g.transpose(dim0, dim1), adjoints)
+      | Op::BroadcastTo { a } -> SymGrad::backward(a, SymGrad::unbroadcast(g, a.shape()), adjoints)
+      | Op::SumKeepdim { a } -> SymGrad::backward(a, g.broadcast_to(a.shape()), adjoints)
+      | Op::SumAll { a } -> SymGrad::backward(a, g.broadcast_to(a.shape()), adjoints)
       | Op::MaxKeepdim { a, axis } ->
-        ( var sa = Sym { graph = graph, id = a };
-          var y = Sym { graph = graph, id = id };
-          var mask = sa.eq_mask(y);
-          var norm = mask / mask.sum_keepdim(axis);
-          SymGrad::accumulate(graph, adjoints, a, g * norm) )
+        let mask = a.eq_mask(sym) in
+        let norm = mask / mask.sum_keepdim(axis) in
+        SymGrad::backward(a, g * norm, adjoints)
       | Op::MatMul { a, b } ->
-        ( var sa = Sym { graph = graph, id = a };
-          var sb = Sym { graph = graph, id = b };
-          SymGrad::accumulate(graph, adjoints, a, g.matmul(sb.t()));
-          SymGrad::accumulate(graph, adjoints, b, sa.t().matmul(g)) )
+        let ga = SymGrad::unbroadcast(g.matmul(b.t()), a.shape()) in
+        let gb = SymGrad::unbroadcast(a.t().matmul(g), b.shape()) in
+        SymGrad::backward(b, gb, SymGrad::backward(a, ga, adjoints))
 
-  def accumulate(graph: &Graph, adjoints: []Option<Sym>, target_id: USize, contrib: Sym) =
-    var reduced = SymGrad::unbroadcast(contrib, graph.nodes[target_id].shape);
-    adjoints[target_id] = match adjoints[target_id] with
-      | Option::None -> Option::Some { value = reduced }
-      | Option::Some { value } -> Option::Some { value = value + reduced }
+  def collect(wrts: Span<Sym>, adjoints: Span<Option<Sym>>, out: Span<Sym>, i: USize) -> Span<Sym> =
+    if i >= wrts.len() then
+      out
+    else
+      let w = wrts[i] in
+      let slot = SymGrad::input_slot(w) in
+      let g =
+        match adjoints[slot] with
+          | Option::Some { value } -> value
+          | Option::None -> w.zeros_like()
+      in
+      SymGrad::collect(wrts, adjoints, out.set(i, g), i + 1)
 
-  def unbroadcast(g: Sym, target_shape: []USize) -> Sym =
-    var cur = g;
-    var target_ndim = target_shape.len();
-    while cur.ndim() > target_ndim do (cur = cur.sum(0));
-    var axis: USize = 0;
-    while axis < target_ndim do
-    ( if target_shape[axis] == 1 and cur.shape()[axis] > 1 then cur = cur.sum_keepdim(axis) else ();
-      axis = axis + 1 );
-    cur
+  def unbroadcast(g: Sym, target_shape: Span<USize>) -> Sym =
+    let trimmed = SymGrad::trim_leading(g, target_shape.len()) in
+    SymGrad::reduce_broadcast_axes(trimmed, target_shape, 0)
+
+  def trim_leading(cur: Sym, target_ndim: USize) -> Sym = if cur.ndim() > target_ndim then SymGrad::trim_leading(cur.sum(0), target_ndim) else cur
+
+  def reduce_broadcast_axes(cur: Sym, target_shape: Span<USize>, axis: USize) -> Sym =
+    if axis >= target_shape.len() then
+      cur
+    else
+      let next = if target_shape[axis] == 1 and cur.shape()[axis] > 1 then cur.sum_keepdim(axis) else cur in
+      SymGrad::reduce_broadcast_axes(next, target_shape, axis + 1)
 
 #
 # Polymorphic Graph Evaluator
 #
 struct SymEval
-  def mark_live(graph: &Graph, outputs: []Sym, max_id: USize) -> []Bool =
-    var live = Span::alloc<Bool>(max_id, false);
-    var k: USize = 0;
-    while k < outputs.len() do
-    ( live[outputs[k].id] = true;
-      k = k + 1 );
-    var i = max_id;
-    while i > 0 do
-    ( i = i - 1;
-      if live[i] then SymEval::mark_parents(graph.nodes[i].op, live) else () );
-    live
+  def eval_rest<T: Tensor, C: TensorContext<T>>(
+    ctx: C,
+    outputs: Span<Sym>,
+    inputs: Span<T>,
+    out: Span<T>,
+    k: USize,
+  ) -> Span<T> =
+    if k >= outputs.len() then
+      out
+    else
+      let v = SymEval::eval_node<T, C>(ctx, outputs[k], inputs) in
+      SymEval::eval_rest<T, C>(ctx, outputs, inputs, out.set(k, v), k + 1)
 
-  def mark_parents(op: Op, live: []Bool) noa =
-    match op with
-      | Op::Input -> ()
-      | Op::Const -> ()
-      | Op::Full -> ()
-      | Op::Add { a, b } ->
-        ( live[a] = true;
-          live[b] = true )
-      | Op::Sub { a, b } ->
-        ( live[a] = true;
-          live[b] = true )
-      | Op::Mul { a, b } ->
-        ( live[a] = true;
-          live[b] = true )
-      | Op::Div { a, b } ->
-        ( live[a] = true;
-          live[b] = true )
-      | Op::GtMask { a, b } ->
-        ( live[a] = true;
-          live[b] = true )
-      | Op::EqMask { a, b } ->
-        ( live[a] = true;
-          live[b] = true )
-      | Op::MatMul { a, b } ->
-        ( live[a] = true;
-          live[b] = true )
-      | Op::Neg { a } -> (live[a] = true)
-      | Op::Exp { a } -> (live[a] = true)
-      | Op::Log { a } -> (live[a] = true)
-      | Op::Sqrt { a } -> (live[a] = true)
-      | Op::Tanh { a } -> (live[a] = true)
-      | Op::Relu { a } -> (live[a] = true)
-      | Op::Reshape { a } -> (live[a] = true)
-      | Op::Transpose { a } -> (live[a] = true)
-      | Op::BroadcastTo { a } -> (live[a] = true)
-      | Op::SumKeepdim { a } -> (live[a] = true)
-      | Op::SumAll { a } -> (live[a] = true)
-      | Op::MaxKeepdim { a } -> (live[a] = true)
-
-  def eval_node<T: Tensor, C: TensorContext<T>>(ctx: C, node: Node, vals: []Option<T>, inputs: []T) -> T =
+  def eval_node<T: Tensor, C: TensorContext<T>>(ctx: C, sym: Sym, inputs: Span<T>) -> T =
+    let node = sym.node.get() in
     match node.op with
       | Op::Input { slot } ->
-        ( var x = inputs[slot];
-          if x.shape() != node.shape then Heap::trap() else ();
-          x )
+        if slot >= inputs.len() then
+          Panic::trap()
+        else
+          let x = inputs[slot] in
+          if x.shape() != node.shape then Panic::trap() else x
       | Op::Const { data } -> ctx.from_span(data, node.shape)
       | Op::Full { value } -> ctx.full(node.shape, value)
-      | Op::Add { a, b } -> SymEval::expect<T>(vals[a]) + SymEval::expect<T>(vals[b])
-      | Op::Sub { a, b } -> SymEval::expect<T>(vals[a]) - SymEval::expect<T>(vals[b])
-      | Op::Mul { a, b } -> SymEval::expect<T>(vals[a]) * SymEval::expect<T>(vals[b])
-      | Op::Div { a, b } -> SymEval::expect<T>(vals[a]) / SymEval::expect<T>(vals[b])
-      | Op::GtMask { a, b } -> SymEval::expect<T>(vals[a]).gt_mask(SymEval::expect<T>(vals[b]))
-      | Op::EqMask { a, b } -> SymEval::expect<T>(vals[a]).eq_mask(SymEval::expect<T>(vals[b]))
-      | Op::Neg { a } -> -SymEval::expect<T>(vals[a])
-      | Op::Exp { a } -> SymEval::expect<T>(vals[a]).exp()
-      | Op::Log { a } -> SymEval::expect<T>(vals[a]).log()
-      | Op::Sqrt { a } -> SymEval::expect<T>(vals[a]).sqrt()
-      | Op::Tanh { a } -> SymEval::expect<T>(vals[a]).tanh()
-      | Op::Relu { a } -> SymEval::expect<T>(vals[a]).relu()
-      | Op::Reshape { a } -> SymEval::expect<T>(vals[a]).reshape(node.shape)
-      | Op::Transpose { a, dim0, dim1 } -> SymEval::expect<T>(vals[a]).transpose(dim0, dim1)
-      | Op::BroadcastTo { a } -> SymEval::expect<T>(vals[a]).broadcast_to(node.shape)
-      | Op::SumKeepdim { a, axis } -> SymEval::expect<T>(vals[a]).sum_keepdim(axis)
-      | Op::SumAll { a } -> SymEval::expect<T>(vals[a]).sum_all()
-      | Op::MaxKeepdim { a, axis } -> SymEval::expect<T>(vals[a]).max_keepdim(axis)
-      | Op::MatMul { a, b } -> SymEval::expect<T>(vals[a]).matmul(SymEval::expect<T>(vals[b]))
-
-  def expect<T>(opt: Option<T>) noa -> T =
-    match opt with
-      | Option::Some { value } -> value
-      | Option::None -> Heap::trap()
+      | Op::Add { a, b } -> SymEval::eval_node<T, C>(ctx, a, inputs) + SymEval::eval_node<T, C>(ctx, b, inputs)
+      | Op::Sub { a, b } -> SymEval::eval_node<T, C>(ctx, a, inputs) - SymEval::eval_node<T, C>(ctx, b, inputs)
+      | Op::Mul { a, b } -> SymEval::eval_node<T, C>(ctx, a, inputs) * SymEval::eval_node<T, C>(ctx, b, inputs)
+      | Op::Div { a, b } -> SymEval::eval_node<T, C>(ctx, a, inputs) / SymEval::eval_node<T, C>(ctx, b, inputs)
+      | Op::GtMask { a, b } -> SymEval::eval_node<T, C>(ctx, a, inputs).gt_mask(SymEval::eval_node<T, C>(ctx, b, inputs))
+      | Op::EqMask { a, b } -> SymEval::eval_node<T, C>(ctx, a, inputs).eq_mask(SymEval::eval_node<T, C>(ctx, b, inputs))
+      | Op::Neg { a } -> -SymEval::eval_node<T, C>(ctx, a, inputs)
+      | Op::Exp { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).exp()
+      | Op::Log { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).log()
+      | Op::Sqrt { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).sqrt()
+      | Op::Tanh { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).tanh()
+      | Op::Relu { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).relu()
+      | Op::Reshape { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).reshape(node.shape)
+      | Op::Transpose { a, dim0, dim1 } -> SymEval::eval_node<T, C>(ctx, a, inputs).transpose(dim0, dim1)
+      | Op::BroadcastTo { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).broadcast_to(node.shape)
+      | Op::SumKeepdim { a, axis } -> SymEval::eval_node<T, C>(ctx, a, inputs).sum_keepdim(axis)
+      | Op::SumAll { a } -> SymEval::eval_node<T, C>(ctx, a, inputs).sum_all()
+      | Op::MaxKeepdim { a, axis } -> SymEval::eval_node<T, C>(ctx, a, inputs).max_keepdim(axis)
+      | Op::MatMul { a, b } -> SymEval::eval_node<T, C>(ctx, a, inputs).matmul(SymEval::eval_node<T, C>(ctx, b, inputs))
 
 #
 # IR Formatting
 #
 struct SymFormat
-  def format_node(id: USize, node: Node) -> Text =
-    var shape_text = Shape::format(node.shape);
-    var body = match node.op with
-      | Op::Input { slot, name } -> fmt("input({}, \"{}\")", slot, name)
-      | Op::Const -> "const"
-      | Op::Full { value } -> fmt("full({})", value)
-      | Op::Add { a, b } -> fmt("add %{}, %{}", a, b)
-      | Op::Sub { a, b } -> fmt("sub %{}, %{}", a, b)
-      | Op::Mul { a, b } -> fmt("mul %{}, %{}", a, b)
-      | Op::Div { a, b } -> fmt("div %{}, %{}", a, b)
-      | Op::GtMask { a, b } -> fmt("gt_mask %{}, %{}", a, b)
-      | Op::EqMask { a, b } -> fmt("eq_mask %{}, %{}", a, b)
-      | Op::Neg { a } -> fmt("neg %{}", a)
-      | Op::Exp { a } -> fmt("exp %{}", a)
-      | Op::Log { a } -> fmt("log %{}", a)
-      | Op::Sqrt { a } -> fmt("sqrt %{}", a)
-      | Op::Tanh { a } -> fmt("tanh %{}", a)
-      | Op::Relu { a } -> fmt("relu %{}", a)
-      | Op::Reshape { a } -> fmt("reshape %{}", a)
-      | Op::Transpose { a, dim0, dim1 } -> fmt("transpose %{}, {}, {}", a, dim0, dim1)
-      | Op::BroadcastTo { a } -> fmt("broadcast_to %{}", a)
-      | Op::SumKeepdim { a, axis } -> fmt("sum_keepdim %{}, {}", a, axis)
-      | Op::SumAll { a } -> fmt("sum_all %{}", a)
-      | Op::MaxKeepdim { a, axis } -> fmt("max_keepdim %{}, {}", a, axis)
-      | Op::MatMul { a, b } -> fmt("matmul %{}, %{}", a, b);
-    fmt("%{}: {} = {}\n", id, shape_text, body)
+  def count(sym: Sym) -> USize =
+    match sym.node.get().op with
+      | Op::Input -> 1
+      | Op::Const -> 1
+      | Op::Full -> 1
+      | Op::Add { a, b } -> 1 + SymFormat::count(a) + SymFormat::count(b)
+      | Op::Sub { a, b } -> 1 + SymFormat::count(a) + SymFormat::count(b)
+      | Op::Mul { a, b } -> 1 + SymFormat::count(a) + SymFormat::count(b)
+      | Op::Div { a, b } -> 1 + SymFormat::count(a) + SymFormat::count(b)
+      | Op::GtMask { a, b } -> 1 + SymFormat::count(a) + SymFormat::count(b)
+      | Op::EqMask { a, b } -> 1 + SymFormat::count(a) + SymFormat::count(b)
+      | Op::MatMul { a, b } -> 1 + SymFormat::count(a) + SymFormat::count(b)
+      | Op::Neg { a } -> 1 + SymFormat::count(a)
+      | Op::Exp { a } -> 1 + SymFormat::count(a)
+      | Op::Log { a } -> 1 + SymFormat::count(a)
+      | Op::Sqrt { a } -> 1 + SymFormat::count(a)
+      | Op::Tanh { a } -> 1 + SymFormat::count(a)
+      | Op::Relu { a } -> 1 + SymFormat::count(a)
+      | Op::Reshape { a } -> 1 + SymFormat::count(a)
+      | Op::Transpose { a } -> 1 + SymFormat::count(a)
+      | Op::BroadcastTo { a } -> 1 + SymFormat::count(a)
+      | Op::SumKeepdim { a } -> 1 + SymFormat::count(a)
+      | Op::SumAll { a } -> 1 + SymFormat::count(a)
+      | Op::MaxKeepdim { a } -> 1 + SymFormat::count(a)
+
+  def format(sym: Sym) -> Text =
+    let node = sym.node.get() in
+    let shape_text = Shape::format(node.shape) in
+    let body =
+      match node.op with
+        | Op::Input { slot, name } -> fmt("input({}, \"{}\")", slot, name)
+        | Op::Const -> "const"
+        | Op::Full { value } -> fmt("full({})", value)
+        | Op::Add { a, b } -> fmt("add({}, {})", SymFormat::format(a), SymFormat::format(b))
+        | Op::Sub { a, b } -> fmt("sub({}, {})", SymFormat::format(a), SymFormat::format(b))
+        | Op::Mul { a, b } -> fmt("mul({}, {})", SymFormat::format(a), SymFormat::format(b))
+        | Op::Div { a, b } -> fmt("div({}, {})", SymFormat::format(a), SymFormat::format(b))
+        | Op::GtMask { a, b } -> fmt("gt_mask({}, {})", SymFormat::format(a), SymFormat::format(b))
+        | Op::EqMask { a, b } -> fmt("eq_mask({}, {})", SymFormat::format(a), SymFormat::format(b))
+        | Op::Neg { a } -> fmt("neg({})", SymFormat::format(a))
+        | Op::Exp { a } -> fmt("exp({})", SymFormat::format(a))
+        | Op::Log { a } -> fmt("log({})", SymFormat::format(a))
+        | Op::Sqrt { a } -> fmt("sqrt({})", SymFormat::format(a))
+        | Op::Tanh { a } -> fmt("tanh({})", SymFormat::format(a))
+        | Op::Relu { a } -> fmt("relu({})", SymFormat::format(a))
+        | Op::Reshape { a } -> fmt("reshape({}, {})", SymFormat::format(a), shape_text)
+        | Op::Transpose { a, dim0, dim1 } -> fmt("transpose({}, {}, {})", SymFormat::format(a), dim0, dim1)
+        | Op::BroadcastTo { a } -> fmt("broadcast_to({}, {})", SymFormat::format(a), shape_text)
+        | Op::SumKeepdim { a, axis } -> fmt("sum_keepdim({}, {})", SymFormat::format(a), axis)
+        | Op::SumAll { a } -> fmt("sum_all({})", SymFormat::format(a))
+        | Op::MaxKeepdim { a, axis } -> fmt("max_keepdim({}, {})", SymFormat::format(a), axis)
+        | Op::MatMul { a, b } -> fmt("matmul({}, {})", SymFormat::format(a), SymFormat::format(b))
+    in
+    fmt("{}:{}", body, shape_text)

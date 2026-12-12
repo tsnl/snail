@@ -2,7 +2,6 @@
 # and symbolically traced with reverse-mode autodiff (executed on both CPU and GPU).
 
 import {
-  prelude.heap { Heap }
   tensor { Tensor, TensorContext }
   tensor.cpu { Cpu, CpuTensor }
   tensor.gpu { GpuContext, GpuTensor }
@@ -14,78 +13,75 @@ import {
 #
 struct Main
   def main() =
-    var cpu = Cpu {};
-    var gpu = GpuContext::new();
+    let cpu = Cpu {} in
+    let gpu = GpuContext::new() in
     Print::print(fmt("wgpu-native ready (f16={}, cooperative_matrix={})\n", gpu.has_f16(), gpu.has_cooperative_matrix()));
-    var s_x: [2]USize = [2, 3];
-    var s_y: [2]USize = [2, 2];
-    var s_w1: [2]USize = [3, 4];
-    var s_b1: [1]USize = [4];
-    var s_w2: [2]USize = [4, 2];
-    var s_b2: [1]USize = [2];
-    var d_x: [6]Float32 = [1.0, -0.5, 0.25, -0.75, 0.5, 1.25];
-    var d_y: [4]Float32 = [0.5, -0.25, -0.5, 0.75];
-    var d_w1: [12]Float32 = [0.2, -0.3, 0.4, 0.1, -0.5, 0.25, 0.15, -0.2, 0.3, 0.35, -0.1, 0.45];
-    var d_b1: [4]Float32 = [0.1, -0.1, 0.05, 0.2];
-    var d_w2: [8]Float32 = [0.4, -0.2, -0.3, 0.5, 0.25, 0.1, -0.15, 0.35];
-    var d_b2: [2]Float32 = [-0.05, 0.1];
+    let s_x: [2]USize = [2, 3] in
+    let s_y: [2]USize = [2, 2] in
+    let s_w1: [2]USize = [3, 4] in
+    let s_b1: [1]USize = [4] in
+    let s_w2: [2]USize = [4, 2] in
+    let s_b2: [1]USize = [2] in
+    let d_x: [6]Float32 = [1.0, -0.5, 0.25, -0.75, 0.5, 1.25] in
+    let d_y: [4]Float32 = [0.5, -0.25, -0.5, 0.75] in
+    let d_w1: [12]Float32 = [0.2, -0.3, 0.4, 0.1, -0.5, 0.25, 0.15, -0.2, 0.3, 0.35, -0.1, 0.45] in
+    let d_b1: [4]Float32 = [0.1, -0.1, 0.05, 0.2] in
+    let d_w2: [8]Float32 = [0.4, -0.2, -0.3, 0.5, 0.25, 0.1, -0.15, 0.35] in
+    let d_b2: [2]Float32 = [-0.05, 0.1] in
     # 1. Immediate CPU execution.
-    var cx = cpu.from_span(d_x.span(), s_x.span());
-    var cy = cpu.from_span(d_y.span(), s_y.span());
-    var cw1 = cpu.from_span(d_w1.span(), s_w1.span());
-    var cb1 = cpu.from_span(d_b1.span(), s_b1.span());
-    var cw2 = cpu.from_span(d_w2.span(), s_w2.span());
-    var cb2 = cpu.from_span(d_b2.span(), s_b2.span());
-    var cpu_loss = Model::mse_loss(cx, cy, cw1, cb1, cw2, cb2);
+    let cx = cpu.from_span(d_x.span(), s_x.span()) in
+    let cy = cpu.from_span(d_y.span(), s_y.span()) in
+    let cw1 = cpu.from_span(d_w1.span(), s_w1.span()) in
+    let cb1 = cpu.from_span(d_b1.span(), s_b1.span()) in
+    let cw2 = cpu.from_span(d_w2.span(), s_w2.span()) in
+    let cb2 = cpu.from_span(d_b2.span(), s_b2.span()) in
+    let cpu_loss = Model::mse_loss(cx, cy, cw1, cb1, cw2, cb2) in
     Print::print(fmt("eager CPU loss: {}\n", cpu_loss));
     # 2. Immediate GPU execution.
-    var gx = gpu.from_span(d_x.span(), s_x.span());
-    var gy = gpu.from_span(d_y.span(), s_y.span());
-    var gw1 = gpu.from_span(d_w1.span(), s_w1.span());
-    var gb1 = gpu.from_span(d_b1.span(), s_b1.span());
-    var gw2 = gpu.from_span(d_w2.span(), s_w2.span());
-    var gb2 = gpu.from_span(d_b2.span(), s_b2.span());
-    var gpu_loss = Model::mse_loss(gx, gy, gw1, gb1, gw2, gb2);
-    var gpu_loss_host = gpu_loss.to_cpu();
+    let gx = gpu.from_span(d_x.span(), s_x.span()) in
+    let gy = gpu.from_span(d_y.span(), s_y.span()) in
+    let gw1 = gpu.from_span(d_w1.span(), s_w1.span()) in
+    let gb1 = gpu.from_span(d_b1.span(), s_b1.span()) in
+    let gw2 = gpu.from_span(d_w2.span(), s_w2.span()) in
+    let gb2 = gpu.from_span(d_b2.span(), s_b2.span()) in
+    let gpu_loss = Model::mse_loss(gx, gy, gw1, gb1, gw2, gb2) in
+    let gpu_loss_host = gpu_loss.to_cpu() in
     Print::print(fmt("eager GPU loss: {}\n", gpu_loss_host));
     Check::expect(gpu_loss_host.allclose(cpu_loss, 0.0001));
     # 3. Symbolic trace + reverse-mode grad.
-    var tr = Tracer::new();
-    var sx = tr.input("x", s_x.span());
-    var sy = tr.input("y", s_y.span());
-    var sw1 = tr.input("w1", s_w1.span());
-    var sb1 = tr.input("b1", s_b1.span());
-    var sw2 = tr.input("w2", s_w2.span());
-    var sb2 = tr.input("b2", s_b2.span());
-    var sym_loss = Model::mse_loss(sx, sy, sw1, sb1, sw2, sb2);
-    var wrts: [4]Sym = [sw1, sb1, sw2, sb2];
-    var sym_grads = tr.grads(sym_loss, wrts.span());
-    var outs: [5]Sym = [sym_loss, sym_grads[0], sym_grads[1], sym_grads[2], sym_grads[3]];
+    let tr = Tracer::new() in
+    let sx = tr.input(0, "x", s_x.span()) in
+    let sy = tr.input(1, "y", s_y.span()) in
+    let sw1 = tr.input(2, "w1", s_w1.span()) in
+    let sb1 = tr.input(3, "b1", s_b1.span()) in
+    let sw2 = tr.input(4, "w2", s_w2.span()) in
+    let sb2 = tr.input(5, "b2", s_b2.span()) in
+    let sym_loss = Model::mse_loss(sx, sy, sw1, sb1, sw2, sb2) in
+    let wrts: [4]Sym = [sw1, sb1, sw2, sb2] in
+    let sym_grads = tr.grads(sym_loss, wrts.span()) in
+    let outs: [5]Sym = [sym_loss, sym_grads[0], sym_grads[1], sym_grads[2], sym_grads[3]] in
     # 4. Evaluate traced forward + backward graph on both CPU and GPU.
-    var cpu_in: [6]CpuTensor = [cx, cy, cw1, cb1, cw2, cb2];
-    var cpu_out = tr.eval(cpu, outs.span(), cpu_in.span());
-    var gpu_in: [6]GpuTensor = [gx, gy, gw1, gb1, gw2, gb2];
-    var gpu_out = tr.eval(gpu, outs.span(), gpu_in.span());
+    let cpu_in: [6]CpuTensor = [cx, cy, cw1, cb1, cw2, cb2] in
+    let cpu_out = tr.eval(cpu, outs.span(), cpu_in.span()) in
+    let gpu_in: [6]GpuTensor = [gx, gy, gw1, gb1, gw2, gb2] in
+    let gpu_out = tr.eval(gpu, outs.span(), gpu_in.span()) in
     Check::expect(cpu_out[0].allclose(cpu_loss, 0.0001));
-    var i: USize = 0;
-    while i < 5 do
-    ( Check::expect(gpu_out[i].to_cpu().allclose(cpu_out[i], 0.0005));
-      i = i + 1 );
+    Check::verify_gpu_match(gpu_out, cpu_out, 0);
     # 5. Verify symbolic dL/dw1 against finite differences on CPU.
-    var fd_w1 = Check::finite_diff_w1(cpu, cx, cy, cw1, cb1, cw2, cb2, 0.001);
+    let fd_w1 = Check::finite_diff_w1(cpu, cx, cy, cw1, cb1, cw2, cb2, 0.001) in
     Check::expect(cpu_out[1].allclose(fd_w1, 0.002));
-    Print::print(fmt("traced graph nodes: {}\n", tr.node_count()));
+    Print::print(fmt("traced graph nodes: {}\n", sym_loss.node_count()));
     Print::print(fmt("dL/db2 (GPU): {}\n", gpu_out[4]));
     # 6. One gradient-descent step on the GPU lowers loss.
-    var lr: Float32 = 0.2;
-    var next_loss = Model::mse_loss(
+    let lr: Float32 = 0.2 in
+    let next_loss = Model::mse_loss(
       gx,
       gy,
       gw1 - gpu_out[1] * lr,
       gb1 - gpu_out[2] * lr,
       gw2 - gpu_out[3] * lr,
       gb2 - gpu_out[4] * lr,
-    ).to_cpu();
+    ).to_cpu() in
     Print::print(fmt("after 1 GPU SGD step: {}\n", next_loss));
     Check::expect(next_loss.item() < gpu_loss_host.item())
 
@@ -94,18 +90,25 @@ struct Main
 #
 struct Model
   def forward<T: Tensor>(x: T, w1: T, b1: T, w2: T, b2: T) -> T =
-    var h = (x.matmul(w1) + b1).tanh();
+    let h = (x.matmul(w1) + b1).tanh() in
     h.matmul(w2) + b2
 
   def mse_loss<T: Tensor>(x: T, y: T, w1: T, b1: T, w2: T, b2: T) -> T =
-    var pred = Model::forward(x, w1, b1, w2, b2);
+    let pred = Model::forward(x, w1, b1, w2, b2) in
     (pred - y).square().mean_all()
 
 #
 # Verification Helpers
 #
 struct Check
-  def expect(cond: Bool) noa = if cond then () else Heap::trap()
+  def expect(cond: Bool) noa = if cond then () else Panic::trap()
+
+  def verify_gpu_match(gpu_out: Span<GpuTensor>, cpu_out: Span<CpuTensor>, i: USize) =
+    if i >= gpu_out.len() then
+      ()
+    else
+    ( Check::expect(gpu_out[i].to_cpu().allclose(cpu_out[i], 0.0005));
+      Check::verify_gpu_match(gpu_out, cpu_out, i + 1) )
 
   def finite_diff_w1(
     cpu: Cpu,
@@ -117,20 +120,30 @@ struct Check
     b2: CpuTensor,
     eps: Float32,
   ) -> CpuTensor =
-    var base = w1.to_span();
-    var n = base.len();
-    var grad = Span::alloc<Float32>(n, 0.0);
-    var i: USize = 0;
-    while i < n do
-    ( var orig = base[i];
-      base[i] = orig + eps;
-      var lp = Model::mse_loss(x, y, cpu.from_span(base, w1.shape()), b1, w2, b2).item();
-      base[i] = orig - eps;
-      var lm = Model::mse_loss(x, y, cpu.from_span(base, w1.shape()), b1, w2, b2).item();
-      base[i] = orig;
-      grad[i] = (lp - lm) / (2.0 * eps);
-      i = i + 1 );
+    let base = w1.to_span() in
+    let grad = Check::fd_loop(cpu, x, y, w1.shape(), base, b1, w2, b2, eps, Span::alloc<Float32>(base.len(), 0.0), 0) in
     cpu.from_span(grad, w1.shape())
+
+  def fd_loop(
+    cpu: Cpu,
+    x: CpuTensor,
+    y: CpuTensor,
+    shape: Span<USize>,
+    base: Span<Float32>,
+    b1: CpuTensor,
+    w2: CpuTensor,
+    b2: CpuTensor,
+    eps: Float32,
+    grad: Span<Float32>,
+    i: USize,
+  ) -> Span<Float32> =
+    if i >= base.len() then
+      grad
+    else
+      let orig = base[i] in
+      let lp = Model::mse_loss(x, y, cpu.from_span(base.set(i, orig + eps), shape), b1, w2, b2).item() in
+      let lm = Model::mse_loss(x, y, cpu.from_span(base.set(i, orig - eps), shape), b1, w2, b2).item() in
+      Check::fd_loop(cpu, x, y, shape, base, b1, w2, b2, eps, grad.set(i, (lp - lm) / (2.0 * eps)), i + 1)
 
 struct Print
   extern def print(text: Text) noa from "volute_runtime__print_utf8"

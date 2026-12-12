@@ -1,177 +1,54 @@
-# ARC control blocks and built-in span / strong / weak pointer methods.
+# Built-in generic heap references (`Arc<T>`, `Span<T>`) and their methods.
 
-export { Arc, Span, SpanIterator }
+export { SpanEq }
 
 import {
-  prelude.core { Option, Iterator, PartialEq, Eq }
-  prelude.heap { Heap, Mem, Ptr }
+  prelude.core { PartialEq, Eq }
+  prelude.text { Text, Display }
 }
 
-# Reference-counted control blocks: `[strong, weak, drop_fn, payload_offset, ...pad..., payload...]`.
-struct Arc
-  intrinsic def call_drop(ptr: USize, fn_idx: UInt32) noa from "call_drop"
-
-  intrinsic def span_drop_fn<T>() noa -> UInt32 from "span_drop_fn"
-
-  intrinsic def span_type_id<T>() noa -> UInt32 from "span_type_id"
-
-  intrinsic def word0<T>(value: T) noa -> USize from "word0"
-
-  intrinsic def word1<T>(value: T) noa -> USize from "word1"
-
-  intrinsic def word2<T>(value: T) noa -> USize from "word2"
-
-  intrinsic def make_ptr<T>(data: USize, ctrl: USize) noa -> &T from "store2"
-
-  intrinsic def make_weak<T>(data: USize, ctrl: USize) noa -> ^T from "store2"
-
-  intrinsic def make_span<T>(data: USize, length: USize, ctrl: USize) noa -> []T from "store3"
-
-  def alloc(payload_size: USize, align: USize, drop_fn: UInt32, type_id: UInt32) -> USize =
-    var header: USize = if align > 16 then align else 16;
-    var ctrl = Heap::alloc(payload_size + header, align, type_id);
-    var w = Heap::u32(ctrl);
-    *w = 1;
-    *(w.offset(1)) = 1;
-    *(w.offset(2)) = drop_fn;
-    *(w.offset(3)) = UInt32(header);
-    ctrl
-
-  def payload(ctrl: USize) noa -> USize = ctrl + USize(*(Heap::u32(ctrl).offset(3)))
-
-  def retain_strong(ctrl: USize) noa =
-    if ctrl != 0 then
-    ( var w = Heap::u32(ctrl);
-      *w = *w + 1 )
+struct SpanEq
+  def eq_from<T: PartialEq>(a: Span<T>, b: Span<T>, index: USize) -> Bool =
+    if index >= a.len() then
+      true
+    else if a[index] != b[index] then
+      false
     else
-      ()
-
-  def retain_weak(ctrl: USize) noa =
-    if ctrl != 0 then
-    ( var w = Heap::u32(ctrl).offset(1);
-      *w = *w + 1 )
-    else
-      ()
-
-  def release_weak(ctrl: USize) noa =
-    if ctrl != 0 then
-    ( var w = Heap::u32(ctrl).offset(1);
-      var next = *w - 1;
-      *w = next;
-      if next == 0 then Heap::free(ctrl) else () )
-    else
-      ()
-
-  def release_strong(ctrl: USize) noa =
-    if ctrl != 0 then
-    ( var w = Heap::u32(ctrl);
-      var next = *w - 1;
-      *w = next;
-      if next == 0 then
-      ( var df = *(w.offset(2));
-        if df != 0 then Arc::call_drop(Arc::payload(ctrl), df) else ();
-        Arc::release_weak(ctrl) )
-      else
-        () )
-    else
-      ()
-
-# Heap-allocated runtime-sized spans backed by ARC.
-struct Span
-  def alloc<T>(count: USize, fill: T) -> []T =
-    var stride = Mem::size_of<T>();
-    if count == 0 or stride == 0 then
-      Arc::make_span<T>(0, count, 0)
-    else
-    ( var align = Mem::align_of<T>();
-      var df = Arc::span_drop_fn<T>();
-      var ws = Mem::size_of<USize>();
-      var prefix: USize =
-        if df == 0 then
-          0
-        else if align > ws then
-          align
-        else
-          ws;
-      if count > ((~USize(0) >> 1) - prefix) / stride then Heap::trap() else ();
-      var total = count * stride;
-      var ctrl = Arc::alloc(prefix + total, align, df, Arc::span_type_id<T>());
-      var base = Arc::payload(ctrl);
-      if df != 0 then *Heap::word(base) = count else ();
-      var data = base + prefix;
-      Mem::fill(data, 0, total);
-      var ptr = Ptr::from_addr<T>(data);
-      var i: USize = 0;
-      while i < count do
-      ( *(ptr.offset(Int64(i))) = fill;
-        i = i + 1 );
-      Arc::make_span<T>(data, count, ctrl) )
-
-# Cursor over the elements of a span.
-struct SpanIterator<T> { span: []T, index: USize }
+      SpanEq::eq_from<T>(a, b, index + 1)
 
 for<T>
-impl SpanIterator<T>: Iterator<T> =
-  def next(*self) noa -> Option<T> =
-    if self.index < self.span.len() then
-    ( var i = self.index;
-      self.index = i + 1;
-      Option::Some { value = self.span[i] } )
-    else
-      Option::None
+impl Arc<T> =
+  intrinsic def new(value: T) -> Arc<T> from "arc_new"
+
+  intrinsic def get(self) noa -> T from "arc_get"
+
+for<T: PartialEq>
+impl Arc<T>: PartialEq =
+  def eq(self, other: Arc<T>) -> Bool = self.get() == other.get()
+
+for<T: Eq>
+impl Arc<T>: Eq
+
+for<T: Display>
+impl Arc<T>: Display =
+  def display(self) -> Text = self.get().display()
 
 for<T>
-impl []T =
-  intrinsic def len(self) noa -> USize from "word1"
+impl Span<T> =
+  intrinsic def alloc(len: USize, fill: T) -> Span<T> from "span_alloc"
 
-  intrinsic def raw(self) noa -> *T from "word0"
+  intrinsic def len(self) noa -> USize from "span_len"
 
-  def iter(self) noa -> SpanIterator<T> = SpanIterator { span = self, index = 0 }
+  intrinsic def subspan(self, start: USize, len: USize) noa -> Span<T> from "span_subspan"
 
-  def subspan(self, start: USize, count: USize) noa -> []T =
-    var length = self.len();
-    if start > length or count > length - start then Heap::trap() else ();
-    var ctrl = Arc::word2<[]T>(self);
-    Arc::retain_strong(ctrl);
-    var data = self.raw().offset(Int64(start)).addr();
-    Arc::make_span<T>(data, count, ctrl)
+  intrinsic def set(self, index: USize, value: T) -> Span<T> from "span_set"
+
+  intrinsic def raw(self) noa -> Ptr<T> from "span_raw"
 
 # Spans are equal when their elements are, in order.
 for<T: PartialEq>
-impl []T: PartialEq =
-  def eq(self, other: []T) -> Bool =
-    var same = self.len() == other.len();
-    var index: USize = 0;
-    while same and index < self.len() do
-    ( same = self[index] == other[index];
-      index = index + 1 );
-    same
+impl Span<T>: PartialEq =
+  def eq(self, other: Span<T>) -> Bool = if self.len() != other.len() then false else SpanEq::eq_from<T>(self, other, 0)
 
 for<T: Eq>
-impl []T: Eq
-
-for<T>
-impl &T =
-  intrinsic def raw(self) noa -> *T from "word0"
-
-  def downgrade(self) noa -> ^T =
-    var ctrl = Arc::word1<&T>(self);
-    Arc::retain_weak(ctrl);
-    Arc::make_weak<T>(Arc::word0<&T>(self), ctrl)
-
-for<T: PartialEq>
-impl &T: PartialEq =
-  def eq(self, other: &T) -> Bool = *self == *other
-
-for<T: Eq>
-impl &T: Eq
-
-for<T>
-impl ^T =
-  def upgrade(self) noa -> Option<&T> =
-    var ctrl = Arc::word1<^T>(self);
-    if ctrl != 0 and *Heap::u32(ctrl) > 0 then
-    ( Arc::retain_strong(ctrl);
-      Option::Some { value = Arc::make_ptr<T>(Arc::word0<^T>(self), ctrl) } )
-    else
-      Option::None
+impl Span<T>: Eq

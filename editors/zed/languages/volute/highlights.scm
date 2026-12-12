@@ -28,7 +28,8 @@
   "for"
   "def"
   "noa"
-  "var"
+  "let"
+  "in"
   "export"
   "import"
   "derive"
@@ -45,11 +46,7 @@
   "extern"
   "intrinsic"
   "from"
-  "while"
-  "do"
-  "loop"
-  (break_expr)
-  (continue_expr)
+  "await"
 ] @keyword
 
 [
