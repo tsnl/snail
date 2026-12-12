@@ -54,21 +54,16 @@ def run_compiler(parser: Parser, args: CompileArgs) -> None:
     )
     checked = tir.elaborate(parsed, args.entry, args.config)
     lowered = mir.lower(checked)
-    bundle = dist.build(
+    entry_bin = dist.build(
         lowered,
         args.output,
-        args.config.host,
         args.opt_level,
         entry_file.loc,
-        emit_only=args.emit_c,
-        extra_sources=args.extra_sources,
-        extra_cflags=args.extra_cflags,
-        extra_ldflags=args.extra_ldflags,
         cc=args.cc,
     )
     if args.command == "run":
-        raise SystemExit(dist.execute(bundle, entry_file.loc))
-    print(bundle.entry)
+        raise SystemExit(dist.execute(entry_bin, entry_file.loc))
+    print(entry_bin)
 
 
 def run_format(parser: Parser, args: FormatArgs) -> None:
@@ -97,10 +92,6 @@ class CompileArgs:
     output: Path
     config: vocab.BuildConfig
     opt_level: vocab.OptLevel
-    emit_c: bool
-    extra_sources: tuple[Path, ...]
-    extra_cflags: tuple[str, ...]
-    extra_ldflags: tuple[str, ...]
     cc: str | None
 
     @staticmethod
@@ -110,19 +101,14 @@ class CompileArgs:
         entry = cast(str, args.entry)
         digest = sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:8]
         output = Path("build/volute") / f"{path.stem}-{digest}-{entry}" / entry
-        target = cast(vocab.Target, args.target)
-        arch = cast(vocab.Arch | None, args.arch)
+        target = cast(str | None, args.target)
         return CompileArgs(
             command=command,
             path=path,
             entry=entry,
             output=output,
-            config=vocab.build_config(target, arch),
+            config=vocab.build_config(target),
             opt_level=cast(vocab.OptLevel, args.opt_level),
-            emit_c=cast(bool, getattr(args, "emit_c", False)),
-            extra_sources=tuple(cast(list[Path], args.link)),
-            extra_cflags=tuple(cast(list[str], args.cflag)),
-            extra_ldflags=tuple(cast(list[str], args.ldflag)),
             cc=cast(str | None, args.cc),
         )
 
@@ -142,7 +128,10 @@ def parse_cli_args(args_parser: argparse.ArgumentParser) -> CliArgs:
     raw = args_parser.parse_args()
     if cast(str, raw.command) == "format":
         return FormatArgs.from_argparse_namespace(raw)
-    return CompileArgs.from_argparse_namespace(raw)
+    try:
+        return CompileArgs.from_argparse_namespace(raw)
+    except ValueError as error:
+        args_parser.error(str(error))
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -154,16 +143,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         subparser = commands.add_parser(
             command, help=f"{command.capitalize()} a Volute program"
         )
-        configure_compile_arguments(subparser, is_build=command == "build")
+        configure_compile_arguments(subparser)
     configure_format_arguments(
         commands.add_parser("format", help="Format Volute source files in place")
     )
     return args_parser
 
 
-def configure_compile_arguments(
-    parser: argparse.ArgumentParser, *, is_build: bool = False
-) -> None:
+def configure_compile_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=Path, help="Volute source file")
     parser.add_argument(
         "--entry",
@@ -172,53 +159,21 @@ def configure_compile_arguments(
     )
     parser.add_argument(
         "--target",
-        choices=vocab.TARGETS,
-        default="native",
-        help="target host platform (default: native)",
-    )
-    parser.add_argument(
-        "--arch",
-        choices=vocab.ARCHES,
         default=None,
-        help="target architecture (defaults to host arch for native, wasm32 for browser)",
+        help="target triple (e.g. x86_64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-w64-windows-gnu)",
     )
     parser.add_argument(
         "-O",
         dest="opt_level",
         choices=("0", "1", "2", "3", "s", "z"),
         default="0",
-        help="optimization level forwarded to the C/Emscripten compiler",
-    )
-    parser.add_argument(
-        "--link",
-        type=Path,
-        action="append",
-        default=[],
-        help="additional C source file to compile and link (repeatable)",
-    )
-    parser.add_argument(
-        "--cflag",
-        action="append",
-        default=[],
-        help="additional C compiler flag (repeatable)",
-    )
-    parser.add_argument(
-        "--ldflag",
-        action="append",
-        default=[],
-        help="additional linker flag (repeatable)",
+        help="optimization level forwarded to the C compiler",
     )
     parser.add_argument(
         "--cc",
         default=None,
-        help="override C / Emscripten compiler executable",
+        help="override C compiler executable",
     )
-    if is_build:
-        parser.add_argument(
-            "--emit-c",
-            action="store_true",
-            help="emit <output>.c, <output>.h, and build.ninja without running ninja",
-        )
 
 
 def configure_format_arguments(parser: argparse.ArgumentParser) -> None:

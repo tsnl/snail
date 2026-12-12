@@ -1,24 +1,18 @@
-"""Emit C11 sources and a `build.ninja` file, and build or run native/browser targets."""
+"""Emit C11 sources and a `build.ninja` file, and build or run native targets."""
 
-import html
 import os
 import shlex
 import shutil
 import subprocess
-import textwrap
-import webbrowser
-from contextlib import suppress
-from dataclasses import dataclass
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote
+
+import ninja as ninja_pkg
 
 from . import c, mir, vocab
 from .excepts import UserError
 from .source import Cursor, File, Loc, Span
 
-__all__ = ["Bundle", "build", "execute", "runtime_dir"]
+__all__ = ["build", "execute", "resolve_ninja", "runtime_dir"]
 
 
 #
@@ -26,31 +20,28 @@ __all__ = ["Bundle", "build", "execute", "runtime_dir"]
 #
 
 
-@dataclass(frozen=True)
-class Bundle:
-    c_source: Path
-    header: Path
-    ninja_file: Path
-    entry: Path
-
-
 def runtime_dir() -> Path:
     return Path(__file__).with_name("runtime")
+
+
+def resolve_ninja() -> str:
+    env_ninja = os.environ.get("NINJA")
+    if env_ninja:
+        return env_ninja
+    bundled = Path(ninja_pkg.BIN_DIR) / ("ninja.exe" if os.name == "nt" else "ninja")
+    if bundled.is_file():
+        return str(bundled)
+    return "ninja"
 
 
 def build(
     program: mir.Program,
     output: Path,
-    target: vocab.Target,
     opt_level: vocab.OptLevel = "0",
     loc: Loc | None = None,
     *,
-    emit_only: bool = False,
-    extra_sources: tuple[Path, ...] = (),
-    extra_cflags: tuple[str, ...] = (),
-    extra_ldflags: tuple[str, ...] = (),
     cc: str | None = None,
-) -> Bundle:
+) -> Path:
     """Write `<output>.c`, `<output>.h`, and `build.ninja`, then invoke Ninja."""
     output.parent.mkdir(parents=True, exist_ok=True)
     c_path = output.with_suffix(".c")
@@ -64,52 +55,19 @@ def build(
     write_if_changed(c_path, unit.source)
     write_if_changed(h_path, unit.header)
     ninja_text, entry = render_ninja(
-        c_path,
-        output,
-        target,
-        program.arch,
-        opt_level,
-        extra_sources,
-        extra_cflags,
-        extra_ldflags,
-        cc,
-        error_loc,
-        require_compiler=not emit_only,
+        c_path, output, program.config, opt_level, cc, error_loc
     )
     write_if_changed(ninja_path, ninja_text)
-    if target == "browser":
-        write_if_changed(
-            entry,
-            PAGE.format(
-                title=html.escape(output.name),
-                script=html.escape(output.with_suffix(".js").name),
-            ),
-        )
-    if emit_only:
-        return Bundle(c_path, h_path, ninja_path, c_path)
-    ninja = os.environ.get("NINJA") or "ninja"
-    run_tool((ninja, "-C", str(output.parent)), ninja, error_loc)
-    return Bundle(c_path, h_path, ninja_path, entry)
+    ninja_bin = resolve_ninja()
+    run_tool((ninja_bin, "-C", str(output.parent)), ninja_bin, error_loc)
+    return entry
 
 
-def execute(bundle: Bundle, loc: Loc) -> int:
-    if bundle.entry.suffix == ".html":
-        handler = partial(
-            SimpleHTTPRequestHandler, directory=str(bundle.entry.parent.resolve())
-        )
-        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-            url = f"http://127.0.0.1:{server.server_port}/{quote(bundle.entry.name)}"
-            print(f"Serving {url} (Ctrl-C to stop)", flush=True)
-            webbrowser.open(url)
-            with suppress(KeyboardInterrupt):
-                server.serve_forever()
-        return 0
+def execute(entry: Path, loc: Loc) -> int:
     try:
-        return subprocess.run((str(bundle.entry.resolve()),), check=False).returncode
+        return subprocess.run((str(entry.resolve()),), check=False).returncode
     except OSError as error:
-        raise UserError(
-            loc, "tool-failed", f"cannot run {bundle.entry}: {error}"
-        ) from error
+        raise UserError(loc, "tool-failed", f"cannot run {entry}: {error}") from error
     except KeyboardInterrupt:
         return 130
 
@@ -122,51 +80,30 @@ def execute(bundle: Bundle, loc: Loc) -> int:
 def render_ninja(
     c_path: Path,
     output: Path,
-    target: vocab.Target,
-    arch: vocab.Arch,
+    config: vocab.BuildConfig,
     opt_level: vocab.OptLevel,
-    extra_sources: tuple[Path, ...],
-    extra_cflags: tuple[str, ...],
-    extra_ldflags: tuple[str, ...],
     cc: str | None,
     loc: Loc,
-    *,
-    require_compiler: bool,
 ) -> tuple[str, Path]:
     rt = runtime_dir().resolve()
-    if target == "native":
-        compiler = resolve_c_compiler(cc, loc, required=require_compiler)
-        runtime_unit = rt / "volute_runtime_native.c"
-        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}", *extra_cflags]
-        ldflags = ["-lm", *extra_ldflags]
-        entry = output.with_suffix(".exe") if os.name == "nt" else output
-        link_outputs = escape_ninja_path(entry.name)
-        default_target = escape_ninja_path(entry.name)
-    else:
-        compiler = cc or os.environ.get("EMCC") or "emcc"
-        runtime_unit = rt / "volute_runtime_browser.c"
-        cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}", *extra_cflags]
-        ldflags = [
-            f"-O{opt_level}",
-            "-sJSPI=1",
-            "-sALLOW_MEMORY_GROWTH=1",
-            *extra_ldflags,
-        ]
-        if arch == "wasm64":
-            cflags.append("-sMEMORY64=1")
-            ldflags.append("-sMEMORY64=1")
-        js_name = escape_ninja_path(output.with_suffix(".js").name)
-        wasm_name = escape_ninja_path(output.with_suffix(".wasm").name)
-        entry = output.with_suffix(".html")
-        link_outputs = f"{js_name} | {wasm_name}"
-        default_target = js_name
+    compiler = resolve_c_compiler(cc, loc)
+    cflags = ["-std=c11", f"-O{opt_level}", f"-I{rt}"]
+    ldflags = ["-lm"]
+    if config.triple != vocab.DEFAULT_CONFIG.triple:
+        if "clang" not in Path(compiler).name.lower():
+            raise UserError(
+                loc,
+                "tool-failed",
+                f"cross-compiling for --target={config.triple} requires clang (got {compiler!r})",
+            )
+        cflags.append(f"--target={config.triple}")
+        ldflags.append(f"--target={config.triple}")
+    entry = output.with_suffix(config.exe_suffix) if config.exe_suffix else output
+    target_name = escape_ninja_path(entry.name)
 
     sources: tuple[tuple[str, str], ...] = (
         (c_path.stem, c_path.name),
-        ("volute_runtime_core", str(rt / "volute_runtime_core.c")),
-        (runtime_unit.stem, str(runtime_unit)),
-        ("volute_main", str(rt / "volute_main.c")),
-        *((src.stem, str(src.resolve())) for src in extra_sources),
+        ("volute_runtime", str(rt / "volute_runtime.c")),
     )
 
     lines = [
@@ -188,9 +125,9 @@ def render_ninja(
         obj = escape_ninja_path(f"obj/{index}_{stem}.o")
         objects.append(obj)
         lines.append(f"build {obj}: cc {escape_ninja_path(src_path)}")
-    lines.append(f"build {link_outputs}: link {' '.join(objects)}")
+    lines.append(f"build {target_name}: link {' '.join(objects)}")
     lines.append("")
-    lines.append(f"default {default_target}")
+    lines.append(f"default {target_name}")
     lines.append("")
     return "\n".join(lines), entry
 
@@ -209,7 +146,7 @@ def write_if_changed(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def resolve_c_compiler(cc: str | None, loc: Loc, *, required: bool) -> str:
+def resolve_c_compiler(cc: str | None, loc: Loc) -> str:
     if cc is not None:
         return cc
     env_cc = os.environ.get("CC")
@@ -219,8 +156,6 @@ def resolve_c_compiler(cc: str | None, loc: Loc, *, required: bool) -> str:
         found = shutil.which(candidate)
         if found is not None:
             return found
-    if not required:
-        return "cc"
     raise UserError(
         loc,
         "tool-failed",
@@ -243,26 +178,3 @@ def default_loc(path: Path, loc: Loc | None) -> Loc:
         return loc
     zero = Cursor(0, 0, 0)
     return Loc(File(path, ""), Span(zero, zero))
-
-
-#
-# Browser shell
-#
-
-
-PAGE = textwrap.dedent(
-    """\
-    <!doctype html>
-    <meta charset="utf-8">
-    <title>{title}</title>
-    <pre id="output"></pre>
-    <script>
-    var Module = {{
-      voluteWrite: function(text) {{
-        document.getElementById("output").append(text);
-      }},
-    }};
-    </script>
-    <script src="{script}"></script>
-    """
-)

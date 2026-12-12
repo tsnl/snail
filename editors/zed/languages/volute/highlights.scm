@@ -45,11 +45,6 @@
   "extern"
   "intrinsic"
   "from"
-  "while"
-  "do"
-  "loop"
-  (break_expr)
-  (continue_expr)
 ] @keyword
 
 [

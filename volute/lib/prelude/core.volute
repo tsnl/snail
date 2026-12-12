@@ -1,6 +1,6 @@
-# Core traits and Option (primitive operator impls are synthesized by the compiler).
+# Core traits, Option, and trapping (primitive operator impls are synthesized by the compiler).
 
-export { Option, Iterator, Index, IndexMut, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
+export { Option, Panic, Index, PartialEq, Eq, PartialOrd, Ord, Add, Sub, Mul, Div, Rem, Neg, Not, BitNot, BitAnd, BitOr, BitXor, Shl, Shr }
 
 # A value, or none.
 derive(PartialEq, Eq)
@@ -8,17 +8,13 @@ enum Option<T>
   | None
   | Some { value: T }
 
-# A stateful sequence producing values of type `Item`.
-trait Iterator<Item> =
-  def next(*self) -> Option<Item>
+# Unrecoverable runtime abort.
+struct Panic
+  intrinsic def trap() noa -> Never from "trap"
 
 # Indexed lookup `x[key]`.
 trait Index<Key, Out> =
   def index(self, key: Key) -> Out
-
-# Indexed assignment `x[key] = value`.
-trait IndexMut<Key, Value> =
-  def index_mut(*self, key: Key, value: Value)
 
 # `==` and `!=`.
 trait PartialEq =

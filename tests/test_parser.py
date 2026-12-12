@@ -96,17 +96,18 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(literal.loc.span.beg.column, literal.loc.span.beg.offset)
         with self.assertRaises(dataclasses.FrozenInstanceError):
             mutate(literal, "value", "changed")
-        # `fmt(...)` desugars directly to `Display::display` and `Text::join`.
+        # `fmt(...)` desugars directly to `Display::display` and `Text::concat`.
         format_ = expression(
             r'fmt("{{a}} {}\n{}", x, y.z(),)', ast.StaticMethodCallExpr
         )
         self.assertEqual(expect(format_.receiver, ast.IdType).name, "Text")
-        self.assertEqual(format_.method, "join")
-        span_call = expect(format_.arguments[0], ast.MethodCallExpr)
-        self.assertEqual(span_call.method, "span")
-        pieces = expect(span_call.receiver, ast.ArrayExpr).elements
-        self.assertEqual(expect(pieces[0], ast.LiteralExpr).value, "{a} ")
-        self.assertEqual(expect(pieces[2], ast.LiteralExpr).value, "\n")
+        self.assertEqual(format_.method, "concat")
+        left_concat = expect(format_.arguments[0], ast.StaticMethodCallExpr)
+        self.assertEqual(expect(left_concat.arguments[1], ast.LiteralExpr).value, "\n")
+        inner_concat = expect(left_concat.arguments[0], ast.StaticMethodCallExpr)
+        self.assertEqual(
+            expect(inner_concat.arguments[0], ast.LiteralExpr).value, "{a} "
+        )
         # `include_str` parses cleanly into `IncludeStrExpr` without touching disk during parse.
         inc = expression('include_str("shaders/tri.wgsl")', ast.IncludeStrExpr)
         self.assertEqual(inc.path, "shaders/tri.wgsl")
@@ -305,7 +306,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([f.name for f in pair.formals], ["T", "U"])
         method = expect(file.definitions[1], ast.Impl).defs[0]
         self.assertEqual([f.name for f in method.formals], ["V"])
-        self.assertEqual(method.self_kind, "value")
+        self.assertTrue(method.has_self)
         for text in (
             "for T struct Box",
             "for (T) struct Box",
@@ -333,9 +334,9 @@ class ParserTests(unittest.TestCase):
         )
         expect(file.definitions[0], ast.Struct)
         instance, static = expect(file.definitions[1], ast.Impl).defs
-        self.assertEqual(instance.self_kind, "value")
+        self.assertTrue(instance.has_self)
         self.assertEqual(instance.params, ())
-        self.assertIsNone(static.self_kind)
+        self.assertFalse(static.has_self)
         self.assertEqual(len(static.params), 1)
         for text in (
             "module M =",
@@ -427,32 +428,30 @@ class ParserTests(unittest.TestCase):
                 parse_text(text)
 
     def test_match_arm_option_a_grammar(self) -> None:
-        # Match arms accept expressions up to `^` and loops directly; looser forms use `(...)`.
+        # Match arms accept expressions up to `^` directly; looser forms use `(...)`.
         node = expression(
             "match x with | 1 -> (if c then 2 else 3) | 2 -> (var y = 4; y) "
-            "| 3 -> a ^ b & c | 4 -> loop (break) | _ -> 6",
+            "| 3 -> a ^ b & c | _ -> 6",
             ast.MatchExpr,
         )
-        self.assertEqual(len(node.arms), 5)
+        self.assertEqual(len(node.arms), 4)
         self.assertIsInstance(node.arms[0].body, ast.VarExpr)
         self.assertIsInstance(node.arms[1].body, ast.VarExpr)
         xor = expect(node.arms[2].body, ast.StaticMethodCallExpr)
         self.assertEqual(
             (expect(xor.receiver, ast.IdType).name, xor.method), ("BitXor", "bit_xor")
         )
-        self.assertIsInstance(node.arms[3].body, ast.LoopExpr)
-        self.assertIsInstance(node.arms[4].pattern, ast.WildcardPattern)
+        self.assertIsInstance(node.arms[3].pattern, ast.WildcardPattern)
         # Outside an arm, `|` is bitwise or.
         bitor = expression("1 + 2 | 3", ast.StaticMethodCallExpr)
         self.assertEqual(
             (expect(bitor.receiver, ast.IdType).name, bitor.method), ("BitOr", "bit_or")
         )
-        # Bare `|`, `==`, `if`, and `=` inside a match arm require parentheses.
+        # Bare `|`, `==`, and `if` inside a match arm require parentheses.
         for bad in (
             "match x with | 1 -> 2 | 3",
             "match x with | 1 -> a == b | _ -> false",
             "match x with | 1 -> if c then 2 else 3 | _ -> 0",
-            "match x with | 1 -> n = 1 | _ -> ()",
         ):
             with self.subTest(bad=bad), self.assertRaises(UserError):
                 parse_text(f"impl A = def f() = {bad}")
@@ -511,41 +510,21 @@ class ParserTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(UserError):
                 parse_text(f"impl A = def f() = {text}")
 
-    def test_assignment(self) -> None:
-        node = expression("p.x[i] = a | b; p", ast.VarExpr)
-        assign = expect(node.init, ast.AssignExpr)
-        target = expect(assign.target, ast.IndexExpr)
-        self.assertEqual(expect(target.receiver, ast.DotExpr).member, "x")
-        self.assertEqual(
-            expect(assign.value, ast.StaticMethodCallExpr).method, "bit_or"
-        )
-        assign = expression("best = if a > b then a else b", ast.AssignExpr)
-        self.assertIsInstance(assign.value, ast.VarExpr)
-        self.assertIsInstance(expression("n=1", ast.AssignExpr), ast.AssignExpr)
-        self.assertEqual(expression("n<-1", ast.StaticMethodCallExpr).method, "lt")
-        self.assertEqual(expression("n < -1", ast.StaticMethodCallExpr).method, "lt")
-        chained = expression("a = b = c", ast.AssignExpr)
-        self.assertIsInstance(chained.target, ast.AssignExpr)
-        with self.assertRaises(UserError):
-            parse_text("impl A = def f() = var n <- 1; n")
-
-    def test_loops(self) -> None:
-        node = expression("while i < n do (i = i + 1); i", ast.VarExpr)
-        while_ = expect(node.init, ast.LoopExpr)
-        cond_var = expect(while_.body, ast.VarExpr)
-        self.assertEqual(expect(cond_var.init, ast.StaticMethodCallExpr).method, "lt")
-        match_ = expect(cond_var.rest, ast.MatchExpr)
-        self.assertIsInstance(match_.arms[0].body, ast.AssignExpr)
-        self.assertEqual(expect(match_.arms[1].body, ast.JumpExpr).kind, "break")
-        loop = expression("loop (if d then break else continue)", ast.LoopExpr)
-        branch = expect(expect(loop.body, ast.VarExpr).rest, ast.MatchExpr)
-        self.assertEqual(expect(branch.arms[0].body, ast.JumpExpr).kind, "break")
-        self.assertEqual(expect(branch.arms[1].body, ast.JumpExpr).kind, "continue")
-        written = expression("var x: Never = y; x", ast.VarExpr).type
-        self.assertEqual(expect(written, ast.PrimitiveType).name, "Never")
-        for text in ("while c do i = 1", "loop i = 1", "break + 1"):
+    def test_deleted_mutable_and_pointer_syntax_is_rejected(self) -> None:
+        for text in (
+            "impl A = def f() = n = 1",
+            "impl A = def f() = while c do (1)",
+            "impl A = def f() = loop (break)",
+            "impl A = def f() = &x",
+            "impl A = def f() = *x",
+            "struct S { p: &Int32 }",
+            "struct S { p: ^Int32 }",
+            "struct S { p: *Int32 }",
+            "impl A = def f(&self) = self",
+            "impl A = def f(*self) = self",
+        ):
             with self.subTest(text=text), self.assertRaises(UserError):
-                parse_text(f"impl A = def f() = {text}")
+                parse_text(text)
 
     def test_derive_desugars_to_impls(self) -> None:
         _, struct, peq, eq = parse_text(
@@ -565,16 +544,14 @@ class ParserTests(unittest.TestCase):
         language = tree_sitter.Language(tree_sitter_volute.language())
         query = tree_sitter.Query(language, text)
         tree = tree_sitter.Parser(language).parse(
-            b'struct A impl A = def f(n: Int32) -> Never = # spin\n (var s = include_str("a.wgsl"); loop (n = n + 1; break))'
+            b'struct A impl A = def f(n: Int32) -> Never = # spin\n (var s = include_str("a.wgsl"); A::f(n + 1))'
         )
         captures = tree_sitter.QueryCursor(query).captures(tree.root_node)
         spelled = {
             name: {(n.text or b"").decode() for n in nodes}
             for name, nodes in captures.items()
         }
-        self.assertLessEqual(
-            {"impl", "def", "include_str", "loop", "break"}, spelled["keyword"]
-        )
+        self.assertLessEqual({"impl", "def", "include_str", "var"}, spelled["keyword"])
         self.assertLessEqual({"=", "+"}, spelled["operator"])
         self.assertEqual(spelled["comment"], {"# spin"})
         self.assertLessEqual({"Int32", "Never"}, spelled["type.builtin"])
@@ -583,7 +560,7 @@ class ParserTests(unittest.TestCase):
         file = parse_text("trait I = def f(self) -> Int32 def g(self, x: Int32) = x")
         trait = expect(file.definitions[0], ast.Trait)
         abstract, concrete = trait.body
-        self.assertEqual(abstract.self_kind, "value")
+        self.assertTrue(abstract.has_self)
         self.assertIsNone(abstract.body)
         self.assertIsNotNone(concrete.body)
         self.assertEqual(parse_text("").definitions, ())
@@ -672,27 +649,31 @@ class ParserTests(unittest.TestCase):
         command = [sys.executable, "-m", "volute.cli", "build", str(path)]
         for bad_args in (
             [*command, "Fibonacci"],
-            [*command, "--target", "node"],
+            [*command, "--target", "wasm32-unknown-unknown"],
+            [*command, "--target", "x86_64--linux"],
+            [*command, "--target", "x86_64-linux-windows"],
+            [*command, "--arch", "x86_64"],
+            [*command, "--emit-c"],
+            [*command, "--link", "foo.c"],
+            [*command, "--cflag", "-Wall"],
+            [*command, "--ldflag", "-lm"],
             [*command, "--emit", "ast"],
-            [*command, "--runtime-wasm", "runtime.wasm"],
             [sys.executable, "-m", "volute.cli", str(path)],
             [*command, "-O9"],
         ):
             res = subprocess.run(bad_args, capture_output=True, text=True)
             self.assertEqual(res.returncode, 2)
-        for target, extra in (("native", ()), ("browser", ("--emit-c",))):
-            with self.subTest(target=target):
-                result = subprocess.run(
-                    [*command, "--target", target, "-O0", *extra],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                entry_path = Path(result.stdout.strip())
-                self.assertTrue(entry_path.is_file())
-                self.assertIn("File(", entry_path.with_name("Main.ast").read_text())
-                self.assertIn("volute_run", entry_path.with_name("Main.c").read_text())
-                self.assertIn("volute_run", entry_path.with_name("Main.h").read_text())
+        result = subprocess.run(
+            [*command, "-O0"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry_path = Path(result.stdout.strip())
+        self.assertTrue(entry_path.is_file())
+        self.assertIn("File(", entry_path.with_name("Main.ast").read_text())
+        self.assertIn("volute_run", entry_path.with_name("Main.c").read_text())
+        self.assertIn("volute_run", entry_path.with_name("Main.h").read_text())
 
     def test_cli_output_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -722,16 +703,6 @@ class ParserTests(unittest.TestCase):
                     for suffix in (".ast", ".c", ".h"):
                         self.assertTrue((root / out_dir / f"{entry}{suffix}").is_file())
                     self.assertTrue((root / out_dir / "build.ninja").is_file())
-                emit_only = subprocess.run(
-                    [*command, "--emit-c"],
-                    cwd=root,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(emit_only.returncode, 0, emit_only.stderr)
-                out_dir = Path("build/volute") / f"example.part-{digest}-Other"
-                self.assertEqual(emit_only.stdout.strip(), str(out_dir / "Other.c"))
-                self.assertTrue((root / out_dir / "build.ninja").is_file())
 
     def test_cli_resolves_cwd_src(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -808,33 +779,6 @@ class ParserTests(unittest.TestCase):
             self.assertIn(str(bad), result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
-    def test_pointer_types_and_operators(self) -> None:
-        file = parse_text(
-            textwrap.dedent("""\
-            struct Node { value: Int32, next: Option<&Node>, parent: ^Node, raw: *Int32 }
-            impl Node =
-              def bump(&self, by: Int32) = *(&self.value) = value + by
-              def weak(&self) -> ^Node = self.downgrade()
-              def shift(*self, by: Int32) = self.value = value + by
-            """)
-        )
-        node = expect(file.definitions[0], ast.Struct)
-        fields = {f.name: f.type for f in node.fields}
-        opt = expect(fields["next"], ast.IdType)
-        self.assertEqual(expect(opt.arguments[0], ast.PtrType).kind, "strong")
-        self.assertEqual(expect(fields["parent"], ast.PtrType).kind, "weak")
-        self.assertEqual(expect(fields["raw"], ast.PtrType).kind, "raw")
-        impl = expect(file.definitions[1], ast.Impl)
-        self.assertEqual(impl.defs[0].self_kind, "strong")
-        self.assertEqual(impl.defs[1].self_kind, "strong")
-        self.assertEqual(impl.defs[2].self_kind, "raw")
-        assign = expect(impl.defs[0].body, ast.AssignExpr)
-        deref = expect(assign.target, ast.DerefExpr)
-        self.assertIsInstance(deref.operand, ast.AddrOfExpr)
-        self.assertEqual(
-            expect(impl.defs[1].body, ast.MethodCallExpr).method, "downgrade"
-        )
-
     def test_extern_struct_and_intrinsic_def(self) -> None:
         file = parse_text(
             textwrap.dedent("""\
@@ -842,32 +786,27 @@ class ParserTests(unittest.TestCase):
               extern def destroy(self) noa from "webgpu__buffer_destroy"
               def noop(self) noa = ()
             struct Plain { x: Int32 }
-            struct Mem
-              intrinsic def size_of<T>() noa -> USize from "size_of"
+            struct Panic
+              intrinsic def trap() noa -> Never from "trap"
             enum E
               | A
-              intrinsic def tag(self) noa -> UInt32 from "word0"
-            for<T>
-            impl *T =
-              intrinsic def addr(self) noa -> USize from "id"
+              intrinsic def tag(self) noa -> UInt32 from "tag"
             """)
         )
-        gpu_buf, gpu_impl, plain, mem, mem_impl, enum_d, enum_impl, ptr_impl = (
+        gpu_buf, gpu_impl, plain, panic, panic_impl, enum_d, enum_impl = (
             file.definitions
         )
         expect(gpu_buf, ast.ExternStruct)
         self.assertEqual(len(expect(gpu_impl, ast.Impl).defs), 2)
         self.assertFalse(expect(gpu_impl, ast.Impl).defs[0].is_intrinsic)
         expect(plain, ast.Struct)
-        self.assertTrue(expect(mem_impl, ast.Impl).defs[0].is_intrinsic)
-        self.assertEqual(expect(mem_impl, ast.Impl).defs[0].link_name, "size_of")
-        self.assertIsNone(expect(mem_impl, ast.Impl).defs[0].body)
-        expect(mem, ast.Struct)
+        self.assertTrue(expect(panic_impl, ast.Impl).defs[0].is_intrinsic)
+        self.assertEqual(expect(panic_impl, ast.Impl).defs[0].link_name, "trap")
+        self.assertIsNone(expect(panic_impl, ast.Impl).defs[0].body)
+        expect(panic, ast.Struct)
         expect(enum_d, ast.Enum)
         self.assertTrue(expect(enum_impl, ast.Impl).defs[0].is_intrinsic)
-        self.assertEqual(expect(enum_impl, ast.Impl).defs[0].link_name, "word0")
-        self.assertTrue(expect(ptr_impl, ast.Impl).defs[0].is_intrinsic)
-        self.assertEqual(expect(ptr_impl, ast.Impl).defs[0].link_name, "id")
+        self.assertEqual(expect(enum_impl, ast.Impl).defs[0].link_name, "tag")
 
     def test_parameterized_traits_and_default_type_params(self) -> None:
         file = parse_text(
@@ -899,44 +838,44 @@ class ParserTests(unittest.TestCase):
         file = parse_text(
             textwrap.dedent("""\
             import {
-              cfg(host = browser)
-              web.dom { Canvas }
+              cfg(os = macos)
+              mac.clock { Clock }
             }
 
-            cfg(host = browser)
+            cfg(os = linux)
             derive(PartialEq)
             struct S { x: Int32 }
-              def bits() -> Int32 = 32
+              def bits() -> Int32 = 64
 
-            cfg(host = native, arch = wasm64)
+            cfg(os = windows, arch = aarch64)
             impl S =
               def bits() -> Int32 = 64
             """)
         )
         self.assertEqual(
             tuple((p.key, p.value) for p in file.imports[0].cfgs),
-            (("host", "browser"),),
+            (("os", "macos"),),
         )
         s_data, s_impl, s_derive, extra_impl = file.definitions
         self.assertEqual(
             tuple((p.key, p.value) for p in expect(s_data, ast.Struct).cfgs),
-            (("host", "browser"),),
+            (("os", "linux"),),
         )
         self.assertEqual(
             tuple((p.key, p.value) for p in expect(s_impl, ast.Impl).cfgs),
-            (("host", "browser"),),
+            (("os", "linux"),),
         )
         self.assertEqual(
             tuple((p.key, p.value) for p in expect(s_derive, ast.Impl).cfgs),
-            (("host", "browser"),),
+            (("os", "linux"),),
         )
         self.assertEqual(
             tuple((p.key, p.value) for p in expect(extra_impl, ast.Impl).cfgs),
-            (("host", "native"), ("arch", "wasm64")),
+            (("os", "windows"), ("arch", "aarch64")),
         )
         for bad in (
-            "derive(PartialEq)\ncfg(host = browser)\nstruct S { x: Int32 }",
-            "derive(PartialEq)\ncfg(host = browser)\nenum E | A",
+            "derive(PartialEq)\ncfg(os = linux)\nstruct S { x: Int32 }",
+            "derive(PartialEq)\ncfg(os = linux)\nenum E | A",
         ):
             with self.subTest(bad=bad), self.assertRaises(UserError):
                 parse_text(bad)

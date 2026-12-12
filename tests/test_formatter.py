@@ -60,8 +60,8 @@ class FormatterTests(unittest.TestCase):
               | Box { width: T, height: T, }
             for<T,>
             impl Pair<T,> =
-              def sum(&self,) -> Int32 = a.f::<Int32,>(first, second,) + [1, 2,][0]
-              def take(*self, r: Pair<Int32>,) -> Int32 =
+              def sum(self,) -> Int32 = a.f::<Int32,>(first, second,) + [1, 2,][0]
+              def take(self, r: Pair<Int32>,) -> Int32 =
                 var Pair { first, second, } = r;
                 var p = Pair<Int32,> { first = first, second = second, };
                 var c = Shape<Int32>::Box { width = first, height = second, };
@@ -110,7 +110,7 @@ class FormatterTests(unittest.TestCase):
               T,
             > =
               def sum(
-                &self,
+                self,
               ) -> Int32 =
                 a.f::<
                   Int32,
@@ -123,7 +123,7 @@ class FormatterTests(unittest.TestCase):
                 ][0]
 
               def take(
-                *self,
+                self,
                 r: Pair<Int32>,
               ) -> Int32 =
                 var Pair {
@@ -164,8 +164,8 @@ class FormatterTests(unittest.TestCase):
             impl Marker: Tag
             struct Box<T> { value: T }
               def get(self) noa -> T = self.value
-              extern def raw(self) noa -> *T from "raw_ptr"
-              intrinsic def size() noa -> USize from "size_of"
+              extern def raw(self) noa -> USize from "raw_ptr"
+              intrinsic def trap() noa -> Never from "trap"
             enum Color
               | Red
               | Rgb { r: UInt8, g: UInt8, b: UInt8 }
@@ -187,9 +187,9 @@ class FormatterTests(unittest.TestCase):
             struct Box<T> { value: T }
               def get(self) noa -> T = self.value
 
-              extern def raw(self) noa -> *T from "raw_ptr"
+              extern def raw(self) noa -> USize from "raw_ptr"
 
-              intrinsic def size() noa -> USize from "size_of"
+              intrinsic def trap() noa -> Never from "trap"
 
             enum Color
               | Red
@@ -206,17 +206,13 @@ class FormatterTests(unittest.TestCase):
             """,
         )
 
-    def test_blocks_control_flow_and_loops(self) -> None:
+    def test_blocks_and_control_flow(self) -> None:
         self.assert_formats(
             """
             struct S
               def blocks() -> Int32 =
                 var big_value = (var x = 42; var y = 44; x + y);
-                var i = 0;
-                while i < big_value do (i = i + 1; S::ping());
-                while i > 0 do (i = i - 1);
-                loop (if i == 0 then break else continue);
-                loop (var n = i; if n == 0 then break else i = n - 1);
+                var i = big_value;
                 if i == 0 then 0 else if i == 1 then 1 else (var z = i * 2; z)
 
               def inline_if(x: Int32) -> Int32 = if x > 0 then x else -x
@@ -233,15 +229,7 @@ class FormatterTests(unittest.TestCase):
                 ( var x = 42;
                   var y = 44;
                   x + y );
-                var i = 0;
-                while i < big_value do
-                ( i = i + 1;
-                  S::ping() );
-                while i > 0 do (i = i - 1);
-                loop (if i == 0 then break else continue);
-                loop
-                ( var n = i;
-                  if n == 0 then break else i = n - 1 );
+                var i = big_value;
                 if i == 0 then
                   0
                 else if i == 1 then
@@ -292,11 +280,8 @@ class FormatterTests(unittest.TestCase):
                   # Computed value.
                   self.n; # Trails init.
                 var y = x; # Trails var.
-                # Loop over x.
-                while x > 0 do
-                ( # Decrement x.
-                  x = x - 1;
-                  S::tick() );
+                # Run side effect.
+                S::tick();
                 if x == 0 then
                   # Zero branch.
                   0
@@ -357,11 +342,8 @@ class FormatterTests(unittest.TestCase):
                   self.n;
                 # Trails var.
                 var y = x;
-                # Loop over x.
-                while x > 0 do
-                ( # Decrement x.
-                  x = x - 1;
-                  S::tick() );
+                # Run side effect.
+                S::tick();
                 if x == 0 then
                   # Zero branch.
                   0
@@ -499,29 +481,29 @@ class FormatterTests(unittest.TestCase):
         self.assert_formats(
             """
             import {
-              cfg(host=browser)
-              web.dom { Canvas }
+              cfg(os=macos)
+              mac.clock { Clock }
             }
-            cfg(host=browser,arch=wasm32)
+            cfg(os=linux,arch=x86_64)
             derive(PartialEq)
             struct Clock
               extern def now() noa -> Float64 from "perf_now"
-            cfg(host=native)
+            cfg(os=windows)
             impl Clock =
               def tag() -> Int32 = 1
             """,
             """
             import {
-              cfg(host = browser)
-              web.dom { Canvas }
+              cfg(os = macos)
+              mac.clock { Clock }
             }
 
-            cfg(host = browser, arch = wasm32)
+            cfg(os = linux, arch = x86_64)
             derive(PartialEq)
             struct Clock
               extern def now() noa -> Float64 from "perf_now"
 
-            cfg(host = native)
+            cfg(os = windows)
             impl Clock =
               def tag() -> Int32 = 1
             """,

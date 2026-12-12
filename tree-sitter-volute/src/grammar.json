@@ -1386,16 +1386,7 @@
       "members": [
         {
           "type": "SYMBOL",
-          "name": "_assign_expr"
-        },
-        {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_assign_then_open"
-          },
-          "named": true,
-          "value": "assign_expr"
+          "name": "_or_expr"
         },
         {
           "type": "SYMBOL",
@@ -1413,153 +1404,6 @@
         {
           "type": "SYMBOL",
           "name": "match_expr"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "_loop"
-        }
-      ]
-    },
-    "_loop": {
-      "type": "CHOICE",
-      "members": [
-        {
-          "type": "SYMBOL",
-          "name": "while_expr"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "loop_expr"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "break_expr"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "continue_expr"
-        }
-      ]
-    },
-    "while_expr": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "while"
-        },
-        {
-          "type": "FIELD",
-          "name": "condition",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_value_expr"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "do"
-        },
-        {
-          "type": "FIELD",
-          "name": "body",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_closed_expr"
-          }
-        }
-      ]
-    },
-    "loop_expr": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "loop"
-        },
-        {
-          "type": "FIELD",
-          "name": "body",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_closed_expr"
-          }
-        }
-      ]
-    },
-    "break_expr": {
-      "type": "STRING",
-      "value": "break"
-    },
-    "continue_expr": {
-      "type": "STRING",
-      "value": "continue"
-    },
-    "_assign_expr": {
-      "type": "CHOICE",
-      "members": [
-        {
-          "type": "SYMBOL",
-          "name": "_or_expr"
-        },
-        {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_assign_operation"
-          },
-          "named": true,
-          "value": "assign_expr"
-        }
-      ]
-    },
-    "_assign_operation": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "FIELD",
-          "name": "target",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_assign_expr"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "="
-        },
-        {
-          "type": "FIELD",
-          "name": "value",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_or_expr"
-          }
-        }
-      ]
-    },
-    "_assign_then_open": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "FIELD",
-          "name": "target",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_assign_expr"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "="
-        },
-        {
-          "type": "FIELD",
-          "name": "value",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_open_expr"
-          }
         }
       ]
     },
@@ -2123,14 +1967,6 @@
               {
                 "type": "STRING",
                 "value": "~"
-              },
-              {
-                "type": "STRING",
-                "value": "&"
-              },
-              {
-                "type": "STRING",
-                "value": "*"
               }
             ]
           }
@@ -2340,17 +2176,8 @@
           "type": "FIELD",
           "name": "body",
           "content": {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "_bit_xor_expr"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "_loop"
-              }
-            ]
+            "type": "SYMBOL",
+            "name": "_bit_xor_expr"
           }
         }
       ]
@@ -3346,44 +3173,6 @@
         {
           "type": "SYMBOL",
           "name": "array_type"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "ptr_type"
-        }
-      ]
-    },
-    "ptr_type": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "FIELD",
-          "name": "kind",
-          "content": {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "STRING",
-                "value": "&"
-              },
-              {
-                "type": "STRING",
-                "value": "^"
-              },
-              {
-                "type": "STRING",
-                "value": "*"
-              }
-            ]
-          }
-        },
-        {
-          "type": "FIELD",
-          "name": "target",
-          "content": {
-            "type": "SYMBOL",
-            "name": "type"
-          }
         }
       ]
     },
@@ -4071,31 +3860,6 @@
           "value": "("
         },
         {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "FIELD",
-              "name": "self_kind",
-              "content": {
-                "type": "CHOICE",
-                "members": [
-                  {
-                    "type": "STRING",
-                    "value": "&"
-                  },
-                  {
-                    "type": "STRING",
-                    "value": "*"
-                  }
-                ]
-              }
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        },
-        {
           "type": "FIELD",
           "name": "self",
           "content": {
@@ -4466,26 +4230,6 @@
       {
         "type": "STRING",
         "value": "from"
-      },
-      {
-        "type": "STRING",
-        "value": "while"
-      },
-      {
-        "type": "STRING",
-        "value": "do"
-      },
-      {
-        "type": "STRING",
-        "value": "loop"
-      },
-      {
-        "type": "STRING",
-        "value": "break"
-      },
-      {
-        "type": "STRING",
-        "value": "continue"
       }
     ]
   }

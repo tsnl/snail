@@ -1,17 +1,10 @@
-import math
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
-from contextlib import nullcontext
-from fractions import Fraction
 from pathlib import Path
-from types import SimpleNamespace
-from typing import cast
-from unittest.mock import Mock, patch
 
 from volute import ast, c, dist, mir, parser, source, tir, vocab
 from volute.excepts import InternalError, UserError
@@ -20,7 +13,10 @@ __all__ = ["BackendTests"]
 
 
 CC = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
-HAS_TOOLS = CC is not None and shutil.which("ninja") is not None
+HAS_TOOLS = CC is not None and (
+    Path(dist.resolve_ninja()).is_file()
+    or shutil.which(dist.resolve_ninja()) is not None
+)
 
 #
 # Compiler and integration tests
@@ -28,92 +24,9 @@ HAS_TOOLS = CC is not None and shutil.which("ninja") is not None
 
 
 class BackendTests(unittest.TestCase):
-    def test_browser_runner(self) -> None:
-        loc = parse("struct Main def main() = 0").loc
-        bundle = dist.Bundle(
-            Path("build/main.c"),
-            Path("build/main.h"),
-            Path("build/build.ninja"),
-            Path("build/main.html"),
-        )
-        serve = Mock(side_effect=KeyboardInterrupt)
-        instance = SimpleNamespace(server_port=12345, serve_forever=serve)
-        with (
-            patch.object(
-                dist, "ThreadingHTTPServer", return_value=nullcontext(instance)
-            ) as server,
-            patch.object(dist.webbrowser, "open") as open_browser,
-            patch("builtins.print"),
-        ):
-            self.assertEqual(dist.execute(bundle, loc), 0)
-            server.assert_called_once()
-            open_browser.assert_called_once_with("http://127.0.0.1:12345/main.html")
-            serve.assert_called_once()
-
-    def test_opt_flag_and_browser_emcc(self) -> None:
-        loc = parse("struct Main def main() = 0").loc
-        program = compile_text("struct Main def main() = ()")
-        browser32 = compile_text("struct Main def main() = ()", "wasm32")
-        browser64 = compile_text("struct Main def main() = ()", "wasm64")
-        with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory) / "Main"
-            with patch.object(dist.subprocess, "run") as run_mock:
-                bundle = dist.build(program, out, "native", emit_only=True)
-                run_mock.assert_not_called()
-                self.assertEqual(bundle.entry, out.with_suffix(".c"))
-                self.assertTrue(bundle.c_source.is_file())
-                self.assertTrue(bundle.header.is_file())
-                self.assertTrue(bundle.ninja_file.is_file())
-            ok = SimpleNamespace(returncode=0, stdout="", stderr="")
-            with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
-                native_b = dist.build(program, out, "native", "2", loc, cc="clang")
-                cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
-                self.assertEqual(cmd, ("ninja", "-C", str(out.parent)))
-                ninja = native_b.ninja_file.read_text(encoding="utf-8")
-                self.assertIn("cc = clang", ninja)
-                self.assertIn("-std=c11", ninja)
-                self.assertIn("-O2", ninja)
-                self.assertIn("volute_runtime_core.c", ninja)
-                self.assertIn("volute_runtime_native.c", ninja)
-                self.assertIn("-lm", ninja)
-            with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
-                b32 = dist.build(browser32, out, "browser", "s", loc, cc="emcc")
-                cmd = cast(tuple[str, ...], run_mock.call_args.args[0])
-                self.assertEqual(cmd, ("ninja", "-C", str(out.parent)))
-                ninja = b32.ninja_file.read_text(encoding="utf-8")
-                self.assertIn("cc = emcc", ninja)
-                self.assertIn("-Os", ninja)
-                self.assertIn("-sJSPI=1", ninja)
-                self.assertNotIn("-sMEMORY64=1", ninja)
-                self.assertIn("volute_runtime_browser.c", ninja)
-                self.assertIn("Main.js | Main.wasm", ninja)
-                self.assertEqual(b32.entry, out.with_suffix(".html"))
-                self.assertIn('<script src="Main.js"></script>', b32.entry.read_text())
-            with patch.object(dist.subprocess, "run", return_value=ok) as run_mock:
-                b64 = dist.build(browser64, out, "browser", "z", loc, cc="emcc")
-                ninja = b64.ninja_file.read_text(encoding="utf-8")
-                self.assertIn("-Oz", ninja)
-                self.assertIn("-sMEMORY64=1", ninja)
-            with (
-                patch.object(
-                    dist.subprocess, "run", side_effect=FileNotFoundError("no ninja")
-                ),
-                self.assertRaises(UserError) as raised,
-            ):
-                dist.build(program, out, "native", "s", loc, cc="clang")
-            self.assertEqual(raised.exception.id, "tool-failed")
-            bad = SimpleNamespace(returncode=1, stdout="", stderr="compile error")
-            with (
-                patch.object(dist.subprocess, "run", return_value=bad),
-                self.assertRaises(UserError) as raised,
-            ):
-                dist.build(program, out, "native", "1", loc, cc="clang")
-            self.assertEqual(raised.exception.id, "tool-failed")
-            self.assertIn("compile error", raised.exception.message)
-
     def test_static_calls_and_extern_signatures(self) -> None:
         file = parse(
-            'struct Print extern def print_utf8(text: []UInt8) from "print" struct Main def main() = Print::print_utf8("hello".utf8())'
+            'struct Print extern def print_utf8(text: Text) from "print" struct Main def main() = Print::print_utf8("hello")'
         )
         print_struct, print_impl, main_struct, main_impl = file.definitions
         assert isinstance(print_struct, ast.Struct)
@@ -248,7 +161,7 @@ class BackendTests(unittest.TestCase):
                 "literal-out-of-range",
             ),
             (
-                "struct Main def main() = var x = [1].span(); var y = x[Int32(0)]; ()",
+                "struct Main def main() = var x = [1]; var y = x[Int32(0)]; ()",
                 "type-mismatch",
             ),
             (
@@ -331,10 +244,6 @@ class BackendTests(unittest.TestCase):
                 "type-mismatch",
             ),
             (
-                "struct Main def main() = var a = [1].span(); var b: [1]Int32 = a; ()",
-                "type-mismatch",
-            ),
-            (
                 "trait Tr struct S for<T> impl S: Tr",
                 "unconstrained-type-parameter",
             ),
@@ -367,7 +276,7 @@ class BackendTests(unittest.TestCase):
                 "overlapping-impls",
             ),
             (
-                # Array whose byte size overflows 32-bit linear memory is rejected.
+                # Array whose byte size overflows 64-bit size limit is rejected.
                 "struct Main def main() = var a: Option<[1152921504606846976]Int64> = Option::None; ()",
                 "array-too-long",
             ),
@@ -478,9 +387,9 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, id_)
         # Struct construction propagates inferred type parameters left-to-right.
         compile_text(
-            "enum List<T> | Nil | Cons { head: T, tail: &List<T> } "
-            "struct Pair<T> { left: T, right: List<T> } "
-            "struct Main def main() = var p = Pair { left = 1, right = List::Nil }; ()"
+            "enum Box<T> | Empty | Full { value: T } "
+            "struct Pair<T> { left: T, right: Box<T> } "
+            "struct Main def main() = var p = Pair { left = 1, right = Box::Empty }; ()"
         )
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
@@ -550,11 +459,6 @@ class BackendTests(unittest.TestCase):
                 "struct Main def main() -> Int32 = Int32(Int64(1) << Int64(40) >> Int64(38))",
                 "4",
             ),
-            # A loop goes round in constant stack, however many times.
-            (
-                "struct Main def main() -> Int32 = var n = 0; while n < 1000000 do (n = n + 1); n",
-                "1000000",
-            ),
         )
         for text, expected in cases:
             with self.subTest(text=text):
@@ -570,7 +474,6 @@ class BackendTests(unittest.TestCase):
             enum Maybe<T> | None | Some { value: T }
             struct Main
               def id<T>(x: T) -> T = x
-              def count(xs: []Unit) -> Int32 = Int32(xs.len())
               def payload(m: Maybe<Unit>) -> Int32 =
                 match m with
                   | Maybe::Some { value = () } -> 7
@@ -581,7 +484,7 @@ class BackendTests(unittest.TestCase):
                 var m = Mixed { d = 4, c = w.marker, b = 3, a = w.nothing };
                 var units: [3]Unit = [(), (), ()];
                 var none: [0]Int32 = [];
-                m.sum() * 1000 + Main::count(units.span()) * 100 + Main::payload(Maybe::Some { value = () }) * 10 + Int32(none.len())
+                m.sum() * 1000 + Int32(units.len()) * 100 + Main::payload(Maybe::Some { value = () }) * 10 + Int32(none.len())
             """)
         compiled = compile_text(program)
         self.assertEqual(execute(compiled), "7370")
@@ -589,118 +492,6 @@ class BackendTests(unittest.TestCase):
         self.assertNotIn("main_Wrapped", src)
         self.assertNotIn("main_Marker", src)
         self.assertIn("main_Mixed", src)
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_assignment(self) -> None:
-        declarations = textwrap.dedent("""\
-            struct Point { x: Int32, y: Int32 }
-              def shift(&self, by: Int32) = self.x = self.x + by
-            struct Line { start: Point, end: Point }
-            struct Holder { unit: Unit, count: Int32 }
-            struct Counter
-              def twice(n: Int32) -> Int32 =
-                n = n * 2;
-                n
-            """)
-        cases = {
-            "var n = 1; n = n + 1; n = n * 10; show(n)": "20\n",
-            "show(Counter::twice(21))": "42\n",
-            # Structs are value types; `&p` shares through ARC and `&self` mutates in place.
-            'var p = Point { x = 1, y = 2 }; var copy = p; copy.y = 99; var q = &p; q.y = 9; var _ = p.shift(3); show(fmt("{} {} {}", p.x, p.y, copy.y))': "4 9 99\n",
-            "var l = Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 1 } }; l.end.x = 5; show(l.end.x)": "5\n",
-            # A span writes to the array it views.
-            'var a = [1, 2, 3]; a[0] = 10; var s = a.span(); s[1] = 20; var t = s.subspan(1, 2); t[1] = 30; show(fmt("{} {} {}", a[0], a[1], a[2]))': "10 20 30\n",
-            # Bytes are packed, and stored as such.
-            "var b: [2]UInt8 = [1, 2]; b[1] = 255; show(b[1])": "255\n",
-            # A value of size zero is not stored, but the code that makes it runs.
-            "var h = Holder { unit = (), count = 1 }; h.unit = (); var u = (); u = (); var units = [(), ()]; units[1] = (); show(h.count)": "1\n",
-            # An assignment answers Unit wherever a value may stand.
-            "var n = 0; var m = 1; var _ = if n == 0 then n = 5 else m = 5; show(n * 10 + m)": "51\n",
-            "var n = 0; var _ = match n with | 0 -> (n = 7) | _ -> (); show(n)": "7\n",
-        }
-        for body, expected in cases.items():
-            with self.subTest(body=body):
-                self.assertEqual(run(main_program(body, declarations)), expected)
-        # An index is checked when it writes, as when it reads: a span's
-        # against its own count.
-        for body in (
-            "var a = [1, 2]; a[2] = 0",
-            "var s = [1, 2, 3].span().subspan(0, 2); s[2] = 0",
-            "var none: [0]Int32 = []; none[0] = 1",
-            "var units = [(), ()]; units[2] = ()",
-        ):
-            with (
-                self.subTest(body=body),
-                self.assertRaises(subprocess.CalledProcessError),
-            ):
-                run(main_program(body, declarations))
-        failures = {
-            "3 = 4": "not-assignable",
-            "1 + 1 = 2": "not-assignable",
-            "var a = 1; var b = 2; a = b = 3": "not-assignable",
-            "Counter::twice(1) = 2": "not-assignable",
-            "var p = Point { x = 1, y = 2 }; p.z = 1": "missing-field",
-            "var n = 1; n = true": "type-mismatch",
-            "m = 1": "missing-symbol",
-            'var t = "a"; t[0] = 1': "unsatisfied-bound",
-            "var a = [1]; a[true] = 1": "type-mismatch",
-        }
-        for body, id_ in failures.items():
-            with self.subTest(body=body), self.assertRaises(UserError) as raised:
-                compile_text(main_program(body, declarations))
-            self.assertEqual(raised.exception.id, id_)
-        # Fields are always accessed and set through `self`, never by bare name.
-        for bad in (
-            "struct P { x: Int32 } def reset(self) = x = 0",
-            "struct P { x: Int32 } def get(self) -> Int32 = x",
-        ):
-            with self.subTest(bad=bad), self.assertRaises(UserError) as raised:
-                compile_text(main_program("()", bad))
-            self.assertEqual(raised.exception.id, "missing-symbol")
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_loops(self) -> None:
-        declarations = textwrap.dedent("""\
-            struct Spin
-              def forever() -> Never = loop ()
-            """)
-        cases = {
-            # `while` tests its condition before each round, the first too.
-            "var n = 0; var i = 0; while i < 4 do (n = n + i; i = i + 1); show(n)": "6\n",
-            "var n = 1; while false do (n = 2); show(n)": "1\n",
-            # `continue` goes round again, and a `while` tests its condition first.
-            "var n = 0; var i = 0; while i < 10 do (i = i + 1; if i % 2 == 0 then continue else n = n + i); show(n)": "25\n",
-            # `loop` goes round until a `break`, which leaves the innermost loop.
-            "var i = 0; loop (i = i + 1; if i == 5 then break else ()); show(i)": "5\n",
-            "var pairs = 0; var i = 0; while i < 3 do (var j = 0; loop (if j == i then break else (pairs = pairs + 1; j = j + 1)); i = i + 1); show(pairs)": "3\n",
-            # A loop answers Unit wherever a value may stand.
-            "var n = 0; var _ = if n == 0 then loop (n = 1; break) else (); show(n)": "1\n",
-            "var n = 3; var _ = match n with | 3 -> while n > 0 do (n = n - 1) | _ -> (); show(n)": "0\n",
-            # `break` and `continue` are Never, which stands for any type.
-            "var total = 0; var i = 0; loop (var x = if i < 3 then i * 10 else break; total = total + x; i = i + 1); show(total)": "30\n",
-            "var xs = [1, 2, 3]; var i: USize = 0; var total = 0; loop (var v = match i with | 3 -> break | _ -> xs[i]; total = total + v; i = i + 1); show(total)": "6\n",
-            "var n = 0; var i = 0; while i < 5 do (i = i + 1; var odd = if i % 2 == 0 then continue else i; n = n + odd); show(n)": "9\n",
-            "var i = 0; loop (i = i + 1; if i < 3 then continue else break); show(i)": "3\n",
-            # A `loop` that no `break` leaves is Never, and so is a call to a
-            # method that answers it.
-            "var x: Int32 = if false then Spin::forever() else 5; show(x)": "5\n",
-        }
-        for body, expected in cases.items():
-            with self.subTest(body=body):
-                self.assertEqual(run(main_program(body, declarations)), expected)
-        failures = {
-            "break": "outside-loop",
-            "continue": "outside-loop",
-            "while 1 do ()": "type-mismatch",
-            "loop (1)": "type-mismatch",
-            "var n: Never = 1; ()": "type-mismatch",
-            # A `loop` that a `break` leaves answers Unit.
-            "var n: Never = loop (break); ()": "type-mismatch",
-        }
-        for body, id_ in failures.items():
-            with self.subTest(body=body), self.assertRaises(UserError) as raised:
-                compile_text(main_program(body, declarations))
-            self.assertEqual(raised.exception.id, id_)
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_equality_and_derive(self) -> None:
@@ -717,11 +508,6 @@ class BackendTests(unittest.TestCase):
               | Empty
 
             derive(PartialEq, Eq)
-            enum List<T>
-              | Nil
-              | Cons { head: T, tail: &List<T> }
-
-            derive(PartialEq, Eq)
             struct Pair<A, B>
             { left: A
             , right: B }
@@ -731,50 +517,18 @@ class BackendTests(unittest.TestCase):
               def bit(b: Bool, place: Int32) -> Int32 = if b then place else 0
               def main() -> Int32 =
                 var p = Point { x = 1, y = 2 };
-                var l = List::Cons { head = 1, tail = &List::Cons { head = 2, tail = &List<Int32>::Nil } };
                 Main::bit(p == Point { y = 2, x = 1 }, 1)
                   + Main::bit(p != Point { x = 1, y = 3 }, 2)
                   + Main::bit(Shape::Circle { center = p, radius = 1.5 } == Shape::Circle { radius = 1.5, center = p }, 4)
                   + Main::bit(Shape::Circle { center = p, radius = 1.5 } == Shape::Square { corner = p, side = 1 }, 8)
-                  + Main::bit(l == List::Cons { head = 1, tail = &List::Cons { head = 2, tail = &List::Nil } }, 16)
-                  + Main::bit(l == List::Cons { head = 1, tail = &List::Nil }, 32)
                   + Main::bit("héllo" == "héllo", 64)
                   + Main::bit("a" != "b", 128)
-                  + Main::bit([1, 2, 3].span() == [1, 2, 3].span(), 256)
                   + Main::bit(Main::same(Pair { left = p, right = "x" }, Pair { left = p, right = "x" }), 512)
                   + Main::bit(() == (), 1024)
                   + Main::bit(Shape::Empty == Shape::Empty, 2048)
             """)
-        # Each comparison that holds sets its bit; the 8 and 32 ones must not.
-        self.assertEqual(execute(compile_text(program)), "4055")
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_span_index_is_checked(self) -> None:
-        program = "struct Main def main() -> Int32 = var a = [1].span(); a[1]"
-        with self.assertRaises(subprocess.CalledProcessError):
-            execute(compile_text(program))
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_subspans(self) -> None:
-        prefix = "struct Main def main() -> Int32 = var a = [1, 2, 3, 4, 5].span(); "
-        cases = (
-            (
-                "var b = a.subspan(1, 3); b[0] * 100 + b[2] * 10 + Int32(b.len())",
-                "243",
-            ),
-            ("var b = a.subspan(1, 3).subspan(2, 1); b[0]", "4"),
-            ("Int32(a.subspan(5, 0).len())", "0"),
-            ("var b = a.subspan(0, 5); if b == a then 1 else 0", "1"),
-        )
-        for main, expected in cases:
-            with self.subTest(main=main):
-                self.assertEqual(execute(compile_text(prefix + main)), expected)
-        for main in ("a.subspan(1, 3)[3]", "a.subspan(6, 0)[0]", "a.subspan(2, 4)[0]"):
-            with (
-                self.subTest(main=main),
-                self.assertRaises(subprocess.CalledProcessError),
-            ):
-                execute(compile_text(prefix + main))
+        # Each comparison that holds sets its bit; the 8 one must not.
+        self.assertEqual(execute(compile_text(program)), "3783")
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_records_arrays_and_specializations(self) -> None:
@@ -784,23 +538,15 @@ class BackendTests(unittest.TestCase):
                 "8",
             ),
             (
-                "struct Main def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = var a = [4, 8, 15].span(); a[2] + Int32(a.len())",
-                "18",
-            ),
-            (
-                "struct Main def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = Int32([4, 8].len())",
+                "struct Main def main() -> Int32 = Int32([4, 8].len())",
                 "2",
             ),
             (
-                "struct Main def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = Main::first([7, 9].span())",
-                "7",
-            ),
-            (
-                "struct Main def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = var a: [0]Int32 = []; Int32(a.len())",
+                "struct Main def main() -> Int32 = var a: [0]Int32 = []; Int32(a.len())",
                 "0",
             ),
             (
-                'struct Main def first(xs: []Int32) -> Int32 = xs[0] def main() -> Int32 = Int32("héllo".utf8().len())',
+                'struct Main def main() -> Int32 = Int32("héllo".len())',
                 "6",
             ),
             (
@@ -881,14 +627,6 @@ class BackendTests(unittest.TestCase):
                   | Color::Green -> (2 | 8)
                   | Color::Rgb { r, g = 0, b } -> r + b
                   | Color::Rgb { r, g } -> r * g
-            enum List<T>
-              | Empty
-              | Cons { head: T, tail: &List<T> }
-
-              def length(self) -> Int32 =
-                match self with
-                  | List::Empty -> 0
-                  | List::Cons { tail } -> 1 + tail.length()
             struct Point { x: Int32, y: Int32 }
             struct Main
               def at(p: Point) -> Int32 =
@@ -898,11 +636,6 @@ class BackendTests(unittest.TestCase):
                   | _ -> -1
             """)
         cases = (
-            (
-                "List::Cons { head = 1, tail = &List::Cons { head = 2, tail = &List<Int32>::Empty } }.length()",
-                "2",
-            ),
-            ("var empty: List<Bool> = List::Empty; empty.length()", "0"),
             ("Color::Red.score()", "1"),
             ("Color::Green.score()", "10"),
             ("Color::Rgb { r = 2, g = 0, b = 5 }.score()", "7"),
@@ -996,12 +729,10 @@ class BackendTests(unittest.TestCase):
                 load_program(
                     {
                         "app/main.volute": """\
-                            import { prelude.heap { Heap } }
+                            import { prelude.core { Panic } }
                             struct Main
                               def main() -> Int32 =
-                                var p = Heap::alloc(8, 8, 0);
-                                Heap::free(p);
-                                1
+                                if false then Panic::trap() else 1
                             """,
                     }
                 )
@@ -1084,199 +815,12 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(raised.exception.loc.span.beg.line, 2)
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_floats_are_formatted_in_volute(self) -> None:
-        program = textwrap.dedent("""\
-            import { prelude.heap { Ptr } }
-
-            struct Bits
-              def f64(bits: UInt64) -> Float64 =
-                var b = bits;
-                *(Ptr::from_addr<Float64>((&b).raw().addr()))
-
-              def f32(bits: UInt32) -> Float32 =
-                var b = bits;
-                *(Ptr::from_addr<Float32>((&b).raw().addr()))
-
-            struct Print
-              extern def print(text: Text) from "volute_runtime__print_utf8"
-
-            struct Main
-              def next(state: UInt64) noa -> UInt64 =
-                state * 6364136223846793005 + 1442695040888963407
-
-              def main() =
-                var i: Int32 = 0;
-                var state: UInt64 = 88172645463325252;
-                while i < 1500 do
-                ( Print::print(fmt("{}\\n", Bits::f64(state)));
-                  state = Main::next(state);
-                  i = i + 1 );
-                i = 0;
-                state = 1234567890123456789;
-                while i < 1500 do
-                ( Print::print(fmt("{}\\n", Bits::f32(UInt32(state >> 32))));
-                  state = Main::next(state);
-                  i = i + 1 );
-                i = 0;
-                while i < 1500 do
-                ( var wide = Float64(i) / 1000.0;
-                  var narrow = Float32(i) / 1000.0;
-                  Print::print(fmt("{} {} {}\\n", wide, narrow, Float64(i) / -7.0));
-                  i = i + 1 );
-                var e64: UInt64 = 0;
-                while e64 < 2047 do
-                ( var bits = e64 << 52;
-                  var above = Bits::f64(bits + 1);
-                  var last = Bits::f64(bits + 4503599627370495);
-                  Print::print(fmt("{} {} {}\\n", Bits::f64(bits), above, last));
-                  e64 = e64 + 9 );
-                var e32: UInt32 = 0;
-                while e32 < 255 do
-                ( var bits = e32 << 23;
-                  var above = Bits::f32(bits + 1);
-                  var last = Bits::f32(bits + 8388607);
-                  Print::print(fmt("{} {} {}\\n", Bits::f32(bits), above, last));
-                  e32 = e32 + 1 );
-                var tiny: UInt64 = 1;
-                while tiny < 200 do
-                ( var narrow = Bits::f32(UInt32(tiny));
-                  Print::print(fmt("{} {}\\n", Bits::f64(tiny), narrow));
-                  tiny = tiny + 1 );
-                i = 1;
-                while i < 1200 do
-                ( var large = Float32(i) * 1e18;
-                  var small = Float32(i) * 1e-9;
-                  Print::print(
-                    fmt("{} {} {} {}\\n", Float64(i) * 1e18, Float64(i) * 1e-9, large, small)
-                  );
-                  i = i + 1 )
-            """)
-
-        def narrow(value: float) -> float:
-            return struct.unpack("<f", struct.pack("<f", value))[0]
-
-        def of_bits(bits: int, kind: str) -> float:
-            stored = bits.to_bytes(8 if kind == "<d" else 4, "little")
-            return cast(float, struct.unpack(kind, stored)[0])
-
-        expected: list[str] = []
-        state = 88172645463325252
-        for _ in range(1500):
-            expected.append(spell_float(of_bits(state, "<d"), 53))
-            state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
-        state = 1234567890123456789
-        for _ in range(1500):
-            expected.append(spell_float(of_bits(state >> 32, "<f"), 24))
-            state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
-        for i in range(1500):
-            expected.append(spell_float(i / 1000.0, 53))
-            expected.append(spell_float(narrow(narrow(i) / narrow(1000.0)), 24))
-            expected.append(spell_float(i / -7.0, 53))
-        for e in range(0, 2047, 9):
-            for bits in ((e << 52), (e << 52) + 1, (e << 52) + 4503599627370495):
-                expected.append(spell_float(of_bits(bits, "<d"), 53))
-        for e in range(255):
-            for bits in ((e << 23), (e << 23) + 1, (e << 23) + 8388607):
-                expected.append(spell_float(of_bits(bits, "<f"), 24))
-        for bits in range(1, 200):
-            expected.append(spell_float(of_bits(bits, "<d"), 53))
-            expected.append(spell_float(of_bits(bits, "<f"), 24))
-        for i in range(1, 1200):
-            expected.append(spell_float(i * 1e18, 53))
-            expected.append(spell_float(i * 1e-9, 53))
-            expected.append(spell_float(narrow(narrow(i) * narrow(1e18)), 24))
-            expected.append(spell_float(narrow(narrow(i) * narrow(1e-9)), 24))
-        self.assertEqual(run(program).split(), expected)
-
-        # How JavaScript spells boundary values, which the reference agrees with.
-        cases = {
-            "1e21": "1e+21",
-            "999999999999999900000.0": "999999999999999900000",
-            "123456789012345680000.0": "123456789012345680000",
-            "1e-7": "1e-7",
-            "0.000001": "0.000001",
-            "2.5e-5": "0.000025",
-            "123456.789": "123456.789",
-            "100.0": "100",
-            "0.1 + 0.2": "0.30000000000000004",
-            "5e-324": "5e-324",
-            "1.7976931348623157e308": "1.7976931348623157e+308",
-            "-1.5e300": "-1.5e+300",
-            "0.0": "0",
-            "-0.0": "0",
-            "0.0 / 0.0": "NaN",
-            "1.0 / 0.0": "Infinity",
-            "-1.0 / 0.0": "-Infinity",
-            "(var f: Float32 = 0.1; f)": "0.1",
-            "(var f: Float32 = 16777217.0; f)": "16777216",
-            "(var f: Float32 = 3.4028235e38; f)": "3.4028235e+38",
-            "(var f: Float32 = 1e-45; f)": "1e-45",
-            "(var f: Float32 = 0.000244140625; f)": "0.00024414062",
-            "(var f: Float32 = 0.0; f / f)": "NaN",
-            "(var f: Float32 = -0.0; f)": "0",
-        }
-        body = ";\n".join(f"show({case})" for case in cases)
-        answers = "".join(f"{answer}\n" for answer in cases.values())
-        self.assertEqual(run(main_program(body)), answers)
-        self.assertEqual(spell_float(0.1 + 0.2, 53), "0.30000000000000004")
-        self.assertEqual(spell_float(narrow(0.000244140625), 24), "0.00024414062")
-        self.assertEqual(spell_float(1e21, 53), "1e+21")
-
-        # No number's text comes from the host, and a program that prints no
-        # float does not carry the powers of ten, of which `10^0` is `2^127`.
-        src = c.emit(compile_text(main_program(body))).source
-        power_zero = ", ".join(["0"] * 15 + ["128"])
-        self.assertNotIn("volute_runtime__format", src)
-        self.assertIn(power_zero, src)
-        without = c.emit(compile_text(main_program("show(1)"))).source
-        self.assertNotIn(power_zero, without)
-        self.assertLess(len(without), len(src) - 9872)
-
-        # Every entry of `prelude.powers` is `10^e` scaled into `[2^127, 2^128)`.
-        powers = parser.prelude()["prelude.powers"]
-        powers_impl = next(
-            d
-            for d in powers.definitions
-            if isinstance(d, ast.Impl)
-            and isinstance(d.type, ast.IdType)
-            and d.type.name == "Powers"
-        )
-        index_expr = powers_impl.defs[0].body
-        assert isinstance(index_expr, ast.IndexExpr)
-        assert isinstance(index_expr.receiver, ast.ArrayExpr)
-        found: list[int] = []
-        for entry in index_expr.receiver.elements:
-            assert isinstance(entry, ast.StructExpr)
-            low_node = next(f.value for f in entry.fields if f.name == "low")
-            high_node = next(f.value for f in entry.fields if f.name == "high")
-            assert (
-                isinstance(low_node, ast.LiteralExpr)
-                and isinstance(low_node.value, int)
-                and isinstance(high_node, ast.LiteralExpr)
-                and isinstance(high_node.value, int)
-            )
-            found.append(low_node.value + (high_node.value << 64))
-
-        def ten(e: int) -> int:
-            exact = Fraction(10) ** e
-            log2 = exact.numerator.bit_length() - exact.denominator.bit_length()
-            log2 -= Fraction(2) ** log2 > exact
-            return math.ceil(exact * Fraction(2) ** (127 - log2))
-
-        self.assertEqual(found, [ten(e) for e in range(-292, 325)])
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_constant_array_lowering(self) -> None:
         declarations = textwrap.dedent("""\
             struct Pair { a: UInt16, b: Int64 }
             enum Tag
               | One { n: Int32 }
               | Two { x: Int32, y: Int32 }
-            struct Marker
-            struct Side
-              def bump(count: *Int32) -> Marker =
-                *count = *count + 1;
-                Marker {}
             """)
         body = textwrap.dedent("""\
             var i: USize = 1;
@@ -1286,14 +830,9 @@ class BackendTests(unittest.TestCase):
               | Tag::One { n } -> n
               | Tag::Two { x, y } -> x + y;
             var zeros: [16]UInt8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-            zeros[3] = 9;
-            var hits: Int32 = 0;
-            var _ = [Side::bump((&hits).raw()), Side::bump((&hits).raw())][0];
-            show(fmt("{} {} {} {} {}", p.a, p.b, sum, zeros[3] + zeros[0], hits))
+            show(fmt("{} {} {} {}", p.a, p.b, sum, zeros[3] + zeros[0]))
             """)
-        self.assertEqual(
-            run(main_program(body, declarations)), "42 999999999999 9 9 2\n"
-        )
+        self.assertEqual(run(main_program(body, declarations)), "42 999999999999 9 0\n")
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_fmt(self) -> None:
@@ -1325,14 +864,14 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(
             run(program),
             "n=-7 255 18446744073709551615 16 true 2.5 (1, -2){}\néü(1, -2)!\n"
-            "0.1 16777216 0.33333334 -Infinity 0.10000000149011612\n",
+            "0.1 1.677722e+07 0.3333333 -Infinity 0.100000001490116\n",
         )
         cases = {
             # Braces, no values, one value alone, a trailing comma, a receiver.
             'Print::print(fmt("{{}} and {{{}}}\\n", 1,))': "{} and {1}\n",
             'Print::print(fmt("plain\\n"))': "plain\n",
             'Print::print(fmt("{}", "alone\\n"))': "alone\n",
-            'show(fmt("a{}", 12).utf8().len())': "3\n",
+            'show(fmt("a{}", 12).len())': "3\n",
             # Values are evaluated once each, left to right.
             'var one = fmt("{}", 1); show(fmt("{}{}{}", one, fmt("<{}>", one), one))': "1<1>1\n",
         }
@@ -1424,8 +963,6 @@ class BackendTests(unittest.TestCase):
     def test_bindings_stay_apart(self) -> None:
         # Expressions that start at one place bind locals of one name.
         cases = {
-            "var s = [[1, 2].span(), [3, 4].span()].span(); show(s[1][0])": "3\n",
-            "var s = [1, 2, 3, 4].span(); show(s.subspan(1, 3).subspan(1, 2)[0])": "3\n",
             'Print::print("a".concat("b").concat("c\\n"))': "abc\n",
         }
         for body, expected in cases.items():
@@ -1684,9 +1221,9 @@ class BackendTests(unittest.TestCase):
                     parsed = parser.Parser().parse_program(path, examples)
                     program = mir.lower(tir.elaborate(parsed, "Main"))
                     output = Path(directory) / path.stem
-                    bundle = dist.build(program, output, "native")
+                    entry_bin = dist.build(program, output)
                     result = subprocess.run(
-                        (str(bundle.entry),),
+                        (str(entry_bin),),
                         capture_output=True,
                         text=True,
                         check=True,
@@ -1696,12 +1233,12 @@ class BackendTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_utf8_runtime_bundles_and_cli(self) -> None:
-        text = 'struct Main def main() = Print::print_utf8("héllo 🌍\\n".utf8()); Print::print_utf8("done".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
+        text = 'struct Main def main() = Print::print_utf8("héllo 🌍\\n"); Print::print_utf8("done") struct Print extern def print_utf8(text: Text) from "volute_runtime__print_utf8"'
         program = compile_text(text)
         with tempfile.TemporaryDirectory() as directory:
-            bundle = dist.build(program, Path(directory) / "native", "native")
+            entry_bin = dist.build(program, Path(directory) / "native")
             result = subprocess.run(
-                (str(bundle.entry),), capture_output=True, text=True, check=True
+                (str(entry_bin),), capture_output=True, text=True, check=True
             )
             self.assertEqual(result.stdout, "héllo 🌍\ndone")
             self.assertEqual(result.stderr, "")
@@ -1714,8 +1251,6 @@ class BackendTests(unittest.TestCase):
                     "volute.cli",
                     "build",
                     str(path),
-                    "--target",
-                    "native",
                 ),
                 capture_output=True,
                 text=True,
@@ -1731,7 +1266,7 @@ class BackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hello.volute"
             path.write_text(
-                'struct Main def main() = Print::print_utf8("hello".utf8()) struct Print extern def print_utf8(text: []UInt8) from "volute_runtime__print_utf8"'
+                'struct Main def main() = Print::print_utf8("hello") struct Print extern def print_utf8(text: Text) from "volute_runtime__print_utf8"'
             )
             command = [sys.executable, "-m", "volute.cli", "run", str(path)]
             result = subprocess.run(
@@ -1746,90 +1281,8 @@ class BackendTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_pointers_arc_and_leaks(self) -> None:
-        declarations = textwrap.dedent("""\
-            struct Point { x: Int32, y: Int32 }
-              def shift(&self, dx: Int32) = self.x = self.x + dx
-              def double_y(&self) = self.y = self.y * 2
-              def sum(self) -> Int32 = self.x + self.y
-            struct Boxed { arr: [3]Int32, tag: Int32 }
-            struct Node { value: Int32, next: Option<&Node> }
-            struct Helpers
-              def make_point(x: Int32, y: Int32) -> &Point =
-                var p = Point { x = x, y = y };
-                &p
-              def box_param(n: Int32) -> &Int32 = &n
-              def field_ref() -> &Int32 =
-                var p = Point { x = 11, y = 22 };
-                &p.y
-              def array_elem_ref() -> &Int32 =
-                var b = Boxed { arr = [10, 20, 30], tag = 7 };
-                &b.arr[1]
-              def array_span() -> []Int32 =
-                var b = Boxed { arr = [4, 5, 6], tag = 1 };
-                b.arr.span()
-              def weak_value(w: ^Int32) -> Int32 =
-                match w.upgrade() with
-                | Option::Some { value } -> *value
-                | Option::None -> -1
-            """)
-        cases = {
-            # Local heap promotion & deref assignment.
-            'var p = Helpers::make_point(3, 4); p.shift(2); p.double_y(); show(fmt("{} {} {}", p.x, p.y, p.sum()))': "5 8 13\n",
-            "var n = Helpers::box_param(7); *n = *n + 5; show(*n)": "12\n",
-            # Interior pointers keep the root allocation alive after it leaves scope.
-            "var y = Helpers::field_ref(); *y = *y + 1; show(*y)": "23\n",
-            "var e = Helpers::array_elem_ref(); show(*e)": "20\n",
-            # Escaping span over a struct's array field retains the struct allocation.
-            "var s = Helpers::array_span(); s[2] = 60; show(s[0] + s[1] + s[2])": "69\n",
-            # Weak pointer upgrades to Some while strong ref lives, and None once dropped.
-            'var alive = &42; var w = alive.downgrade(); var before = Helpers::weak_value(w); alive = &99; var after = Helpers::weak_value(w); show(fmt("{} {}", before, after))': "42 -1\n",
-            # Interior weak pointer tracks the root allocation's lifetime.
-            'var p = &Point { x = 1, y = 77 }; var wy = (&p.y).downgrade(); var a = Helpers::weak_value(wy); p = &Point { x = 0, y = 0 }; var b = Helpers::weak_value(wy); show(fmt("{} {}", a, b))': "77 -1\n",
-            # Raw C pointers: `.raw()`, `.offset()`, `.addr()`, deref read/write, equality.
-            'var a = [10, 20, 30]; var s = a.span(); var r = s.raw(); var r2 = r.offset(2); *r2 = 99; show(fmt("{} {} {}", *r, a[2], r.offset(2) == r2))': "10 99 true\n",
-            # Reassigning a linked node (`head = next`) drops old head without UAF.
-            "var head = &Node { value = 1, next = Option::Some { value = &Node { value = 2, next = Option::None } } }; head = (match head.next with | Option::Some { value } -> value | Option::None -> head); show(head.value)": "2\n",
-            # Text is immutable: `.len()` / `.byte(i)` read without copying, `.utf8()` returns a mutable copy.
-            'var s = "abc"; var b = s.utf8(); b[0] = 65; show(fmt("{} {} {} {}", s, s.len(), s.byte(0), b[0]))': "abc 3 97 65\n",
-            # Loop allocating and freeing ARC boxes + early break leaks nothing.
-            "var i = 0; var total = 0; loop (var p = &Point { x = i, y = i * 2 }; total = total + p.x; i = i + 1; if i == 500 then break else ()); show(total)": "124750\n",
-        }
-        for body, expected in cases.items():
-            with self.subTest(body=body):
-                self.assertEqual(run(main_program(body, declarations)), expected)
-        # Direct recursive value types have infinite size.
-        for bad in (
-            "struct Loop { next: Loop } struct Main def main() = var p: Option<Loop> = Option::None; ()",
-            "enum Bad | End | More { rest: Bad } struct Main def main() = var b = Bad::End; ()",
-        ):
-            with self.subTest(bad=bad), self.assertRaises(UserError) as raised:
-                compile_text(bad)
-            self.assertEqual(raised.exception.id, "infinite-size")
-        # Weak pointer cannot be dereferenced directly without `.upgrade()`.
-        with self.assertRaises(UserError) as raised:
-            compile_text(
-                main_program(
-                    "var p = &1; var w = p.downgrade(); show(*w)", declarations
-                )
-            )
-        self.assertEqual(raised.exception.id, "undefined-operator")
-        # Reference cycles are reported to stderr on program exit.
-        cycle = textwrap.dedent("""\
-            var a = &Node { value = 1, next = Option::None };
-            var b = &Node { value = 2, next = Option::Some { value = a } };
-            a.next = Option::Some { value = b };
-            show(a.value)
-            """)
-        stdout, stderr = run_both(main_program(cycle, declarations))
-        self.assertEqual(stdout, "1\n")
-        self.assertIn("leak:", stderr)
-        self.assertIn("main.Node", stderr)
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_noa_and_alignment(self) -> None:
-        # `noa` functions can call `noa` methods, inspect text/spans/weak pointers,
-        # and take interior addresses of already-heap-backed `&T`.
+    def test_noa(self) -> None:
+        # `noa` functions can call `noa` methods and inspect text without allocating.
         declarations = textwrap.dedent("""\
             trait Metric =
               def weight(self) noa -> Int32
@@ -1837,38 +1290,26 @@ class BackendTests(unittest.TestCase):
               def score(self) -> Int32
             struct Pt { x: Int32, y: Int32 }
               def add(self, n: Int32) noa -> Int32 = self.x + self.y + n
-              def y_ref(p: &Pt) noa -> &Int32 = &p.y
-              def bump(p: &Pt) noa -> Int32 =
-                var w = p.downgrade();
-                match w.upgrade() with
-                  | Option::Some { value } -> *Pt::y_ref(value)
-                  | Option::None -> 0
-              def scan(xs: []Int32, t: Text) noa -> Int32 =
-                var sub = xs.subspan(1, 2);
+              def scan(t: Text) noa -> Int32 =
                 var same = if t == "hi" then 1 else 0;
-                sub[0] + sub[1] + Int32(t.len()) + Int32(t.byte(0)) + same
+                Int32(t.len()) + Int32(t.byte(0)) + same
             impl Pt: Metric =
               def weight(self) noa -> Int32 = self.x + self.y
             impl Pt: Open =
               # A `noa` impl satisfies a non-`noa` trait method.
               def score(self) noa -> Int32 = self.x * self.y
             struct Alloc
-              def box(n: Int32) -> &Int32 = &n
+              def format_num(n: Int32) -> Text = fmt("{}", n)
             """)
         body = (
-            "var p = &Pt { x = 3, y = 4 }; "
-            "var xs = [10, 20, 30].span(); "
-            'show(p.add(1) + Pt::bump(p) + Pt::scan(xs, "hi") + p.weight() + p.score())'
+            "var p = Pt { x = 3, y = 4 }; "
+            'show(p.add(1) + Pt::scan("hi") + p.weight() + p.score())'
         )
-        # 8 + 4 + (20 + 30 + 2 + 104 + 1) + 7 + 12 = 188
-        self.assertEqual(run(main_program(body, declarations)), "188\n")
-        # `noa` rejects allocating calls, local promotion, heap literals, `.span()`, `fmt`,
-        # `Heap::alloc`, and non-`noa` trait implementations of `noa` trait methods.
+        # 8 + (2 + 104 + 1) + 7 + 12 = 134
+        self.assertEqual(run(main_program(body, declarations)), "134\n")
+        # `noa` rejects allocating calls, `fmt`, and non-`noa` impls of `noa` trait methods.
         failures = {
-            "struct Bad def f() noa -> &Int32 = Alloc::box(1)": "noa-violation",
-            "struct Bad def f() noa -> &Int32 = var x = 1; &x": "noa-violation",
-            "struct Bad def f() noa -> &Int32 = &42": "noa-violation",
-            "struct Bad def f() noa -> []Int32 = [1, 2].span()": "noa-violation",
+            "struct Bad def f() noa -> Text = Alloc::format_num(1)": "noa-violation",
             'struct Bad def f() noa -> Text = fmt("x={}", 1)': "noa-violation",
             "struct Bad def f(self) -> Int32 = 1 impl Bad: Metric = def weight(self) -> Int32 = 1": "signature-mismatch",
         }
@@ -1876,407 +1317,6 @@ class BackendTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(UserError) as raised:
                 compile_text(main_program("()", declarations + "\n" + bad))
             self.assertEqual(raised.exception.id, id_)
-        # Direct call to `Heap::alloc` is forbidden in `noa` even though `Heap::alloc` itself is `noa`.
-        with self.assertRaises(UserError) as raised:
-            compile_text(
-                textwrap.dedent("""\
-                    import { prelude.heap { Heap } }
-                    struct Main
-                      def bad() noa -> USize = Heap::alloc(16, 8, 0)
-                      def main() -> Int32 = Int32(Main::bad())
-                    """)
-            )
-        self.assertEqual(raised.exception.id, "noa-violation")
-        # Power-of-two alignment in `Heap::alloc` and `Arc::alloc` (including `align > 16`)
-        # preserves alignment and frees cleanly with zero leaks.
-        aligned = textwrap.dedent("""\
-            import {
-              prelude.heap { Heap }
-              prelude.arc { Arc }
-            }
-            struct Main
-              def check(ptr: USize, align: USize) noa -> Int32 =
-                if (ptr & (align - 1)) == 0 then 1 else 0
-              def main() -> Int32 =
-                var p1 = Heap::alloc(8, 8, 0);
-                var p2 = Heap::alloc(16, 16, 0);
-                var p3 = Heap::alloc(32, 64, 0);
-                var p4 = Heap::alloc(48, 256, 0);
-                var a1 = Arc::alloc(16, 32, 0, 0);
-                var a2 = Arc::alloc(48, 256, 0, 0);
-                var ok = Main::check(p1, 8)
-                  + Main::check(p2, 16)
-                  + Main::check(p3, 64)
-                  + Main::check(p4, 256)
-                  + Main::check(Arc::payload(a1), 32)
-                  + Main::check(Arc::payload(a2), 256);
-                Arc::release_strong(a1);
-                Arc::release_strong(a2);
-                Heap::free(p2);
-                Heap::free(p3);
-                Heap::free(p4);
-                var p5 = Heap::alloc(24, 128, 0);
-                var ok2 = ok + Main::check(p5, 128);
-                Heap::free(p1);
-                Heap::free(p5);
-                ok2
-            """)
-        self.assertEqual(execute(compile_text(aligned)), "7")
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_places_and_raw_self(self) -> None:
-        declarations = textwrap.dedent("""\
-            struct Point { x: Int32, y: Int32 }
-              def shift(&self, dx: Int32) = self.x = self.x + dx
-              def move_raw(*self, dx: Int32, dy: Int32) noa =
-                self.x = self.x + dx;
-                self.y = self.y + dy
-              def move_and_sum(*self, dx: Int32, dy: Int32) -> Int32 =
-                self.x = self.x + dx;
-                self.y = self.y + dy;
-                self.x + self.y
-            struct Line { start: Point, end: Point }
-            struct Marker
-              def touch(*self) -> Int32 = 42
-            struct Boxed { arr: [2]Point }
-            struct Node { value: Int32, next: Option<&Node> }
-            trait Inc =
-              def inc(*self)
-              def inc_twice(*self) =
-                self.inc();
-                self.inc()
-            impl Int32: Inc =
-              def inc(*self) = *self = *self + 1
-            impl Point: Inc =
-              def inc(*self) =
-                self.x = self.x + 1;
-                self.y = self.y + 1
-            struct Helpers
-              def make_val(x: Int32, y: Int32) -> Point = Point { x = x, y = y }
-              def make_ptr(x: Int32, y: Int32) -> &Point = &Point { x = x, y = y }
-              def make_arr() -> [2]Int32 = [10, 20]
-              def noa_shift(x: Int32, y: Int32) noa -> Int32 =
-                var p = Point { x = x, y = y };
-                p.move_raw(3, 4);
-                p.x + p.y
-              def bump_param(n: Int32) -> Int32 =
-                n.inc();
-                n
-              def twice<T: Inc>(x: T) -> T =
-                x.inc_twice();
-                x
-              def twice_raw<T: Inc>(x: *T) = x.inc_twice()
-            """)
-        cases = {
-            # Parenthesized places and computed pointer/span places.
-            'var n = 1; (n) = 10; var p = &2; (*p) = 20; var pt = Point { x = 1, y = 2 }; (pt.x) = 30; var a = [1, 2]; ((a)[0]) = 40; show(fmt("{} {} {} {}", n, *p, pt.x, a[0]))': "10 20 30 40\n",
-            'var p1 = &Point { x = 1, y = 2 }; var p2 = &Point { x = 3, y = 4 }; (if false then p1 else p2).x = 99; show(fmt("{} {}", p1.x, p2.x))': "1 99\n",
-            'var a = [1, 2, 3]; a.span()[1] = 22; var s = a.span(); s.subspan(1, 2)[1] = 33; show(fmt("{} {} {}", a[0], a[1], a[2]))': "1 22 33\n",
-            # Rvalue field and array reads still work (and drop temporaries cleanly).
-            "show(Point { x = 10, y = 20 }.y)": "20\n",
-            "show(Helpers::make_val(3, 4).x)": "3\n",
-            "show([10, 20, 30][2])": "30\n",
-            "show(Helpers::make_arr()[1])": "20\n",
-            "show((if true then Point { x = 1, y = 2 } else Point { x = 3, y = 4 }).x)": "1\n",
-            "show(Node { value = 7, next = Option::Some { value = &Node { value = 8, next = Option::None } } }.value)": "7\n",
-            "show(*([&10, &20][1]))": "20\n",
-            # `*self` mutates locals, fields, arrays, spans, `&T`, temporary `&T`, and `*T`.
-            'var p = Point { x = 1, y = 2 }; p.move_raw(3, 4); show(fmt("{} {}", p.x, p.y))': "4 6\n",
-            'var l = Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; l.end.move_raw(5, 6); show(fmt("{} {}", l.end.x, l.end.y))': "6 8\n",
-            'var b = Boxed { arr = [Point { x = 1, y = 2 }, Point { x = 3, y = 4 }] }; b.arr[1].move_raw(10, 20); show(fmt("{} {}", b.arr[1].x, b.arr[1].y))': "13 24\n",
-            'var a = [Point { x = 1, y = 2 }]; var s = a.span(); s[0].move_raw(5, 5); show(fmt("{} {}", a[0].x, a[0].y))': "6 7\n",
-            'var p = &Point { x = 1, y = 2 }; p.move_raw(3, 4); show(fmt("{} {}", p.x, p.y))': "4 6\n",
-            "show(Helpers::make_ptr(3, 4).move_and_sum(2, 1))": "10\n",
-            'var p = &Point { x = 1, y = 2 }; var r = p.raw(); r.move_raw(10, 20); (*r).move_raw(1, 2); show(fmt("{} {}", p.x, p.y))': "12 24\n",
-            'var l = &Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; var r = l.raw(); r.end.move_raw(5, 6); show(fmt("{} {}", l.end.x, l.end.y))': "6 8\n",
-            # `*self` on scalar locals/params, both addressed and escaped, generics, traits, and zero-sized structs.
-            "var n = 5; n.inc(); Inc::inc(n); show(n)": "7\n",
-            "show(Helpers::bump_param(10))": "11\n",
-            'var n = 5; var p = &n; n.inc(); show(fmt("{} {}", n, *p))': "6 6\n",
-            'var p = Helpers::twice(Point { x = 1, y = 2 }); show(fmt("{} {} {}", Helpers::twice(10), p.x, p.y))': "12 3 4\n",
-            'var n = &10; Helpers::twice_raw(n.raw()); var p = &Point { x = 1, y = 2 }; Helpers::twice_raw(p.raw()); show(fmt("{} {} {}", *n, p.x, p.y))': "12 3 4\n",
-            "var m = Marker {}; show(m.touch())": "42\n",
-            # `*self` works inside `noa` on stack locals with zero heap allocation.
-            "show(Helpers::noa_shift(1, 2))": "10\n",
-            # `&self` accepts rvalues by boxing them onto ARC, freeing with zero leaks.
-            "var p = Point { x = 1, y = 2 }; p.shift(3); Point { x = 10, y = 20 }.shift(5); Helpers::make_val(1, 2).shift(4); show(p.x)": "4\n",
-            # Early `break` inside `&(...)` or `&a[...]` leaks nothing.
-            "var i = 0; loop (var _ = &(if i == 0 then break else 42); i = i + 1); show(i)": "0\n",
-            "var a = [1, 2, 3]; var _ = &a; var i = 0; loop (var _ = &a[if i == 0 then break else 0]; i = i + 1); show(i)": "0\n",
-        }
-        for body, expected in cases.items():
-            with self.subTest(body=body):
-                self.assertEqual(run(main_program(body, declarations)), expected)
-
-        # Verify `*self` on a local puts it in `addressed`, NOT `escaped` (no ARC promotion).
-        raw_program = main_program(
-            "var p = Point { x = 1, y = 2 }; p.move_raw(3, 4); show(p.x)",
-            declarations,
-        )
-        elaborated = tir.elaborate(
-            parser.Parser().program_from_file("main", parse(raw_program)), "Main"
-        )
-        self.assertEqual(elaborated.entry.escaped, frozenset())
-        self.assertTrue(elaborated.entry.addressed)
-
-        failures = {
-            # Non-place writes are rejected instead of mutating temporaries.
-            "Point { x = 1, y = 2 }.x = 5": "not-assignable",
-            "Helpers::make_val(1, 2).x = 5": "not-assignable",
-            "[1, 2, 3][0] = 99": "not-assignable",
-            "Helpers::make_arr()[0] = 99": "not-assignable",
-            "var p1 = Point { x = 1, y = 2 }; var p2 = Point { x = 3, y = 4 }; (if true then p1 else p2).x = 5": "not-assignable",
-            "var a = [1, 2]; var b = [3, 4]; (if true then a else b)[0] = 9": "not-assignable",
-            "var x = 1; (var y = 2; x) = 3": "not-assignable",
-            "var x = 1; ((); x) = 3": "not-assignable",
-            "() = ()": "not-assignable",
-            # `*self` rejects rvalues; `&self` rejects raw pointers.
-            "Point { x = 1, y = 2 }.move_raw(1, 1)": "not-assignable",
-            "Helpers::make_val(1, 2).move_raw(1, 1)": "not-assignable",
-            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); r.shift(1)": "receiver-mismatch",
-            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); (*r).shift(1)": "receiver-mismatch",
-            "var l = &Line { start = Point { x = 0, y = 0 }, end = Point { x = 1, y = 2 } }; var r = l.raw(); r.end.shift(1)": "receiver-mismatch",
-            # Converting a raw pointer place `*T` to `&T` or `[]T` is an error.
-            "var p = &1; var r = p.raw(); var q = &(*r); ()": "invalid-conversion",
-            "var p = &Point { x = 1, y = 2 }; var r = p.raw(); var q = &r.x; ()": "invalid-conversion",
-            "var b = &Boxed { arr = [Point { x = 1, y = 2 }, Point { x = 3, y = 4 }] }; var r = b.raw(); var q = &r.arr[0]; ()": "invalid-conversion",
-            "var a = &[1, 2, 3]; var r = a.raw(); var s = r.span(); ()": "invalid-conversion",
-        }
-        for body, id_ in failures.items():
-            with self.subTest(body=body), self.assertRaises(UserError) as raised:
-                compile_text(main_program(body, declarations))
-            self.assertEqual(raised.exception.id, id_)
-
-        # Taking `&r` (address of local holding `*T`) and `&p.x` through `*(&Point)` remain valid.
-        raw_ok = (
-            "var p = &42; var r = p.raw(); var rr: &*Int32 = &r; show(**rr)",
-            "var p = &Point { x = 7, y = 8 }; var pp = &p; var rp = pp.raw(); var x = &rp.x; show(*x)",
-        )
-        for body, expected in zip(raw_ok, ("42\n", "7\n"), strict=True):
-            with self.subTest(body=body):
-                self.assertEqual(run(main_program(body, declarations)), expected)
-
-        # Bare field in parentheses, `*self` calling `&self`, and trait self-kind mismatches.
-        bad_decls = (
-            (
-                "struct P { x: Int32 } def reset(self) = (x) = 0",
-                "missing-symbol",
-            ),
-            (
-                "struct P { x: Int32 } def a(&self) = self.x = 1 def b(*self) = self.a()",
-                "receiver-mismatch",
-            ),
-            (
-                "trait Tr = def f(*self) struct S impl S: Tr = def f(&self) = ()",
-                "signature-mismatch",
-            ),
-            (
-                "trait Tr = def f(*self) struct S impl S: Tr = def f(self) = ()",
-                "signature-mismatch",
-            ),
-            (
-                "trait Tr = def f(&self) struct S impl S: Tr = def f(*self) = ()",
-                "signature-mismatch",
-            ),
-        )
-        for decl, id_ in bad_decls:
-            with self.subTest(decl=decl), self.assertRaises(UserError) as raised:
-                compile_text(main_program("()", decl))
-            self.assertEqual(raised.exception.id, id_)
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_extern_structs_and_jspi(self) -> None:
-        # Diagnostics: extern structs cannot be constructed, derived, destructured,
-        # or returned from `noa` extern methods.
-        base = "struct extern Handle\n"
-        failures = {
-            "struct Main def main() = Handle {}": "extern-struct-construction",
-            "derive(PartialEq) struct extern Bad struct Main def main() = ()": "not-derivable",
-            'struct extern H\n  extern def make() -> H from "h_make"\nstruct Main def main() = var H {} = H::make(); ()': "pattern-mismatch",
-            'struct extern H\n  extern def make() noa -> H from "h_make"\nstruct Main def main() = ()': "noa-violation",
-            'struct extern H\n  extern def maybe() noa -> Option<H> from "h_maybe"\nstruct Main def main() = ()': "noa-violation",
-        }
-        for source_text, expected_id in failures.items():
-            full = base + source_text if "struct Main" in source_text else source_text
-            with (
-                self.subTest(source=source_text),
-                self.assertRaises(UserError) as raised,
-            ):
-                compile_text(full)
-            self.assertEqual(raised.exception.id, expected_id)
-
-        # End-to-end execution: prototype-bound methods, Option<ExternStruct>,
-        # storage inside structs/arrays/generics, slot recycling over a loop,
-        # JSPI async creation, and zero leaks.
-        program = textwrap.dedent("""\
-            struct extern Counter
-              extern def create(initial: Int32) -> Counter from "counter__create"
-              extern def create_async(initial: Int32) -> Counter from "counter__create_async"
-              extern def maybe(flag: Bool, initial: Int32) -> Option<Counter> from "counter__maybe"
-              extern def read_opt(c: Option<Counter>) noa -> Int32 from "counter__read_opt"
-              extern def add(self, delta: Int32) noa from "counter__add"
-              extern def value(self) noa -> Int32 from "counter__value"
-              def add_twice(self, delta: Int32) noa =
-                self.add(delta);
-                self.add(delta)
-
-            struct Pair { first: Counter, second: Counter }
-
-            struct Util
-              def id<T>(x: T) -> T = x
-
-            struct Main
-              def main() -> Int32 =
-                var c = Counter::create_async(10);
-                c.add_twice(5);
-                var c2 = Util::id<Counter>(c);
-                var p = Pair { first = c2, second = Counter::create(7) };
-                p.second.add(3);
-                var from_some = match Counter::maybe(true, 100) with
-                  | Option::Some { value } -> value.value()
-                  | Option::None -> -1;
-                var from_none = match Counter::maybe(false, 999) with
-                  | Option::Some { value } -> value.value()
-                  | Option::None -> 4;
-                var opt_some = Counter::read_opt(Option::Some { value = Counter::create(30) });
-                var opt_none = Counter::read_opt(Option::None);
-                var i = 0;
-                var sum = 0;
-                while i < 64 do
-                ( var tmp = Counter::create(i);
-                  tmp.add(1);
-                  sum = sum + tmp.value();
-                  i = i + 1 );
-                p.first.value() + p.second.value() + from_some + from_none + opt_some + opt_none + sum
-            """)
-        assert CC is not None
-        host_c_code = textwrap.dedent("""\
-            #include <inttypes.h>
-            #include <stdio.h>
-            #include <stdlib.h>
-            #include "extern.h"
-
-            typedef struct { int32_t n; } Counter;
-            static int live_counters = 0;
-
-            static void release_counter(void *p) {
-                live_counters -= 1;
-                free(p);
-            }
-
-            VoluteHostRef counter__create(uint32_t initial) {
-                Counter *c = (Counter *)malloc(sizeof *c);
-                c->n = (int32_t)initial;
-                live_counters += 1;
-                return (VoluteHostRef){c, release_counter};
-            }
-
-            VoluteHostRef counter__create_async(uint32_t initial) {
-                return counter__create(initial);
-            }
-
-            VoluteHostRef counter__maybe(uint32_t flag, uint32_t initial) {
-                if (!flag) return (VoluteHostRef){NULL, NULL};
-                return counter__create(initial);
-            }
-
-            uint32_t counter__read_opt(void *c) {
-                if (!c) return (uint32_t)(int32_t)-7;
-                return (uint32_t)((Counter *)c)->n;
-            }
-
-            void counter__add(void *c, uint32_t delta) {
-                ((Counter *)c)->n += (int32_t)delta;
-            }
-
-            uint32_t counter__value(void *c) {
-                return (uint32_t)((Counter *)c)->n;
-            }
-
-            int main(void) {
-                int32_t out = (int32_t)volute_main();
-                size_t leaks = volute_report_leaks();
-                if (leaks != 0 || live_counters != 0) {
-                    fprintf(stderr, "leaks=%zu live=%d\\n", leaks, live_counters);
-                    return 2;
-                }
-                printf("%" PRId32 "\\n", out);
-                return 0;
-            }
-            """)
-        compiled = compile_text(program)
-        with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory) / "extern"
-            bundle = dist.build(compiled, out, "native", emit_only=True)
-            host_c = Path(directory) / "host.c"
-            host_c.write_text(host_c_code, encoding="utf-8")
-            exe = Path(directory) / "extern_test"
-            rt = dist.runtime_dir()
-            subprocess.run(
-                (
-                    CC,
-                    "-std=c11",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    f"-I{directory}",
-                    f"-I{rt}",
-                    str(bundle.c_source),
-                    str(rt / "volute_runtime_core.c"),
-                    str(rt / "volute_runtime_native.c"),
-                    str(host_c),
-                    "-lm",
-                    "-o",
-                    str(exe),
-                ),
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            result = subprocess.run(
-                (str(exe),), capture_output=True, text=True, check=True
-            )
-            # 20 + 10 + 100 + 4 + 30 - 7 + sum(1..64 = 2080) = 2237
-            self.assertEqual(result.stdout.strip(), "2237")
-            self.assertEqual(result.stderr, "")
-
-        # Leaked extern struct inside a cyclic ARC node is reported by its type name.
-        leaked = textwrap.dedent("""\
-            struct extern Counter
-              extern def create(initial: Int32) -> Counter from "counter__create"
-            struct Node { item: Counter, next: Option<&Node> }
-            struct Main
-              def main() =
-                var n = &Node { item = Counter::create(1), next = Option::None };
-                n.next = Option::Some { value = n };
-                ()
-            """)
-        leaked_prog = compile_text(leaked)
-        with tempfile.TemporaryDirectory() as directory:
-            host_c = Path(directory) / "leak_host.c"
-            host_c.write_text(
-                textwrap.dedent("""\
-                    #include <stdlib.h>
-                    #include "volute_runtime.h"
-                    VoluteHostRef counter__create(uint32_t initial) {
-                        int *p = (int *)malloc(sizeof *p);
-                        *p = (int)initial;
-                        return (VoluteHostRef){p, free};
-                    }
-                    """),
-                encoding="utf-8",
-            )
-            bundle = dist.build(
-                leaked_prog,
-                Path(directory) / "leak",
-                "native",
-                extra_sources=(host_c,),
-            )
-            result = subprocess.run(
-                (str(bundle.entry),), capture_output=True, text=True, check=True
-            )
-            self.assertIn("main.Node", result.stderr)
-            self.assertIn("main.Counter", result.stderr)
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_operator_overloading(self) -> None:
@@ -2357,384 +1397,14 @@ class BackendTests(unittest.TestCase):
                 compile_text(main_program(body, declarations))
             self.assertEqual(raised.exception.id, id_)
 
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_c_backend_abi_and_multi_library(self) -> None:
-        assert CC is not None
-        rt = dist.runtime_dir()
-
-        # 1. Narrow integer and Bool extern returns normalize dirty high bits.
-        narrow_prog = compile_text(
-            main_program(
-                textwrap.dedent("""\
-                    var i8 = Narrow::get_i8();
-                    var u8 = Narrow::get_u8();
-                    var i16 = Narrow::get_i16();
-                    var u16 = Narrow::get_u16();
-                    var b = Narrow::get_bool();
-                    show(fmt("{} {} {} {} {}", i8, u8, i16, u16, b))
-                    """),
-                textwrap.dedent("""\
-                    struct Narrow
-                      extern def get_i8() noa -> Int8 from "host_i8"
-                      extern def get_u8() noa -> UInt8 from "host_u8"
-                      extern def get_i16() noa -> Int16 from "host_i16"
-                      extern def get_u16() noa -> UInt16 from "host_u16"
-                      extern def get_bool() noa -> Bool from "host_bool"
-                    """),
-            )
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            host = Path(directory) / "narrow_host.c"
-            host.write_text(
-                textwrap.dedent("""\
-                    #include <stdint.h>
-                    uint32_t host_i8(void) { return 0x123456FB; }
-                    uint32_t host_u8(void) { return 0x123456FA; }
-                    uint32_t host_i16(void) { return 0x1234FFFE; }
-                    uint32_t host_u16(void) { return 0x1234FFFD; }
-                    uint32_t host_bool(void) { return 42; }
-                    """),
-                encoding="utf-8",
-            )
-            bundle = dist.build(
-                narrow_prog, Path(directory) / "narrow", "native", extra_sources=(host,)
-            )
-            res = subprocess.run(
-                (str(bundle.entry),), capture_output=True, text=True, check=True
-            )
-            self.assertEqual(res.stdout, "-5 250 -2 65533 true\n")
-            self.assertEqual(res.stderr, "")
-
-        # 2. Typed aggregate return (`volute_main_result` + `volute_main_drop_result`)
-        #    and strict `-Wall -Wextra -Werror` compilation.
-        agg_prog = compile_text('struct Main def main() -> Text = fmt("hello {}", 42)')
-        with tempfile.TemporaryDirectory() as directory:
-            bundle = dist.build(
-                agg_prog, Path(directory) / "agg", "native", emit_only=True
-            )
-            header_text = bundle.header.read_text()
-            self.assertIn("volute_main_result", header_text)
-            self.assertIn("volute_main_drop_result", header_text)
-            driver = Path(directory) / "driver.c"
-            driver.write_text(
-                textwrap.dedent("""\
-                    #include <stdio.h>
-                    #include "agg.h"
-                    #include "volute_runtime.h"
-                    int main(void) {
-                        volute_main_result res;
-                        volute_main(&res);
-                        volute_runtime__print_utf8((uintptr_t)&res);
-                        volute_main_drop_result(&res);
-                        return volute_report_leaks() == 0 ? 0 : 2;
-                    }
-                    """),
-                encoding="utf-8",
-            )
-            exe = Path(directory) / "agg_exe"
-            subprocess.run(
-                (
-                    CC,
-                    "-std=c11",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    f"-I{directory}",
-                    f"-I{rt}",
-                    str(bundle.c_source),
-                    str(rt / "volute_runtime_core.c"),
-                    str(rt / "volute_runtime_native.c"),
-                    str(driver),
-                    "-lm",
-                    "-o",
-                    str(exe),
-                ),
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            res = subprocess.run(
-                (str(exe),), capture_output=True, text=True, check=True
-            )
-            self.assertEqual(res.stdout, "hello 42")
-            self.assertEqual(res.stderr, "")
-
-        # 3. Linking two Volute C translation units together shares `volute_runtime_core.c`
-        #    without duplicate symbols.
-        lib_prog = compile_text("struct Main def main() -> Int32 = 10 + 20")
-        lib_fn = mir.Function(
-            name=lib_prog.functions[0].name,
-            param_locals=lib_prog.functions[0].param_locals,
-            result_scalar=lib_prog.functions[0].result_scalar,
-            ret_slot=lib_prog.functions[0].ret_slot,
-            locals=lib_prog.functions[0].locals,
-            body=lib_prog.functions[0].body,
-            export="volute_lib_thirty",
-        )
-        lib_unit = mir.Program(
-            functions=(lib_fn, *lib_prog.functions[1:]),
-            intrinsics=lib_prog.intrinsics,
-            externs=lib_prog.externs,
-            type_names=lib_prog.type_names,
-            arch=lib_prog.arch,
-        )
-        app_prog = compile_text(
-            main_program(
-                "show(Lib::thirty() + 12)",
-                'struct Lib extern def thirty() noa -> Int32 from "volute_lib_thirty"',
-            )
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            lib_bundle = dist.build(
-                lib_unit, Path(directory) / "lib", "native", emit_only=True
-            )
-            app_bundle = dist.build(
-                app_prog,
-                Path(directory) / "app",
-                "native",
-                extra_sources=(lib_bundle.c_source,),
-            )
-            res = subprocess.run(
-                (str(app_bundle.entry),), capture_output=True, text=True, check=True
-            )
-            self.assertEqual(res.stdout, "42\n")
-            self.assertEqual(res.stderr, "")
-
-        # 4. Reserved C link names are rejected cleanly.
-        for bad_name in ("main", "volute_main", "vl_alloc", "foo_result", "int"):
-            with (
-                self.subTest(bad_name=bad_name),
-                self.assertRaises(UserError) as raised,
-            ):
-                prog = compile_text(
-                    f'struct E extern def f() from "{bad_name}" struct Main def main() = E::f()'
-                )
-                with tempfile.TemporaryDirectory() as directory:
-                    dist.build(prog, Path(directory) / "bad", "native", emit_only=True)
-            self.assertEqual(raised.exception.id, "extern-signature")
-
-        # 5. Hello World compiles cleanly under -Wall -Wextra -Werror (zero unused warnings).
-        hello = Path(__file__).resolve().parents[1] / "examples/hello_world.volute"
-        hello_prog = mir.lower(
-            tir.elaborate(parser.Parser().parse_program(hello, hello.parent), "Main")
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            hb = dist.build(
-                hello_prog, Path(directory) / "hello", "native", emit_only=True
-            )
-            hello_exe = Path(directory) / "hello_strict"
-            subprocess.run(
-                (
-                    CC,
-                    "-std=c11",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    f"-I{rt}",
-                    str(hb.c_source),
-                    str(rt / "volute_runtime_core.c"),
-                    str(rt / "volute_runtime_native.c"),
-                    str(rt / "volute_main.c"),
-                    "-lm",
-                    "-o",
-                    str(hello_exe),
-                ),
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            res = subprocess.run(
-                (str(hello_exe),), capture_output=True, text=True, check=True
-            )
-            self.assertEqual(res.stdout, "Hello, world!\n")
-            self.assertEqual(res.stderr, "")
-
-        # 6. CLI `--link` links an external C host adapter end-to-end.
-        with tempfile.TemporaryDirectory() as directory:
-            vol_file = Path(directory) / "app.volute"
-            vol_file.write_text(
-                main_program(
-                    "show(Host::answer())",
-                    'struct Host extern def answer() noa -> Int32 from "cli_host_answer"',
-                ),
-                encoding="utf-8",
-            )
-            adapter = Path(directory) / "adapter.c"
-            adapter.write_text(
-                "#include <stdint.h>\nuint32_t cli_host_answer(void) { return 77u; }\n",
-                encoding="utf-8",
-            )
-            built = subprocess.run(
-                (
-                    sys.executable,
-                    "-m",
-                    "volute.cli",
-                    "build",
-                    str(vol_file),
-                    "--link",
-                    str(adapter),
-                ),
-                cwd=directory,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            res = subprocess.run(
-                (built.stdout.strip(),),
-                cwd=directory,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            self.assertEqual(res.stdout, "77\n")
-            self.assertEqual(res.stderr, "")
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_span_alloc(self) -> None:
-        self.assertEqual(
-            run(
-                main_program(
-                    textwrap.dedent(
-                        """
-                        var n: USize = 4;
-                        var xs = Span::alloc<Int32>(n, 7);
-                        xs[1] = 20;
-                        xs[3] = 99;
-                        show(xs.len());
-                        show(xs[0]);
-                        show(xs[1]);
-                        show(xs[2]);
-                        show(xs[3]);
-                        var sub = xs.subspan(1, 2);
-                        show(sub.len());
-                        show(sub[0]);
-                        show(sub[1]);
-                        var fs = Span::alloc(3, Float32(1.5));
-                        fs[2] = Float32(4.25);
-                        show(fs[0]);
-                        show(fs[2]);
-                        var pts = Span::alloc(2, Point { x = 3, y = 4 });
-                        pts[1].x = 10;
-                        show(pts[0].x);
-                        show(pts[1].x);
-                        show(pts[1].y);
-                        var other = Span::alloc(2, Point { x = 3, y = 4 });
-                        show(pts == other);
-                        other[1].x = 10;
-                        show(pts == other);
-                        var empty = Span::alloc<Int32>(0, 42);
-                        show(empty.len());
-                        var units = Span::alloc<Unit>(5, ());
-                        show(units.len());
-                        var markers = Span::alloc(6, Marker {});
-                        show(markers.len())
-                        """
-                    ).lstrip(),
-                    declarations=textwrap.dedent(
-                        """
-                        derive(PartialEq, Eq)
-                        struct Point { x: Int32, y: Int32 }
-                        struct Marker
-                        """
-                    ).lstrip(),
-                )
-            ),
-            "4\n7\n20\n7\n99\n2\n20\n7\n1.5\n4.25\n3\n10\n4\nfalse\ntrue\n0\n5\n6\n",
-        )
-        # ARC-bearing elements (Text, &T, nested []T) retain on fill, drop old on
-        # overwrite, and free every element when the last span / subspan drops.
-        self.assertEqual(
-            run(
-                main_program(
-                    textwrap.dedent(
-                        """
-                        var kept =
-                        ( var words = Span::alloc(3, "hi".concat("!"));
-                          words[1] = "bye".concat("?");
-                          show(words[0]);
-                          show(words[1]);
-                          show(words[2]);
-                          words.subspan(1, 2) );
-                        show(kept.len());
-                        show(kept[0]);
-                        show(kept[1]);
-                        var nodes =
-                        ( var n = Node { value = 11, label = "root".concat("") };
-                          var s = Span::alloc(3, &n);
-                          s[2] = &Node { value = 22, label = "leaf".concat("") };
-                          s );
-                        show(nodes[0].value);
-                        show(nodes[1].label);
-                        show(nodes[2].value);
-                        show(nodes[2].label);
-                        var grid = Span::alloc(2, Span::alloc<Int32>(3, 5));
-                        grid[1] = Span::alloc<Int32>(2, 9);
-                        show(grid[0].len());
-                        show(grid[0][2]);
-                        show(grid[1].len());
-                        show(grid[1][1]);
-                        var zero_arc = Span::alloc<Text>(0, "unused".concat("!"));
-                        show(zero_arc.len())
-                        """
-                    ).lstrip(),
-                    declarations="struct Node { value: Int32, label: Text }",
-                )
-            ),
-            "hi!\nbye?\nhi!\n2\nbye?\nhi!\n11\nroot\n22\nleaf\n3\n5\n2\n9\n0\n",
-        )
-        # Span::alloc with 8-byte aligned ARC elements (prefix padding) and Arc::alloc
-        # with align > 16 both preserve alignment and free cleanly.
-        self.assertEqual(
-            run(
-                main_program(
-                    textwrap.dedent(
-                        """
-                        var items = Span::alloc(3, Wide { big = 10000000000, tag = "ok".concat("") });
-                        items[1].big = 20000000000;
-                        show(items.raw().addr() % 8);
-                        show(items[0].big);
-                        show(items[1].big);
-                        show(items[2].tag);
-                        var c32 = Arc::alloc(40, 32, 0, 0);
-                        show(Arc::payload(c32) % 32);
-                        Arc::release_strong(c32);
-                        var c256 = Arc::alloc(64, 256, 0, 0);
-                        show(Arc::payload(c256) % 256);
-                        Arc::release_strong(c256)
-                        """
-                    ).lstrip(),
-                    declarations=textwrap.dedent(
-                        """
-                        import { prelude.arc { Arc } }
-                        struct Wide { big: Int64, tag: Text }
-                        """
-                    ).lstrip(),
-                )
-            ),
-            "0\n10000000000\n20000000000\nok\n0\n0\n",
-        )
-        # Overflow traps instead of wrapping allocation size.
-        with self.assertRaises(subprocess.CalledProcessError):
-            run(
-                main_program(
-                    "var s = Span::alloc<Int64>(1152921504606846976, 0); show(s.len())"
-                )
-            )
-        # Span::alloc allocates on the heap and is rejected inside `noa`.
-        with self.assertRaises(UserError) as raised:
-            compile_text(
-                "struct Main def bad() noa -> []Int32 = Span::alloc(4, 0) def main() = ()"
-            )
-        self.assertEqual(raised.exception.id, "noa-violation")
-
     def test_mir_verifier(self) -> None:
-        span_layout = mir.Layout(12, 4, None, arc=mir.ArcWord(8))
+        span_layout = mir.Layout(24, 8, None, arc=mir.ArcWord(16))
         bool_layout = mir.Layout(1, 1, "i32", prim="Bool")
-        usize_layout = mir.Layout(4, 4, "i32", prim="USize")
+        usize_layout = mir.Layout(8, 8, "i64", prim="USize")
         owned_slot = mir.LocalDecl(0, "s", "slot", span_layout)
         flag = mir.LocalDecl(1, "cond", "scalar", bool_layout)
         length = mir.LocalDecl(2, "len", "scalar", usize_layout)
-        make_zero = (mir.ConstScalar(2, 0), mir.MakeFatPtr(0, None, None, 2))
+        make_zero = (mir.ConstScalar(2, 0), mir.MakeFatPtr(0, None, 2))
         cases: tuple[tuple[str, mir.Function, str], ...] = (
             (
                 "leak-on-return",
@@ -2797,117 +1467,11 @@ class BackendTests(unittest.TestCase):
                 ),
                 "branch ownership mismatch",
             ),
-            (
-                "break-leaks-loop-local",
-                mir.Function(
-                    "break_leak",
-                    (owned_slot, flag, length),
-                    (),
-                    None,
-                    None,
-                    (
-                        mir.Loop(0, (*make_zero, mir.Break(0))),
-                        mir.Return(None),
-                    ),
-                ),
-                "break 0 ownership mismatch",
-            ),
         )
         for label, fn, expected in cases:
             with self.subTest(case=label), self.assertRaises(InternalError) as raised:
-                mir.verify(mir.Program((fn,), (), (), ()))
+                mir.verify(mir.Program((fn,), ()))
             self.assertIn(expected, str(raised.exception))
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_pointer_widths_and_native_arch(self) -> None:
-        sizes_prog = textwrap.dedent("""\
-            import { prelude.heap { Mem } }
-            struct Print
-              extern def print(text: Text) from "volute_runtime__print_utf8"
-            struct Main
-              def main() =
-                Print::print(
-                  fmt(
-                    "{} {} {} {}\\n",
-                    Mem::size_of<USize>(),
-                    Mem::size_of<*Int32>(),
-                    Mem::size_of<&Int32>(),
-                    Mem::size_of<[]Int32>(),
-                  )
-                )
-            """)
-        c32 = c.emit(compile_text(sizes_prog, "wasm32")).source
-        self.assertIn("sizeof(uintptr_t) == 4", c32)
-        c64 = c.emit(compile_text(sizes_prog, "wasm64")).source
-        self.assertIn("sizeof(uintptr_t) == 8", c64)
-        self.assertEqual(run(sizes_prog), "8 8 16 24\n")
-
-        wide_literal = main_program("var big: USize = 5000000000; show(big + 7)")
-        with self.assertRaises(UserError) as raised:
-            compile_text(wide_literal, "wasm32")
-        self.assertEqual(raised.exception.id, "literal-out-of-range")
-        self.assertEqual(run(wide_literal), "5000000007\n")
-
-        declarations = textwrap.dedent("""\
-            import { prelude.heap { Heap } }
-            struct Point { x: Int32, y: Int32 }
-              def shift(*self, dx: Int32) noa = self.x = self.x + dx
-              def double_y(&self) = self.y = self.y * 2
-            struct Node { value: Int32, next: Option<&Node> }
-            """)
-        body = textwrap.dedent("""\
-            var p = Point { x = 3, y = 4 };
-            p.shift(2);
-            p.double_y();
-            var py = &p.y;
-            var w = py.downgrade();
-            var up = match w.upgrade() with | Option::Some { value } -> *value | Option::None -> -1;
-            var a = [10, 20, 30, 40];
-            var s = a.span().subspan(1, 2);
-            var r = s.raw();
-            *(r.offset(1)) = 99;
-            var const_u: [3]USize = [5000000001, 5000000002, 5000000003];
-            var dyn_nums = Span::alloc<Int32>(4, 7);
-            dyn_nums[2] = 11;
-            var dyn_arc = Span::alloc<Text>(3, fmt("n={}", 42));
-            var f32: Float32 = 0.1;
-            var f64: Float64 = 1.5;
-            var big = Heap::alloc(70000, 64, 0);
-            var aligned = (big & 63) == 0;
-            Heap::free(big);
-            show(fmt("{} {} {} {} {} {} {} {} {} {} {}", p.x, p.y, up, s[0], a[2], const_u[1], dyn_nums[2], dyn_arc[1], f32, f64, aligned))
-            """)
-        self.assertEqual(
-            run(main_program(body, declarations)),
-            "5 8 8 20 99 5000000002 11 n=42 0.1 1.5 true\n",
-        )
-
-        # Leak reporting decodes heap block headers and type names.
-        leaked = main_program(
-            "var n = &Node { value = 1, next = Option::None }; n.next = Option::Some { value = n }; ()",
-            "struct Node { value: Int32, next: Option<&Node> }",
-        )
-        stdout, stderr = run_both(leaked)
-        self.assertEqual(stdout, "")
-        self.assertIn("leak:", stderr)
-        self.assertIn("main.Node", stderr)
-
-        # CLI `build` produces a runnable native executable.
-        example = Path(__file__).resolve().parents[1] / "examples/shapes.volute"
-        built = subprocess.run(
-            [sys.executable, "-m", "volute.cli", "build", str(example)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        result = subprocess.run(
-            [built.stdout.strip()],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertEqual(result.stdout, "total area 24\n")
-        self.assertEqual(result.stderr, "")
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_ufcs_inherent_impls_and_turbofish(self) -> None:
@@ -2915,8 +1479,8 @@ class BackendTests(unittest.TestCase):
             struct Counter { n: Int32 }
               def value(self) -> Int32 = self.n
             impl Counter =
-              def bump(&self, delta: Int32) = self.n = self.n + delta
-              def scale(*self, factor: Int32) noa = self.n = self.n * factor
+              def bump(self, delta: Int32) -> Counter = Counter { n = self.n + delta }
+              def scale(self, factor: Int32) noa -> Counter = Counter { n = self.n * factor }
               def pick<T>(self, x: T) -> T = x
             struct Box<T> { inner: T }
             for<T>
@@ -2926,8 +1490,8 @@ class BackendTests(unittest.TestCase):
             """)
         body = textwrap.dedent("""\
             var c = Counter { n = 3 };
-            Counter::bump(c, 4);
-            Counter::scale(c, 2);
+            var c = Counter::bump(c, 4);
+            var c = Counter::scale(c, 2);
             var v = Counter::value(c);
             var p = Counter::pick::<Int32>(c, 9);
             var b = Box { inner = 5 };
@@ -2963,14 +1527,12 @@ class BackendTests(unittest.TestCase):
                 var f2: Float32 = Convert::convert(8);
                 var t1: Text = (9).convert();
                 var t2: Text = Convert<Text>::convert(10);
-                var p = &11;
-                var f3: Float32 = p.convert();
                 var c_txt: Text = Helpers::convert_via(12);
-                show(fmt("{} {} {} {} {} {}", f1, f2, t1, t2, f3, c_txt))
+                show(fmt("{} {} {} {} {}", f1, f2, t1, t2, c_txt))
                 """)
             self.assertEqual(
                 run(main_program(body, convert_decls)),
-                "7 8 int(9) int(10) 11 int(12)\n",
+                "7 8 int(9) int(10) int(12)\n",
             )
 
         combine_decls = textwrap.dedent("""\
@@ -3050,14 +1612,13 @@ class BackendTests(unittest.TestCase):
                 """)
             self.assertEqual(run(main_program(body, feed_decls)), "42\n")
 
-        # Regression: expected type propagates to RHS of `1 + (if c then 2 else 3)` and `break`.
+        # Regression: expected type propagates to RHS of `1 + (if c then 2 else 3)` and `Never`.
         with self.subTest("literal_and_expected_type_propagation"):
             body = textwrap.dedent("""\
                 var c = true;
                 var x: Int64 = 1 + (if c then 2 else 3);
-                var brk = 0;
-                loop (var _ = 1 + (break); brk = 1);
-                show(fmt("{} {}", x, brk))
+                var y: Int64 = if c then 0 else 1 + Panic::trap();
+                show(fmt("{} {}", x, y))
                 """)
             self.assertEqual(run(main_program(body)), "3 0\n")
 
@@ -3072,7 +1633,7 @@ class BackendTests(unittest.TestCase):
             ),
             (
                 "trait C<T> = def get(self) -> T\n"
-                "for<T> impl Int32: C<T> = def get(self) -> T = loop ()\n"
+                "for<T> impl Int32: C<T> = def get(self) -> T = Panic::trap()\n"
                 "impl Int32: C<Int32> = def get(self) -> Int32 = 1\n"
                 "struct Main def main() = ()",
                 "overlapping-impls",
@@ -3183,68 +1744,6 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, "orphan-impl")
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_iterator_and_span_iterator(self) -> None:
-        declarations = textwrap.dedent("""\
-            struct Range { cur: Int32, end: Int32 }
-
-            impl Range: Iterator<Int32> =
-              def next(*self) noa -> Option<Int32> =
-                if self.cur < self.end then
-                ( var v = self.cur;
-                  self.cur = v + 1;
-                  Option::Some { value = v } )
-                else
-                  Option::None
-
-            struct Iter
-              def sum<I: Iterator<Int32>>(it: I) -> Int32 =
-                var total = 0;
-                loop (
-                  match it.next() with
-                    | Option::Some { value } -> (total = total + value)
-                    | Option::None -> break
-                );
-                total
-
-              def count<T, I: Iterator<T>>(it: I) -> Int32 =
-                var n = 0;
-                loop (
-                  match it.next() with
-                    | Option::Some -> (n = n + 1)
-                    | Option::None -> break
-                );
-                n
-
-              def first<T, I: Iterator<T>>(it: I) -> Option<T> = it.next()
-
-              def noa_first_int(xs: []Int32) noa -> Int32 =
-                var it = xs.iter();
-                match it.next() with
-                  | Option::Some { value } -> value
-                  | Option::None -> -1
-            """)
-        body = textwrap.dedent("""\
-            var nums = [10, 20, 30, 40];
-            var s = nums.span();
-            var total_span = Iter::sum(s.iter());
-            var total_range = Iter::sum(Range { cur = 1, end = 6 });
-            var words = ["a", "bb", "ccc"];
-            var n_words = Iter::count(words.span().iter());
-            var head = match Iter::first(words.span().iter()) with
-              | Option::Some { value } -> value
-              | Option::None -> "";
-            var sub_total = Iter::sum(s.subspan(1, 2).iter());
-            var noa_head = Iter::noa_first_int(s);
-            var empty: []Int32 = Span::alloc(0, 0);
-            var empty_head = Iter::noa_first_int(empty);
-            show(fmt("{} {} {} {} {} {} {}", total_span, total_range, n_words, head, sub_total, noa_head, empty_head))
-            """)
-        self.assertEqual(
-            run(main_program(body, declarations)),
-            "100 15 3 a 50 10 -1\n",
-        )
-
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_mixed_operand_arithmetic_traits(self) -> None:
         declarations = textwrap.dedent("""\
             struct Vec2 { x: Float32, y: Float32 }
@@ -3303,71 +1802,95 @@ class BackendTests(unittest.TestCase):
             "4 6 4 6 6 9 23\n8 18 12 23 17 36 4 0.5 -1\n",
         )
 
-    @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_prefix_cfg_selection_and_validation(self) -> None:
-        native_arch = vocab.host_arch()
+        host_os = vocab.host_os()
+        host_arch = vocab.host_arch()
+        other_os = "macos" if host_os != "macos" else "linux"
+        other_arch = "aarch64" if host_arch != "aarch64" else "x86_64"
         declarations = textwrap.dedent(f"""\
-            cfg(host = native)
+            cfg(os = {host_os})
             derive(PartialEq)
             struct HostTag {{ code: Int32 }}
 
-            cfg(host = native, arch = {native_arch})
+            cfg(os = {host_os}, arch = {host_arch})
             impl HostTag =
               def bits() -> Int32 = 64
 
-            cfg(host = native, arch = wasm32)
+            cfg(os = {host_os}, arch = {other_arch})
             impl HostTag =
               def bits() -> Int32 = 32
 
-            cfg(host = browser)
+            cfg(os = {other_os})
             struct HostTag {{ missing: NoSuchType }}
               def absent() -> Text = include_str("does_not_exist.wgsl")
 
             struct Clock
 
-            cfg(host = native, arch = {native_arch})
+            cfg(os = {host_os}, arch = {host_arch})
             impl Clock =
-              def kind() -> Text = "native64"
+              def kind() -> Text = "active64"
 
-            cfg(host = native, arch = wasm32)
+            cfg(os = {host_os}, arch = {other_arch})
             impl Clock =
-              def kind() -> Text = "native32"
+              def kind() -> Text = "other_arch"
 
-            cfg(host = browser)
+            cfg(os = {other_os})
             impl Clock =
-              extern def kind() -> Text from "browser_kind"
+              extern def kind() -> Text from "other_os_kind"
             """)
-        body = 'var t = HostTag { code = 7 }; show(fmt("{} {} {}", t == t, HostTag::bits(), Clock::kind()))'
-        self.assertEqual(run(main_program(body, declarations)), "true 64 native64\n")
+        prog = compile_text(
+            main_program(
+                "var t = HostTag { code = 7 }; var _ = t == t; var _ = HostTag::bits(); var _ = Clock::kind(); ()",
+                declarations,
+            )
+        )
+        src = c.emit(prog).source
+        self.assertNotIn("other_os_kind", src)
 
-        # Browser config selects the browser extern link name.
-        browser_src = main_program(
-            "show(Clock::kind())",
+        # Cross-target triple selects the matching OS extern link name.
+        cross_src = main_program(
+            "var _ = Clock::kind(); ()",
             textwrap.dedent("""\
                 struct Clock
-                cfg(host = native)
+                cfg(os = linux)
                 impl Clock =
-                  extern def kind() -> Text from "native_kind"
-                cfg(host = browser)
+                  extern def kind() -> Text from "linux_kind"
+                cfg(os = macos)
                 impl Clock =
-                  extern def kind() -> Text from "browser_kind"
+                  extern def kind() -> Text from "macos_kind"
+                cfg(os = windows)
+                impl Clock =
+                  extern def kind() -> Text from "windows_kind"
             """),
         )
-        parsed = parser.Parser().program_from_file("main", parse(browser_src))
-        browser_c = c.emit(
-            mir.lower(tir.elaborate(parsed, "Main", vocab.build_config("browser")))
+        parsed = parser.Parser().program_from_file("main", parse(cross_src))
+        mac_c = c.emit(
+            mir.lower(
+                tir.elaborate(
+                    parsed, "Main", vocab.build_config("aarch64-apple-darwin")
+                )
+            )
         ).source
-        self.assertIn("browser_kind", browser_c)
-        self.assertNotIn("native_kind", browser_c)
+        self.assertIn("macos_kind", mac_c)
+        self.assertNotIn("linux_kind", mac_c)
+        win_c = c.emit(
+            mir.lower(
+                tir.elaborate(
+                    parsed, "Main", vocab.build_config("x86_64-w64-windows-gnu")
+                )
+            )
+        ).source
+        self.assertIn("windows_kind", win_c)
+        self.assertNotIn("macos_kind", win_c)
 
-        # Inactive cfg-gated imports can name modules absent from disk or with host-only errors.
+        # Inactive cfg-gated imports can name modules absent from disk or with OS-only errors.
         load_program(
             {
-                "app/main.volute": """
-                    import {
-                      cfg(host = browser)
-                      web.dom { Canvas }
-                    }
+                "app/main.volute": f"""
+                    import {{
+                      cfg(os = {other_os})
+                      platform.only {{ Handle }}
+                    }}
                     struct Main
                       def main() = ()
                 """
@@ -3375,15 +1898,15 @@ class BackendTests(unittest.TestCase):
         )
         load_program(
             {
-                "src/web/dom.volute": """
-                    export { Canvas }
-                    struct Canvas { bad: DoesNotExist }
+                "src/platform/only.volute": """
+                    export { Handle }
+                    struct Handle { bad: DoesNotExist }
                 """,
-                "app/main.volute": """
-                    import {
-                      cfg(host = browser)
-                      web.dom { Canvas }
-                    }
+                "app/main.volute": f"""
+                    import {{
+                      cfg(os = {other_os})
+                      platform.only {{ Handle }}
+                    }}
                     struct Main
                       def main() = ()
                 """,
@@ -3392,17 +1915,42 @@ class BackendTests(unittest.TestCase):
 
         # Invalid cfg predicates are rejected on declarations and imports.
         invalid_cases = (
-            "cfg(os = linux) struct S struct Main def main() = ()",
-            "cfg(host = deno) struct S struct Main def main() = ()",
-            "cfg(arch = arm64) struct S struct Main def main() = ()",
-            "cfg(host = browser) cfg(arch = bad) impl Int32 = def f(self) = () struct Main def main() = ()",
-            "import { cfg(host = bad) foo { Bar } } struct Main def main() = ()",
+            "cfg(host = native) struct S struct Main def main() = ()",
+            "cfg(os = browser) struct S struct Main def main() = ()",
+            "cfg(arch = wasm32) struct S struct Main def main() = ()",
+            "cfg(os = linux) cfg(arch = bad) impl Int32 = def f(self) = () struct Main def main() = ()",
+            "import { cfg(os = bad) foo { Bar } } struct Main def main() = ()",
         )
         for bad in invalid_cases:
             with self.subTest(bad=bad):
                 with self.assertRaises(UserError) as raised:
                     compile_text(bad)
                 self.assertEqual(raised.exception.id, "invalid-cfg")
+
+        # Cross-target triple parsing & Ninja `--target=` flag handling.
+        for bad_triple in (
+            "x86_64-linux-foo-bar",
+            "x86_64--linux",
+            "x86_64-linux-windows",
+            "wasm32-unknown-unknown",
+        ):
+            with self.subTest(bad_triple=bad_triple), self.assertRaises(ValueError):
+                vocab.build_config(bad_triple)
+        cross_triple = (
+            "aarch64-w64-windows-gnu"
+            if vocab.host_arch() == "x86_64"
+            else "x86_64-w64-windows-gnu"
+        )
+        win_cfg = vocab.build_config(cross_triple)
+        loc = parse("struct Main def main() = ()").loc
+        ninja_text, entry = dist.render_ninja(
+            Path("Main.c"), Path("Main"), win_cfg, "2", "clang", loc
+        )
+        self.assertEqual(entry, Path("Main.exe"))
+        self.assertIn(f"--target={cross_triple}", ninja_text)
+        with self.assertRaises(UserError) as raised:
+            dist.render_ninja(Path("Main.c"), Path("Main"), win_cfg, "0", "gcc", loc)
+        self.assertEqual(raised.exception.id, "tool-failed")
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
     def test_comptime_values_and_value_parameters(self) -> None:
@@ -3447,21 +1995,24 @@ class BackendTests(unittest.TestCase):
               def static_const<k: Int32>() noa -> Int32 = k
 
             struct Math
-              def sum<n: USize>(xs: [n]Int32) noa -> Int32 =
-                var total = 0;
-                var i: USize = 0;
-                while i < n do
-                ( total = total + xs[i];
-                  i = i + 1 );
-                total
+              def sum_from<n: USize>(xs: [n]Int32, i: USize, total: Int32) noa -> Int32 =
+                if i >= n then total else Math::sum_from(xs, i + 1, total + xs[i])
+
+              def sum<n: USize>(xs: [n]Int32) noa -> Int32 = Math::sum_from(xs, 0, 0)
+
+              def dot_from<n: USize>(
+                a: Buf<Int32, n>,
+                b: Buf<Int32, n>,
+                i: USize,
+                total: Int32,
+              ) noa -> Int32 =
+                if i >= n then
+                  total
+                else
+                  Math::dot_from(a, b, i + 1, total + a.data[i] * b.data[i])
 
               def dot<n: USize>(a: Buf<Int32, n>, b: Buf<Int32, n>) noa -> Int32 =
-                var total = 0;
-                var i: USize = 0;
-                while i < n do
-                ( total = total + a.data[i] * b.data[i];
-                  i = i + 1 );
-                total
+                Math::dot_from(a, b, 0, 0)
             """)
         with self.subTest("value_params_inference_traits_and_derive"):
             body = textwrap.dedent("""\
@@ -3501,20 +2052,15 @@ class BackendTests(unittest.TestCase):
                 "3 3 1 true false 9 0 24 0 100 32 42\ntrue 17 25 42\n",
             )
 
-        # 2. Closed comptime scalar expressions: arithmetic, bitwise, conversions, loops,
-        #    mutable locals, `if`/`match`, and deep recursion (`H::f(900)` without RecursionError).
+        # 2. Closed comptime scalar expressions: arithmetic, bitwise, conversions,
+        #    `if`/`match`, and deep recursion (`K::deep(900)` without RecursionError).
         comptime_decls = textwrap.dedent("""\
             struct K
               def fib(n: USize) noa -> USize =
                 if n <= 1 then n else K::fib(n - 1) + K::fib(n - 2)
 
               def sum_to(limit: USize) noa -> USize =
-                var i: USize = 0;
-                var acc: USize = 0;
-                while i <= limit do
-                ( acc = acc + i;
-                  i = i + 1 );
-                acc
+                if limit == 0 then 0 else limit + K::sum_to(limit - 1)
 
               def bits() noa -> USize =
                 var mask: USize = ((1 << 4) | 3) & (~1);
@@ -3529,7 +2075,7 @@ class BackendTests(unittest.TestCase):
             struct Tag<n: Int32>
               def value() noa -> Int32 = n
             """)
-        with self.subTest("comptime_eval_loops_bitwise_and_deep_recursion"):
+        with self.subTest("comptime_eval_bitwise_and_deep_recursion"):
             body = textwrap.dedent("""\
                 var fib_arr: [K::fib(6)]Int32 = [1, 2, 3, 4, 5, 6, 7, 8];
                 var sum_arr: [K::sum_to(3)]Int32 = [1, 2, 3, 4, 5, 6];
@@ -3602,12 +2148,12 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, "literal-out-of-range")
 
         # 5. Rejected non-comptime constructs (open param arithmetic, aggregates, floats,
-        #    non-noa calls, Mem::size_of, division by zero, bad value param type).
+        #    non-noa calls, intrinsics, division by zero, bad value param type).
         not_comptime_cases = (
             "struct S<n: USize> { a: [n + 1]Int32 } struct Main def main() = ()",
             "struct Box { x: USize } struct K def f() noa -> USize = var b = Box { x = 4 }; b.x struct Main def main() = var a: [K::f()]Int32 = [1, 2, 3, 4]; ()",
             "struct K def f() -> USize = 3 struct Main def main() = var a: [K::f()]Int32 = [1, 2, 3]; ()",
-            "import { prelude.heap { Mem } } struct Main def main() = var a: [Mem::size_of<Int32>()]UInt8 = [0, 0, 0, 0]; ()",
+            "struct K def f() noa -> USize = Panic::trap() struct Main def main() = var a: [K::f()]UInt8 = []; ()",
             "struct Main def main() = var a: [4 / 0]Int32 = []; ()",
             "struct Bad<x: Float32> struct Main def main() = ()",
             "struct K def f() noa -> USize = var x: Float64 = 1.0 + 2.0; 2 struct Main def main() = var a: [K::f()]Int32 = [1, 2]; ()",
@@ -3660,58 +2206,38 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(raised.exception.id, err_id)
 
     @unittest.skipUnless(HAS_TOOLS, "C compiler is required")
-    def test_index_and_index_mut_traits(self) -> None:
+    def test_index_trait(self) -> None:
         declarations = textwrap.dedent("""\
             struct PairMap { k0: Text, v0: Int32, has0: Bool }
               def empty() -> PairMap = PairMap { k0 = "", v0 = 0, has0 = false }
+              def set(self, key: Text, value: Int32) -> PairMap =
+                PairMap { k0 = key, v0 = value, has0 = true }
 
             impl PairMap: Index<Text, Option<Int32>> =
               def index(self, key: Text) -> Option<Int32> =
                 if self.has0 and self.k0 == key then Option::Some { value = self.v0 } else Option::None
 
-            impl PairMap: IndexMut<Text, Int32> =
-              def index_mut(*self, key: Text, value: Int32) =
-                self.k0 = key;
-                self.v0 = value;
-                self.has0 = true
-
             struct Util
-              def put_and_read<C: Index<Text, Option<Int32>> + IndexMut<Text, Int32>>(
-                m: *C,
-                key: Text,
-                value: Int32,
-              ) -> Int32 =
-                m[key] = value;
+              def read<C: Index<Text, Option<Int32>>>(m: C, key: Text) -> Int32 =
                 match m[key] with
                   | Option::Some { value } -> value
                   | Option::None -> -1
             """)
         body = textwrap.dedent("""\
             var m = PairMap::empty();
-            var before = match m["x"] with
+            var before = Util::read(m, "x");
+            var m = m.set("x", 42);
+            var after = match m["x"] with
               | Option::Some { value } -> value
               | Option::None -> -1;
-            m["x"] = 42;
-            var p = &m;
-            var after = match p["x"] with
-              | Option::Some { value } -> value
-              | Option::None -> -1;
-            p["y"] = 99;
-            var via_ptr = match m["y"] with
-              | Option::Some { value } -> value
-              | Option::None -> -1;
-            var via_generic = Util::put_and_read(p.raw(), "z", 7);
-            show(fmt("{} {} {} {}", before, after, via_ptr, via_generic))
+            var via_generic = Util::read(m.set("z", 7), "z");
+            show(fmt("{} {} {}", before, after, via_generic))
             """)
-        self.assertEqual(run(main_program(body, declarations)), "-1 42 99 7\n")
+        self.assertEqual(run(main_program(body, declarations)), "-1 42 7\n")
 
-        for bad, err_id in (
-            ('var x = "a"[0]; ()', "unsatisfied-bound"),
-            ('PairMap::empty()["x"] = 1', "not-assignable"),
-        ):
-            with self.subTest(bad=bad), self.assertRaises(UserError) as raised:
-                compile_text(main_program(bad, declarations))
-            self.assertEqual(raised.exception.id, err_id)
+        with self.assertRaises(UserError) as raised:
+            compile_text(main_program('var x = "a"[0]; ()', declarations))
+        self.assertEqual(raised.exception.id, "unsatisfied-bound")
 
 
 #
@@ -3731,12 +2257,12 @@ def execute(program: mir.Program) -> str:
             body = 'double out = (double)volute_main();\n    printf("%.17g\\n", out);'
         case None:
             body = "volute_main();"
-        case _:
-            raise AssertionError(f"unexpected result scalar {main_fn.result_scalar}")
     with tempfile.TemporaryDirectory() as directory:
-        bundle = dist.build(
-            program, Path(directory) / "input", "native", emit_only=True
-        )
+        unit = c.emit(program)
+        c_source = Path(directory) / "input.c"
+        h_source = Path(directory) / "input.h"
+        c_source.write_text(unit.source, encoding="utf-8")
+        h_source.write_text(unit.header, encoding="utf-8")
         driver = Path(directory) / "driver.c"
         driver.write_text(
             textwrap.dedent(f"""\
@@ -3757,11 +2283,11 @@ def execute(program: mir.Program) -> str:
             (
                 CC,
                 "-std=c11",
+                "-DVOLUTE_NO_MAIN",
                 f"-I{directory}",
                 f"-I{rt}",
-                str(bundle.c_source),
-                str(rt / "volute_runtime_core.c"),
-                str(rt / "volute_runtime_native.c"),
+                str(c_source),
+                str(rt / "volute_runtime.c"),
                 str(driver),
                 "-lm",
                 "-o",
@@ -3775,74 +2301,26 @@ def execute(program: mir.Program) -> str:
         return result.stdout.strip()
 
 
-def spell_float(value: float, bits: int) -> str:
-    """A float as JavaScript spells a number, worked out from the definition
-    with exact fractions: of the decimals that round to the float, at `bits`
-    of mantissa, one with the fewest digits; of those the nearest; of two as
-    near, the even one."""
-    if value != value:
-        return "NaN"
-    if value in (float("inf"), float("-inf")):
-        return "Infinity" if value > 0 else "-Infinity"
-    if value == 0:
-        return "0"
-    exact = abs(Fraction(value))
-    least = -1074 if bits == 53 else -149
-
-    def nearest(number: Fraction) -> Fraction:
-        """The float nearest a number, a tie going to the even mantissa."""
-        log2 = number.numerator.bit_length() - number.denominator.bit_length()
-        log2 -= Fraction(2) ** log2 > number
-        unit = Fraction(2) ** max(log2 - bits + 1, least)
-        whole, rest = divmod(number, unit)
-        return (whole + (rest * 2 > unit or (rest * 2 == unit and whole % 2))) * unit
-
-    log10 = len(str(exact.numerator)) - len(str(exact.denominator))
-    log10 -= Fraction(10) ** log10 > exact
-    for count in range(1, 18):
-        unit = Fraction(10) ** (log10 - count + 1)
-        below = exact // unit
-        fitting = [d for d in (below, below + 1) if nearest(d * unit) == exact]
-        if fitting:
-            best = min(fitting, key=lambda d: (abs(d * unit - exact), d % 2))
-            break
-    else:
-        raise AssertionError(f"{value} has no decimal of 17 digits")
-    text = str(best).rstrip("0")
-    point = log10 + 1 + (len(str(best)) - count)
-    count = len(text)
-    if count <= point <= 21:
-        body = text + "0" * (point - count)
-    elif 0 < point <= 21:
-        body = f"{text[:point]}.{text[point:]}"
-    elif -6 < point <= 0:
-        body = "0." + "0" * -point + text
-    else:
-        rest = f".{text[1:]}" if count > 1 else ""
-        body = f"{text[0]}{rest}e{'-' if point < 1 else '+'}{abs(point - 1)}"
-    return ("-" if value < 0 else "") + body
-
-
 def run_program(program: mir.Program) -> tuple[str, str]:
     """Compile a lowered program to a native binary, run it, and answer `(stdout, stderr)`."""
     with tempfile.TemporaryDirectory() as directory:
-        bundle = dist.build(program, Path(directory) / "main", "native")
+        entry_bin = dist.build(program, Path(directory) / "main")
         result = subprocess.run(
-            (str(bundle.entry),), capture_output=True, text=True, check=True
+            (str(entry_bin),), capture_output=True, text=True, check=True
         )
         return result.stdout, result.stderr
 
 
 def run_both(
-    text: str, arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
+    text: str, config: vocab.BuildConfig = vocab.DEFAULT_CONFIG
 ) -> tuple[str, str]:
     """Compile a program to a native binary, run it, and answer `(stdout, stderr)`."""
-    return run_program(compile_text(text, arch))
+    return run_program(compile_text(text, config))
 
 
-def run(text: str, arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch) -> str:
+def run(text: str, config: vocab.BuildConfig = vocab.DEFAULT_CONFIG) -> str:
     """Compile a program to a native binary, run it, and assert zero leaks."""
-    stdout, stderr = run_both(text, arch)
+    stdout, stderr = run_both(text, config)
     assert stderr == "", f"unexpected stderr (memory leak?):\n{stderr}"
     return stdout
 
@@ -3862,10 +2340,10 @@ def main_program(body: str, declarations: str = "") -> str:
 
 
 def compile_text(
-    text: str, arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
+    text: str, config: vocab.BuildConfig = vocab.DEFAULT_CONFIG
 ) -> mir.Program:
     parsed = parser.Parser().program_from_file("main", parse(text))
-    return mir.lower(tir.elaborate(parsed, "Main", vocab.build_config("native", arch)))
+    return mir.lower(tir.elaborate(parsed, "Main", config))
 
 
 def load_program(files: dict[str, str], entry: str = "app/main.volute") -> mir.Program:

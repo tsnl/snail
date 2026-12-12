@@ -1,10 +1,10 @@
 """Typed IR and elaboration (`ast.Program -> tir.Program`).
 
-Every name, type, bound, impl coherence rule, `noa` constraint, escape set,
-and pattern decision tree is settled while constructing `tir.Program`.
-Structs, extern structs, and enums have distinct declaration nodes grouped
-under `DataDecl`/`DataType`, and value operators are synthesized as primitive
-`MethodDecl` impls rather than bespoke IR nodes. Nothing here knows about Wasm.
+Every name, type, bound, impl coherence rule, `noa` constraint, and pattern
+decision tree is settled while constructing `tir.Program`. Structs, extern
+structs, and enums have distinct declaration nodes grouped under
+`DataDecl`/`DataType`, and value operators are synthesized as primitive
+`MethodDecl` impls rather than bespoke IR nodes.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -28,7 +28,6 @@ __all__ = [
     "UINT8",
     "UNIT",
     "USIZE",
-    "AddrOf",
     "Array",
     "ArrayType",
     "Build",
@@ -39,7 +38,6 @@ __all__ = [
     "DataDecl",
     "DataType",
     "Decl",
-    "Deref",
     "EnumDecl",
     "Expr",
     "ExternLink",
@@ -52,9 +50,7 @@ __all__ = [
     "ImplDecl",
     "Index",
     "IntrinsicLink",
-    "Jump",
     "Local",
-    "Loop",
     "MethodBody",
     "MethodDecl",
     "Module",
@@ -64,11 +60,7 @@ __all__ = [
     "PrimUnary",
     "PrimitiveType",
     "Program",
-    "PtrType",
-    "RawAddrOf",
     "Seq",
-    "Set",
-    "SpanOf",
     "SpanType",
     "StructDecl",
     "Tag",
@@ -93,12 +85,10 @@ __all__ = [
     "free_params",
     "free_params_trait",
     "is_extern_struct",
-    "is_place",
     "is_type",
     "map_types",
     "match_trait_impl",
     "resolve_trait_impl",
-    "self_param_type",
     "struct_fields_of",
     "substitute",
     "substitute_arg",
@@ -120,7 +110,7 @@ def elaborate(
 ) -> Program:
     """Elaborate `program` into a fully typed, resolved `tir.Program`."""
     selected = select_program(program, config)
-    el = Elaborator(selected, config.arch)
+    el = Elaborator(selected)
     el.declare_modules()
     el.declare_headers()
     el.resolve_declarations()
@@ -128,9 +118,8 @@ def elaborate(
     main = el.resolve_entry(entry)
     return Program(
         entry=main,
-        arch=config.arch,
+        config=config,
         impls_by_trait={tr: tuple(xs) for tr, xs in el.impls_by_trait.items()},
-        arc_impl=el.arc_impl(),
     )
 
 
@@ -139,9 +128,8 @@ class Program:
     """An elaborated program, ready to lower from its validated `entry` main method."""
 
     entry: MethodDecl
-    arch: vocab.Arch
+    config: vocab.BuildConfig
     impls_by_trait: Mapping[TraitDecl, tuple[ImplDecl, ...]]
-    arc_impl: ImplDecl
 
 
 def is_type(arg: GenericArg) -> TypeIs[Type]:
@@ -164,8 +152,6 @@ def map_types(type_: Type, fn: Callable[[Type], Type]) -> Type:
                     tuple(map_types(a, fn) if is_type(a) else a for a in args),
                 )
             )
-        case PtrType(kind=kind, target=target):
-            return fn(PtrType(kind, map_types(target, fn)))
 
 
 def substitute_value(val: ValueArg, env: Mapping[GenericParam, GenericArg]) -> ValueArg:
@@ -202,8 +188,6 @@ def substitute(type_: Type, env: Mapping[GenericParam, GenericArg]) -> Type:
             return SpanType(substitute(element, env))
         case DataType(decl=decl, args=args):
             return DataType(decl, tuple(substitute_arg(a, env) for a in args))
-        case PtrType(kind=kind, target=target):
-            return PtrType(kind, substitute(target, env))
 
 
 def substitute_trait(ref: TraitRef, env: Mapping[GenericParam, GenericArg]) -> TraitRef:
@@ -239,8 +223,6 @@ def free_params(type_: Type) -> frozenset[GenericParam]:
                         walk(a)
                     elif isinstance(a, ValueParam):
                         found.add(a)
-            case PtrType(target=target):
-                walk(target)
 
     walk(type_)
     return frozenset(found)
@@ -415,8 +397,6 @@ def describe(type_: Type, qualified: bool = False) -> str:
             return f"{name}<{spelled}>"
         case ParamType(name=name):
             return name
-        case PtrType(kind=kind, target=target):
-            return f"{PTR_PREFIXES[kind]}{describe(target, qualified)}"
 
 
 def struct_fields_of(type_: DataType) -> tuple[FieldDecl, ...]:
@@ -467,28 +447,6 @@ def cases_of(
             )
         case ExternStructDecl():
             return ()
-
-
-def is_place(expr: Expr) -> bool:
-    match expr:
-        case Local() | Deref():
-            return True
-        case Field(receiver=r):
-            return (
-                isinstance(r.type, DataType)
-                and isinstance(r.type.decl, StructDecl)
-                and is_place(r)
-            )
-        case Index(receiver=r):
-            return isinstance(r.type, SpanType) or is_place(r)
-        case _:
-            return False
-
-
-def self_param_type(self_kind: vocab.SelfKind, receiver: Type) -> Type:
-    if self_kind in ("strong", "raw"):
-        return PtrType(self_kind, receiver)
-    return receiver
 
 
 def is_extern_struct(type_: Type) -> bool:
@@ -671,20 +629,13 @@ class MethodDecl:
     module: Module
     owner: ImplDecl | TraitDecl
     formals: tuple[GenericParam, ...]
-    self_kind: vocab.SelfKind | None
+    has_self: bool
     self_type: Type
     params: tuple[tuple[str, Type], ...]
     result: Type
     noa: bool = False
     body: MethodBody = None
     param_locals: tuple[int, ...] = ()
-    escaped: frozenset[int] = frozenset()
-    addressed: frozenset[int] = frozenset()
-
-    @property
-    def self_param_type(self) -> Type:
-        assert self.self_kind is not None
-        return self_param_type(self.self_kind, self.self_type)
 
 
 type Decl = DataDecl | TraitDecl
@@ -712,12 +663,6 @@ class SpanType:
     element: Type
 
 
-@dataclass(frozen=True)
-class PtrType:
-    kind: vocab.PtrKind
-    target: Type
-
-
 @dataclass(eq=False)
 class ParamType:
     """A rigid type parameter; compared and hashed by identity across declarations."""
@@ -743,7 +688,7 @@ class ValueConst:
     type: PrimitiveType
 
 
-type Type = PrimitiveType | DataType | ArrayType | SpanType | PtrType | ParamType
+type Type = PrimitiveType | DataType | ArrayType | SpanType | ParamType
 type ValueArg = ValueConst | ValueParam
 type GenericParam = ParamType | ValueParam
 type GenericArg = Type | ValueArg
@@ -756,15 +701,7 @@ AST_TYPE_NODES = (
     ast.IdType,
     ast.ArrayType,
     ast.SpanType,
-    ast.PtrType,
 )
-
-PTR_PREFIXES: Mapping[vocab.PtrKind, str] = {"strong": "&", "weak": "^", "raw": "*"}
-SELF_SPELLING: Mapping[vocab.SelfKind, str] = {
-    "value": "self",
-    "strong": "&self",
-    "raw": "*self",
-}
 
 BOOL = PrimitiveType("Bool")
 INT32 = PrimitiveType("Int32")
@@ -825,27 +762,7 @@ class If:
 
 
 @dataclass(frozen=True)
-class Loop:
-    label: int
-    body: Expr
-    type: Type
-
-
-@dataclass(frozen=True)
-class Jump:
-    label: int
-    kind: Literal["break", "continue"]
-    type: Type = field(default=NEVER, init=False)
-
-
-@dataclass(frozen=True)
 class Unreachable:
-    type: Type
-
-
-@dataclass(frozen=True)
-class Deref:
-    operand: Expr
     type: Type
 
 
@@ -864,31 +781,6 @@ class Index:
     receiver: Expr
     index: Expr
     type: Type
-
-
-@dataclass(frozen=True)
-class Set:
-    target: Expr
-    value: Expr
-    type: Type = field(default=UNIT, init=False)
-
-
-@dataclass(frozen=True)
-class AddrOf:
-    operand: Expr
-    type: PtrType
-
-
-@dataclass(frozen=True)
-class RawAddrOf:
-    target: Expr
-    type: PtrType
-
-
-@dataclass(frozen=True)
-class SpanOf:
-    operand: Expr
-    type: SpanType
 
 
 @dataclass(frozen=True)
@@ -949,16 +841,9 @@ type Expr = (
     | Var
     | Seq
     | If
-    | Loop
-    | Jump
     | Unreachable
-    | Deref
     | Field
     | Index
-    | Set
-    | AddrOf
-    | RawAddrOf
-    | SpanOf
     | Tag
     | Array
     | Build
@@ -987,7 +872,6 @@ class PendingImpl:
 @dataclass
 class Elaborator:
     program: ast.Program
-    arch: vocab.Arch = vocab.DEFAULT_CONFIG.arch
     modules: dict[str, Module] = field(default_factory=dict)
     modules_seeing: dict[Decl, list[Module]] = field(default_factory=dict)
     datas: dict[StructDecl | EnumDecl, ast.Struct | ast.Enum] = field(
@@ -1404,7 +1288,7 @@ class Elaborator:
                     module=core,
                     owner=impl,
                     formals=(),
-                    self_kind="value",
+                    has_self=True,
                     self_type=target,
                     params=params,
                     result=result,
@@ -1700,9 +1584,9 @@ class Elaborator:
                 if isinstance(f, ValueParam)
             }
             param_locals: list[int] = []
-            if method.self_kind is not None:
+            if method.has_self:
                 lid = next(ids)
-                values["self"] = Local(lid, "self", method.self_param_type)
+                values["self"] = Local(lid, "self", method.self_type)
                 param_locals.append(lid)
             for p_name, p_type in method.params:
                 lid = next(ids)
@@ -1713,8 +1597,6 @@ class Elaborator:
             )
             method.body = body_el.check(ast_def.body, method.result)
             method.param_locals = tuple(param_locals)
-            method.escaped = frozenset(body_el.escaped)
-            method.addressed = frozenset(body_el.addressed)
             self.elaborated_bodies.add(method)
         finally:
             self.elaborating_bodies.discard(method)
@@ -1950,7 +1832,7 @@ class Elaborator:
             module=module,
             owner=owner,
             formals=formals,
-            self_kind=node.self_kind,
+            has_self=node.has_self,
             self_type=self_type,
             params=tuple(params_map.items()),
             result=result,
@@ -1971,7 +1853,7 @@ class Elaborator:
             **dict(zip(trait_decl.formals, impl.trait.args, strict=True)),
         }
         ok = (
-            written.self_kind == required.self_kind
+            written.has_self == required.has_self
             and (written.noa or not required.noa)
             and len(written.formals) == len(required.formals)
             and len(written.params) == len(required.params)
@@ -1993,9 +1875,7 @@ class Elaborator:
             )
         if ok:
             return
-        self_prefix = (
-            () if required.self_kind is None else (SELF_SPELLING[required.self_kind],)
-        )
+        self_prefix = ("self",) if required.has_self else ()
         spelled = ", ".join(
             (
                 *self_prefix,
@@ -2031,7 +1911,7 @@ class Elaborator:
         found = hits[0] if len(hits) == 1 else None
         if (
             not isinstance(found, ResolvedCall)
-            or found.method.self_kind is not None
+            or found.method.has_self
             or found.method.formals
             or found.method.params
         ):
@@ -2041,14 +1921,6 @@ class Elaborator:
                 "entry main must be static, non-generic, and take no arguments",
             )
         return found.method
-
-    def arc_impl(self) -> ImplDecl:
-        arc_mod = self.modules["prelude.arc"]
-        arc = arc_mod.visible["Arc"]
-        for impl in arc_mod.inherent_impls:
-            if isinstance(impl.target, DataType) and impl.target.decl is arc:
-                return impl
-        raise InternalError("prelude.arc.Arc inherent impl is missing")
 
     def resolve(self, node: ast.TypeNode, scope: Scope, module: Module) -> Type:
         return self._resolve(node, scope, module, check_bounds=True)
@@ -2066,7 +1938,7 @@ class Elaborator:
                     return ValueConst(node.value, expected)
             elif not isinstance(node.value, bool):
                 return ValueConst(
-                    check_comptime_int(node.value, expected.name, self.arch, node.loc),
+                    check_comptime_int(node.value, expected.name, node.loc),
                     expected,
                 )
         if isinstance(node, ast.LidExpr) and isinstance(
@@ -2137,18 +2009,13 @@ class Elaborator:
                     assert isinstance(val.value, int) and not isinstance(
                         val.value, bool
                     )
-                    if not 0 <= val.value < (1 << (vocab.ptr_bits(self.arch) - 1)):
+                    if not 0 <= val.value < (1 << 63):
                         raise UserError(
                             node.loc,
                             "array-too-long",
                             f"an array cannot hold {val.value} values",
                         )
                 return ArrayType(elem, val)
-            case ast.PtrType(kind=kind, target=target):
-                return PtrType(
-                    kind,
-                    self._resolve(target, scope, module, check_bounds=check_bounds),
-                )
             case ast.IdType(name=name, arguments=arguments):
                 if name not in scope:
                     raise UserError(
@@ -2534,12 +2401,6 @@ def add_module_impl(module: Module, impl: ImplDecl) -> None:
 #
 
 
-@dataclass
-class LoopFrame:
-    label: int
-    broke: bool = False
-
-
 @dataclass(frozen=True)
 class BodyElaborator:
     elaborator: Elaborator
@@ -2547,9 +2408,6 @@ class BodyElaborator:
     types: Scope
     values: Mapping[str, Expr]
     ids: Iterator[int]
-    loop_frame: LoopFrame | None = None
-    escaped: set[int] = field(default_factory=set)
-    addressed: set[int] = field(default_factory=set)
     in_noa: bool = False
 
     def check_noa_call(self, method: MethodDecl, loc: Loc) -> None:
@@ -2559,46 +2417,6 @@ class BodyElaborator:
                 "noa-violation",
                 f"noa function cannot call allocating method {method.name!r}",
             )
-
-    def require_arc_escapable(
-        self,
-        operand: Expr,
-        loc: Loc,
-        *,
-        what: str,
-        err_id: Literal["invalid-conversion", "receiver-mismatch"],
-    ) -> None:
-        if is_raw_backed(operand):
-            raise UserError(
-                loc,
-                err_id,
-                f"cannot convert a raw pointer place to {what}",
-            )
-        if self.in_noa and not is_arc_backed(operand):
-            raise UserError(
-                loc,
-                "noa-violation",
-                "cannot allocate or escape a value in a noa function",
-            )
-        if (local_id := place_root_local(operand)) is not None:
-            self.escaped.add(local_id)
-
-    def make_addr_of(
-        self,
-        operand: Expr,
-        loc: Loc,
-        *,
-        err_id: Literal["invalid-conversion", "receiver-mismatch"],
-    ) -> AddrOf:
-        self.require_arc_escapable(
-            operand, loc, what=f"&{describe(operand.type)}", err_id=err_id
-        )
-        return AddrOf(operand, PtrType("strong", operand.type))
-
-    def make_raw_addr_of(self, target: Expr) -> RawAddrOf:
-        if (local_id := place_root_local(target)) is not None:
-            self.addressed.add(local_id)
-        return RawAddrOf(target, PtrType("raw", target.type))
 
     def fresh_local(self, name: str, ty: Type) -> Local:
         return Local(next(self.ids), name, ty)
@@ -2642,32 +2460,6 @@ class BodyElaborator:
                 return self.var(node, expected)
             case ast.MatchExpr():
                 return self.match(node, expected)
-            case ast.LoopExpr():
-                return self.loop(node)
-            case ast.JumpExpr():
-                return self.jump(node)
-            case ast.AssignExpr():
-                return self.assign(node)
-            case ast.AddrOfExpr(operand=operand):
-                inner_expected = (
-                    expected.target
-                    if isinstance(expected, PtrType) and expected.kind == "strong"
-                    else None
-                )
-                return self.make_addr_of(
-                    self.expr(operand, inner_expected),
-                    node.loc,
-                    err_id="invalid-conversion",
-                )
-            case ast.DerefExpr(operand=operand):
-                op = self.expr(operand)
-                if (target := deref_target(op.type)) is not None:
-                    return Deref(op, target)
-                raise UserError(
-                    node.loc,
-                    "undefined-operator",
-                    f"operator * is not defined for {describe(op.type)}",
-                )
             case ast.DotExpr():
                 return self.dot(node)
             case ast.IndexExpr():
@@ -2715,7 +2507,7 @@ class BodyElaborator:
             if isinstance(expected, PrimitiveType) and expected.name in vocab.INTEGERS
             else INT32
         )
-        if not vocab.literal_fits(value, ty.name, self.elaborator.arch):
+        if not vocab.literal_fits(value, ty.name):
             raise UserError(
                 loc, "literal-out-of-range", f"{value} is not a {describe(ty)}"
             )
@@ -2759,51 +2551,6 @@ class BodyElaborator:
                     f"this pattern does not match every {describe(init.type)}",
                 )
                 return Var(subj, init, tree, rest.type)
-
-    def loop(self, node: ast.LoopExpr) -> Loop:
-        frame = LoopFrame(next(self.ids))
-        body = replace(self, loop_frame=frame).check(node.body, UNIT)
-        return Loop(frame.label, body, UNIT if frame.broke else NEVER)
-
-    def jump(self, node: ast.JumpExpr) -> Jump:
-        if self.loop_frame is None:
-            raise UserError(
-                node.loc, "outside-loop", f"`{node.kind}` is outside any loop"
-            )
-        if node.kind == "break":
-            self.loop_frame.broke = True
-        return Jump(self.loop_frame.label, node.kind)
-
-    def assign(self, node: ast.AssignExpr) -> Expr:
-        if isinstance(node.target, ast.IndexExpr):
-            raw_receiver = self.expr(node.target.receiver)
-            derefed = auto_deref(raw_receiver)
-            if isinstance(derefed.type, ArrayType | SpanType):
-                target: Expr = Index(
-                    derefed, self.check(node.target.index, USIZE), derefed.type.element
-                )
-            else:
-                trait = self.elaborator.core_trait("IndexMut")
-                return self._lookup_and_call(
-                    raw_receiver.type,
-                    raw_receiver,
-                    "index_mut",
-                    (),
-                    (node.target.index, node.value),
-                    UNIT,
-                    node.loc,
-                    trait,
-                )
-        else:
-            target = self.expr(node.target)
-        if not is_place(target):
-            raise UserError(
-                node.target.loc,
-                "not-assignable",
-                "only a local, a field of a place, an element of a place or"
-                " span, or a dereference can be set",
-            )
-        return Set(target, self.check(node.value, target.type))
 
     def conversion(self, node: ast.ConversionExpr) -> Convert:
         value = self.expr(node.value)
@@ -2919,7 +2666,7 @@ class BodyElaborator:
         return Build(tag, fields, ty)
 
     def dot(self, node: ast.DotExpr) -> Field:
-        receiver = auto_deref(self.expr(node.receiver))
+        receiver = self.expr(node.receiver)
         if isinstance(receiver.type, DataType) and isinstance(
             receiver.type.decl, StructDecl
         ):
@@ -2934,15 +2681,14 @@ class BodyElaborator:
         )
 
     def index(self, node: ast.IndexExpr, expected: Type | None) -> Expr:
-        raw_receiver = self.expr(node.receiver)
-        derefed = auto_deref(raw_receiver)
-        if isinstance(derefed.type, ArrayType | SpanType):
+        receiver = self.expr(node.receiver)
+        if isinstance(receiver.type, ArrayType | SpanType):
             index = self.check(node.index, USIZE)
-            return Index(derefed, index, derefed.type.element)
+            return Index(receiver, index, receiver.type.element)
         trait = self.elaborator.core_trait("Index")
         return self._lookup_and_call(
-            raw_receiver.type,
-            raw_receiver,
+            receiver.type,
+            receiver,
             "index",
             (),
             (node.index,),
@@ -2967,7 +2713,7 @@ class BodyElaborator:
                 "missing-method",
                 f"{describe(owner)} has no method {node.method!r}",
             )
-        if hits[0].method.self_kind is None:
+        if not hits[0].method.has_self:
             return self._select_and_finish(
                 hits,
                 owner,
@@ -2984,14 +2730,11 @@ class BodyElaborator:
                 "receiver-mismatch",
                 "instance method requires a value receiver",
             )
-        recv = self.expr(node.arguments[0], owner)
-        adapted = self._adapt_ufcs_receiver(
-            hits[0], owner, recv, node.arguments[0].loc, node.loc
-        )
+        recv = self.check(node.arguments[0], owner)
         return self._select_and_finish(
             hits,
             owner,
-            adapted,
+            recv,
             node.type_arguments,
             node.arguments[1:],
             expected,
@@ -3015,7 +2758,7 @@ class BodyElaborator:
                 "missing-method",
                 f"{trait.name} has no method {node.method!r}",
             )
-        if trait_method.self_kind is None:
+        if not trait_method.has_self:
             raise UserError(
                 node.loc,
                 "receiver-mismatch",
@@ -3072,13 +2815,10 @@ class BodyElaborator:
                         trait_args,
                     )
                     if hits:
-                        adapted = self._adapt_direct_receiver(
-                            hits[0], receiver, node.loc
-                        )
                         return self._select_and_finish(
                             hits,
                             receiver.type,
-                            adapted,
+                            receiver,
                             (),
                             node.arguments[1:],
                             expected,
@@ -3091,20 +2831,24 @@ class BodyElaborator:
             )
             receiver = self.expr(node.arguments[0], self_hint)
             trait_args = resolve_args_for(receiver.type)
-            resolved = self._resolve_receiver(
-                receiver.type, receiver, node.method, node.loc, trait, trait_args
+            hits = self.elaborator.lookup_candidates(
+                receiver.type,
+                node.method,
+                node.loc,
+                self.module,
+                trait,
+                trait_args,
             )
-            if resolved is None:
+            if not hits:
                 raise UserError(
                     node.loc,
                     "unsatisfied-bound",
                     f"{describe(receiver.type)} does not implement {trait.name}",
                 )
-            hits, hit_owner, hit_recv = resolved
             return self._select_and_finish(
                 hits,
-                hit_owner,
-                hit_recv,
+                receiver.type,
+                receiver,
                 (),
                 node.arguments[1:],
                 expected,
@@ -3209,28 +2953,6 @@ class BodyElaborator:
                 return narrowed[0]
         return None
 
-    def _adapt_ufcs_receiver(
-        self,
-        hit: LookupHit,
-        owner: Type,
-        receiver: Expr,
-        recv_loc: Loc,
-        call_loc: Loc,
-    ) -> Expr:
-        cur_recv, cur_owner = receiver, receiver.type
-        if cur_owner == owner:
-            return self._adapt_direct_receiver(hit, cur_recv, call_loc)
-        while (inner := deref_target(cur_owner)) is not None:
-            assert isinstance(cur_owner, PtrType)
-            if inner == owner:
-                return self._adapt_deref_receiver(
-                    hit, cur_recv, cur_owner, inner, call_loc
-                )
-            cur_recv = Deref(cur_recv, inner)
-            cur_owner = inner
-        coerced = self.coerce(receiver, owner, recv_loc)
-        return self._adapt_direct_receiver(hit, coerced, call_loc)
-
     def _lookup_and_call(
         self,
         owner: Type,
@@ -3243,32 +2965,29 @@ class BodyElaborator:
         only: TraitDecl | None = None,
         trait_args: tuple[GenericArg, ...] = (),
     ) -> Expr:
-        if receiver is not None and only is None and name in ("len", "span"):
-            derefed = auto_deref(receiver)
-            if isinstance(derefed.type, ArrayType):
-                if type_args or arguments:
-                    raise UserError(
-                        loc,
-                        "argument-count",
-                        f"{name} takes a receiver and 0 arguments",
-                    )
-                if name == "len":
-                    length = derefed.type.length
-                    len_expr: Expr = (
-                        Const(length.value, USIZE)
-                        if isinstance(length, ValueConst)
-                        else ValueRef(length, USIZE)
-                    )
-                    return Seq(derefed, len_expr, USIZE)
-                self.require_arc_escapable(
-                    derefed,
+        if (
+            receiver is not None
+            and only is None
+            and name == "len"
+            and isinstance(receiver.type, ArrayType)
+        ):
+            if type_args or arguments:
+                raise UserError(
                     loc,
-                    what=f"[]{describe(derefed.type.element)}",
-                    err_id="invalid-conversion",
+                    "argument-count",
+                    "len takes a receiver and 0 arguments",
                 )
-                return SpanOf(derefed, SpanType(derefed.type.element))
-        resolved = self._resolve_receiver(owner, receiver, name, loc, only, trait_args)
-        if resolved is None:
+            length = receiver.type.length
+            len_expr: Expr = (
+                Const(length.value, USIZE)
+                if isinstance(length, ValueConst)
+                else ValueRef(length, USIZE)
+            )
+            return Seq(receiver, len_expr, USIZE)
+        hits = self.elaborator.lookup_candidates(
+            owner, name, loc, self.module, only, trait_args
+        )
+        if not hits:
             if only is not None and name in only.methods:
                 suffix = (
                     f"<{', '.join(describe_arg(a) for a in trait_args)}>"
@@ -3283,81 +3002,9 @@ class BodyElaborator:
             raise UserError(
                 loc, "missing-method", f"{describe(owner)} has no method {name!r}"
             )
-        hits, hit_owner, hit_recv = resolved
         return self._select_and_finish(
-            hits, hit_owner, hit_recv, type_args, arguments, expected, loc
+            hits, owner, receiver, type_args, arguments, expected, loc
         )
-
-    def _resolve_receiver(
-        self,
-        owner: Type,
-        receiver: Expr | None,
-        name: str,
-        loc: Loc,
-        only: TraitDecl | None,
-        trait_args: tuple[GenericArg, ...] = (),
-    ) -> tuple[list[LookupHit], Type, Expr | None] | None:
-        hits = self.elaborator.lookup_candidates(
-            owner, name, loc, self.module, only, trait_args
-        )
-        if hits:
-            if receiver is not None:
-                receiver = self._adapt_direct_receiver(hits[0], receiver, loc)
-            return hits, owner, receiver
-        if receiver is None:
-            return None
-        cur_recv, cur_owner = receiver, owner
-        while (inner := deref_target(cur_owner)) is not None:
-            inner_hits = self.elaborator.lookup_candidates(
-                inner, name, loc, self.module, only, trait_args
-            )
-            if inner_hits:
-                assert isinstance(cur_owner, PtrType)
-                cur_recv = self._adapt_deref_receiver(
-                    inner_hits[0], cur_recv, cur_owner, inner, loc
-                )
-                return inner_hits, inner, cur_recv
-            cur_recv = Deref(cur_recv, inner)
-            cur_owner = inner
-        return None
-
-    def _adapt_direct_receiver(self, hit: LookupHit, receiver: Expr, loc: Loc) -> Expr:
-        kind = hit.method.self_kind
-        if kind == "raw":
-            if not is_place(receiver):
-                raise UserError(
-                    loc,
-                    "not-assignable",
-                    f"method {hit.method.name!r} takes `*self`, which requires a place",
-                )
-            return self.make_raw_addr_of(receiver)
-        if kind == "strong":
-            return self.make_addr_of(receiver, loc, err_id="receiver-mismatch")
-        return receiver
-
-    def _adapt_deref_receiver(
-        self,
-        hit: LookupHit,
-        receiver: Expr,
-        ptr_type: PtrType,
-        inner: Type,
-        loc: Loc,
-    ) -> Expr:
-        kind = hit.method.self_kind
-        if kind == "strong":
-            if ptr_type.kind == "raw":
-                raise UserError(
-                    loc,
-                    "receiver-mismatch",
-                    f"cannot call `&self` method {hit.method.name!r} through a"
-                    f" raw pointer {describe(ptr_type)}; use `*self` instead",
-                )
-            return receiver
-        if kind == "raw":
-            if ptr_type.kind == "raw":
-                return receiver
-            return self.make_raw_addr_of(Deref(receiver, inner))
-        return Deref(receiver, inner)
 
     def _signature_view(
         self, hit: LookupHit, owner: Type
@@ -3404,10 +3051,10 @@ class BodyElaborator:
             )
         # All hits share the same parameterized trait and method signature shape.
         proto = hits[0].method
-        if (proto.self_kind is not None) != (receiver is not None):
+        if proto.has_self != (receiver is not None):
             message = (
                 "instance method requires a value receiver"
-                if proto.self_kind is not None
+                if proto.has_self
                 else "static method requires a type receiver"
             )
             raise UserError(loc, "receiver-mismatch", message)
@@ -3524,10 +3171,10 @@ class BodyElaborator:
     ) -> Expr:
         method = hit.method
         self.check_noa_call(method, loc)
-        if (method.self_kind is not None) != (receiver is not None):
+        if method.has_self != (receiver is not None):
             message = (
                 "instance method requires a value receiver"
-                if method.self_kind is not None
+                if method.has_self
                 else "static method requires a type receiver"
             )
             raise UserError(loc, "receiver-mismatch", message)
@@ -4133,8 +3780,6 @@ type Cont = (
     tuple[Literal["var"], int, Expr]
     | tuple[Literal["seq"], Expr]
     | tuple[Literal["if"], Expr, Expr]
-    | tuple[Literal["loop"], int, Expr]
-    | tuple[Literal["set"], int]
     | tuple[Literal["convert"], vocab.PrimitiveType]
     | tuple[Literal["return"], ComptimeFrame, CallKey]
     | KCall
@@ -4159,12 +3804,9 @@ def eval_comptime(elaborator: Elaborator, root: Expr, loc: Loc) -> ComptimeVal:
             case PrimConst(value=v):
                 return v, None
             case PrimUnary(op=op, prim=prim):
-                return eval_prim_unary(op, prim, args[0], elaborator.arch, loc), None
+                return eval_prim_unary(op, prim, args[0], loc), None
             case PrimBinary(op=op, prim=prim):
-                return (
-                    eval_prim_binary(op, prim, args[0], args[1], elaborator.arch, loc),
-                    None,
-                )
+                return eval_prim_binary(op, prim, args[0], args[1], loc), None
             case None | ExternLink() | IntrinsicLink():
                 raise UserError(
                     loc,
@@ -4234,27 +3876,6 @@ def eval_comptime(elaborator: Elaborator, root: Expr, loc: Loc) -> ComptimeVal:
                 case If(condition=cond, then=then, otherwise=otherwise):
                     stack.append(("if", then, otherwise))
                     expr = cond
-                case Loop(label=label, body=body):
-                    stack.append(("loop", label, body))
-                    expr = body
-                case Jump(label=label, kind=kind):
-                    while True:
-                        top = stack[-1]
-                        if (
-                            isinstance(top, tuple)
-                            and top[0] == "loop"
-                            and top[1] == label
-                        ):
-                            break
-                        stack.pop()
-                    if kind == "break":
-                        stack.pop()
-                        val, expr = None, None
-                    else:
-                        expr = top[2]
-                case Set(target=Local(id=lid), value=value):
-                    stack.append(("set", lid))
-                    expr = value
                 case Convert(value=value, type=target):
                     if target.name not in VALUE_PARAM_PRIMS:
                         raise UserError(
@@ -4317,16 +3938,8 @@ def eval_comptime(elaborator: Elaborator, root: Expr, loc: Loc) -> ComptimeVal:
                     case ("if", then, otherwise):
                         assert isinstance(val, bool)
                         expr = then if val else otherwise
-                    case ("loop", _, body):
-                        stack.append(cont)
-                        expr = body
-                    case ("set", lid):
-                        frame[0][lid] = val
-                        val = None
                     case ("convert", target_prim):
-                        val = eval_comptime_convert(
-                            val, target_prim, elaborator.arch, loc
-                        )
+                        val = eval_comptime_convert(val, target_prim, loc)
                     case ("return", caller, call_key):
                         active.discard(call_key)
                         frame = caller
@@ -4363,22 +3976,14 @@ def resolve_comptime_call(
     return method, impl, impl_args, method_args, recv_ty
 
 
-def prim_bits(prim: vocab.PrimitiveType, arch: vocab.Arch) -> int:
-    if prim == "USize":
-        return vocab.ptr_bits(arch)
-    return vocab.WIDTHS.get(prim, 64 if prim in ("Int64", "UInt64") else 32)
-
-
-def check_comptime_int(
-    value: int, prim: vocab.PrimitiveType, arch: vocab.Arch, loc: Loc
-) -> int:
-    if not vocab.literal_fits(value, prim, arch):
+def check_comptime_int(value: int, prim: vocab.PrimitiveType, loc: Loc) -> int:
+    if not vocab.literal_fits(value, prim):
         raise UserError(loc, "literal-out-of-range", f"{value} is not a {prim}")
     return value
 
 
 def eval_comptime_convert(
-    val: ComptimeVal, target: vocab.PrimitiveType, arch: vocab.Arch, loc: Loc
+    val: ComptimeVal, target: vocab.PrimitiveType, loc: Loc
 ) -> ComptimeVal:
     if not isinstance(val, int):
         raise UserError(
@@ -4388,14 +3993,13 @@ def eval_comptime_convert(
         )
     if target == "Bool":
         return bool(val)
-    return check_comptime_int(int(val), target, arch, loc)
+    return check_comptime_int(int(val), target, loc)
 
 
 def eval_prim_unary(
     op: vocab.UnaryOperator,
     prim: vocab.PrimitiveType,
     val: ComptimeVal,
-    arch: vocab.Arch,
     loc: Loc,
 ) -> ComptimeVal:
     if prim not in VALUE_PARAM_PRIMS:
@@ -4408,11 +4012,11 @@ def eval_prim_unary(
             return not val
         case "-":
             assert isinstance(val, int) and not isinstance(val, bool)
-            return check_comptime_int(-val, prim, arch, loc)
+            return check_comptime_int(-val, prim, loc)
         case "~":
             assert isinstance(val, int) and not isinstance(val, bool)
             if prim in vocab.UNSIGNED:
-                return (~val) & ((1 << prim_bits(prim, arch)) - 1)
+                return (~val) & ((1 << vocab.int_bits(prim)) - 1)
             return ~val
 
 
@@ -4421,7 +4025,6 @@ def eval_prim_binary(
     prim: vocab.PrimitiveType,
     left: ComptimeVal,
     right: ComptimeVal,
-    arch: vocab.Arch,
     loc: Loc,
 ) -> ComptimeVal:
     if prim not in VALUE_PARAM_PRIMS:
@@ -4448,17 +4051,17 @@ def eval_prim_binary(
         case ">=":
             return left >= right
         case "+":
-            return check_comptime_int(left + right, prim, arch, loc)
+            return check_comptime_int(left + right, prim, loc)
         case "-":
-            return check_comptime_int(left - right, prim, arch, loc)
+            return check_comptime_int(left - right, prim, loc)
         case "*":
-            return check_comptime_int(left * right, prim, arch, loc)
+            return check_comptime_int(left * right, prim, loc)
         case "/" | "%":
             if right == 0:
                 raise UserError(
                     loc, "not-comptime", "division by zero in compile-time expression"
                 )
-            low, _ = vocab.limits(prim, arch)
+            low, _ = vocab.limits(prim)
             if prim in vocab.SIGNED and left == low and right == -1:
                 raise UserError(loc, "literal-out-of-range", f"{-left} is not a {prim}")
             quot = abs(left) // abs(right)
@@ -4472,7 +4075,7 @@ def eval_prim_binary(
         case "^":
             return left ^ right
         case "<<" | ">>":
-            bits = prim_bits(prim, arch)
+            bits = vocab.int_bits(prim)
             if not 0 <= right < bits:
                 raise UserError(
                     loc,
@@ -4480,7 +4083,7 @@ def eval_prim_binary(
                     f"shift count {right} is out of range for {prim}",
                 )
             return (
-                check_comptime_int(left << right, prim, arch, loc)
+                check_comptime_int(left << right, prim, loc)
                 if op == "<<"
                 else left >> right
             )
@@ -4504,8 +4107,6 @@ def type_children(
             return ((e1, e2), (n1, n2))
         case SpanType(element=e1), SpanType(element=e2):
             return ((e1, e2),)
-        case PtrType(kind=k1, target=t1), PtrType(kind=k2, target=t2) if k1 == k2:
-            return ((t1, t2),)
         case _:
             return None
 
@@ -4537,8 +4138,6 @@ def impl_target_key(node: ast.Impl, module: Module) -> TargetKey:
             return "array"
         case ast.SpanType():
             return "span"
-        case ast.PtrType(kind=kind):
-            return ("ptr", kind)
         case _:
             return None
 
@@ -4553,8 +4152,6 @@ def type_key(type_: Type) -> TargetKey:
             return "array"
         case SpanType():
             return "span"
-        case PtrType(kind=kind):
-            return ("ptr", kind)
         case ParamType():
             return None
 
@@ -4566,7 +4163,7 @@ def is_local_type(type_: Type, module: Module) -> bool:
     if isinstance(type_, DataType):
         return type_.decl.module is module
     return is_prelude(module.name) and isinstance(
-        type_, PrimitiveType | ArrayType | SpanType | PtrType
+        type_, PrimitiveType | ArrayType | SpanType
     )
 
 
@@ -4684,18 +4281,6 @@ def type_scope(
     return scope
 
 
-def deref_target(type_: Type) -> Type | None:
-    if isinstance(type_, PtrType) and type_.kind in ("strong", "raw"):
-        return type_.target
-    return None
-
-
-def auto_deref(expr: Expr) -> Expr:
-    while (target := deref_target(expr.type)) is not None:
-        expr = Deref(expr, target)
-    return expr
-
-
 def call_hit(
     hit: ResolvedCall | BoundCall,
     owner: Type,
@@ -4740,40 +4325,6 @@ def is_numeric_literal(node: ast.ExprNode) -> bool:
     )
 
 
-def place_root(expr: Expr) -> Expr:
-    while True:
-        match expr:
-            case Field(receiver=r):
-                expr = r
-            case Index(receiver=r) if not isinstance(r.type, SpanType):
-                expr = r
-            case _:
-                return expr
-
-
-def is_arc_backed(expr: Expr) -> bool:
-    root = place_root(expr)
-    return (
-        isinstance(root, Deref)
-        and isinstance(root.operand.type, PtrType)
-        and root.operand.type.kind == "strong"
-    ) or (isinstance(root, Index) and isinstance(root.receiver.type, SpanType))
-
-
-def is_raw_backed(expr: Expr) -> bool:
-    root = place_root(expr)
-    return (
-        isinstance(root, Deref)
-        and isinstance(root.operand.type, PtrType)
-        and root.operand.type.kind == "raw"
-    )
-
-
-def place_root_local(expr: Expr) -> int | None:
-    root = place_root(expr)
-    return root.id if isinstance(root, Local) else None
-
-
 def unique_map[T](items: Iterable[tuple[str, Loc, T]], what: str) -> dict[str, T]:
     result: dict[str, T] = {}
     for name, loc, value in items:
@@ -4799,15 +4350,15 @@ def cfg_matches(cfgs: tuple[ast.CfgPredicate, ...], config: vocab.BuildConfig) -
     matched = True
     for pred in cfgs:
         match pred.key:
-            case "host":
-                if pred.value not in vocab.TARGETS:
-                    valid = ", ".join(vocab.TARGETS)
+            case "os":
+                if pred.value not in vocab.OSES:
+                    valid = ", ".join(vocab.OSES)
                     raise UserError(
                         pred.loc,
                         "invalid-cfg",
-                        f"unknown cfg host {pred.value!r}; expected one of: {valid}",
+                        f"unknown cfg os {pred.value!r}; expected one of: {valid}",
                     )
-                if pred.value != config.host:
+                if pred.value != config.os:
                     matched = False
             case "arch":
                 if pred.value not in vocab.ARCHES:
@@ -4823,7 +4374,7 @@ def cfg_matches(cfgs: tuple[ast.CfgPredicate, ...], config: vocab.BuildConfig) -
                 raise UserError(
                     pred.loc,
                     "invalid-cfg",
-                    f"unknown cfg key {pred.key!r}; expected 'host' or 'arch'",
+                    f"unknown cfg key {pred.key!r}; expected 'os' or 'arch'",
                 )
     return matched
 

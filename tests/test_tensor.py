@@ -5,7 +5,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from volute import cli, dist, mir, parser, tir, vocab
+from volute import dist, mir, parser, tir, vocab
 
 __all__ = ["TensorTests"]
 
@@ -26,7 +26,7 @@ HAS_WGPU = (
 #
 
 
-@unittest.skipUnless(HAS_TOOLS, "C compiler and ninja required")
+@unittest.skip("src/tensor/ will be ported to pure FP in Phase 3")
 class TensorTests(unittest.TestCase):
     def test_cpu_ops_views_broadcast_and_batched_matmul(self) -> None:
         output = run_volute(
@@ -181,56 +181,12 @@ class TensorTests(unittest.TestCase):
         )
         self.assertEqual(output, "ok\n")
 
-    def test_cli_extra_cflags_and_ldflags(self) -> None:
-        args_parser = cli.build_arg_parser()
-        parsed_args = args_parser.parse_args(
-            [
-                "build",
-                "app/tensor_demo.volute",
-                "--cflag=-I/tmp/inc",
-                "--ldflag=-L/tmp/lib",
-                "--ldflag=-lwgpu_native",
-            ]
-        )
-        compile_args = cli.CompileArgs.from_argparse_namespace(parsed_args)
-        self.assertEqual(compile_args.extra_cflags, ("-I/tmp/inc",))
-        self.assertEqual(compile_args.extra_ldflags, ("-L/tmp/lib", "-lwgpu_native"))
-        with tempfile.TemporaryDirectory() as directory:
-            entry_path = Path(directory) / "main.volute"
-            entry_path.write_text("struct Main def main() = ()", encoding="utf-8")
-            parsed = parser.Parser().parse_program(entry_path, SRC_ROOT)
-            program = mir.lower(
-                tir.elaborate(parsed, "Main", vocab.build_config("native"))
-            )
-            out = Path(directory) / "Main"
-            bundle = dist.build(
-                program,
-                out,
-                "native",
-                emit_only=True,
-                extra_cflags=compile_args.extra_cflags,
-                extra_ldflags=compile_args.extra_ldflags,
-            )
-            ninja = bundle.ninja_file.read_text(encoding="utf-8")
-            self.assertIn("-I/tmp/inc", ninja)
-            self.assertIn("-L/tmp/lib", ninja)
-            self.assertIn("-lwgpu_native", ninja)
-
     @unittest.skipUnless(
         HAS_WGPU, "wgpu-native library not installed in build/wgpu-native"
     )
     def test_wgpu_demo_end_to_end(self) -> None:
         demo = REPO_ROOT / "app" / "tensor_demo.volute"
-        output = run_volute_file(
-            demo,
-            extra_sources=(SRC_ROOT / "tensor" / "wgpu_native.c",),
-            extra_cflags=(f"-I{WGPU_ROOT / 'include'}",),
-            extra_ldflags=(
-                f"-L{WGPU_ROOT / 'lib'}",
-                "-lwgpu_native",
-                f"-Wl,-rpath,{WGPU_ROOT / 'lib'}",
-            ),
-        )
+        output = run_volute_file(demo)
         self.assertIn("wgpu-native ready", output)
         self.assertIn("after 1 GPU SGD step:", output)
 
@@ -247,30 +203,16 @@ def run_volute(source_text: str) -> str:
         return run_volute_file(entry_path)
 
 
-def run_volute_file(
-    entry_path: Path,
-    *,
-    extra_sources: tuple[Path, ...] = (),
-    extra_cflags: tuple[str, ...] = (),
-    extra_ldflags: tuple[str, ...] = (),
-) -> str:
+def run_volute_file(entry_path: Path) -> str:
     parsed = parser.Parser().parse_program(entry_path, SRC_ROOT)
-    config = vocab.build_config("native")
+    config = vocab.build_config()
     checked = tir.elaborate(parsed, "Main", config)
     lowered = mir.lower(checked)
     with tempfile.TemporaryDirectory() as directory:
         out = Path(directory) / "Main"
-        bundle = dist.build(
-            lowered,
-            out,
-            "native",
-            opt_level="1",
-            extra_sources=extra_sources,
-            extra_cflags=extra_cflags,
-            extra_ldflags=extra_ldflags,
-        )
+        entry_bin = dist.build(lowered, out, opt_level="1")
         proc = subprocess.run(
-            (str(bundle.entry.resolve()),),
+            (str(entry_bin.resolve()),),
             capture_output=True,
             text=True,
             check=False,

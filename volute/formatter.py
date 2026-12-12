@@ -245,8 +245,7 @@ class Formatter:
         params_node = self.required(node, "params")
         params: list[str] = []
         if params_node.child_by_field_name("self") is not None:
-            sk = params_node.child_by_field_name("self_kind")
-            params.append("self" if sk is None else f"{node_text(sk)}self")
+            params.append("self")
         params.extend(
             self.format_param(c) for c in params_node.named_children if not c.is_extra
         )
@@ -314,24 +313,6 @@ class Formatter:
                 first = self.format_expr(self.required(node, "first"))
                 rest = self.format_expr(self.required(node, "rest"))
                 text = f"{first};\n{rest}"
-            case "assign_expr":
-                target = self.format_expr(self.required(node, "target"))
-                val_node = self.required(node, "value")
-                text = (
-                    f"{target} ={self.hang_rhs(val_node, self.format_expr(val_node))}"
-                )
-            case "while_expr":
-                cond = self.format_expr(self.required(node, "condition"))
-                body_node = self.required(node, "body")
-                body = self.format_expr(body_node)
-                text = f"while {cond} do{self.hang_loop(body_node, body)}"
-            case "loop_expr":
-                body_node = self.required(node, "body")
-                text = f"loop{self.hang_loop(body_node, self.format_expr(body_node))}"
-            case "break_expr":
-                text = "break"
-            case "continue_expr":
-                text = "continue"
             case "if_expr":
                 text = self.format_if(node)
             case "match_expr":
@@ -482,19 +463,10 @@ class Formatter:
             return f" {self.format_if(node, multiline=True)}"
         return self.hang_branch(node, self.format_expr(node))
 
-    def hang_loop(self, node: tree_sitter.Node, text: str) -> str:
-        if self.is_paren_block(node, text):
-            return f"\n{text}"
-        if "\n" in text:
-            return f"\n{indent(text)}"
-        return f" {text}"
-
     def hang_rhs(self, node: tree_sitter.Node, text: str) -> str:
         if self.is_paren_block(node, text):
             return f"\n{text}"
-        if self.node_comments(node) or (
-            "\n" in text and node.type in ("if_expr", "while_expr", "loop_expr")
-        ):
+        if self.node_comments(node) or ("\n" in text and node.type == "if_expr"):
             return f"\n{indent(text)}"
         return f" {text}"
 
@@ -564,15 +536,10 @@ class Formatter:
                 return f"{self.field_text(node, 'name')}{args}"
             case "primitive_type":
                 return node_text(node)
-            case "array_type":
+            case _:
                 length_node = node.child_by_field_name("length")
                 length = "" if length_node is None else self.format_expr(length_node)
                 return f"[{length}]{self.format_type(self.required(node, 'element'))}"
-            case _:
-                return (
-                    f"{self.field_text(node, 'kind')}"
-                    f"{self.format_type(self.required(node, 'target'))}"
-                )
 
     def format_type_args(self, node: tree_sitter.Node | None) -> str:
         if node is None:
@@ -750,8 +717,6 @@ def starts_a_line(
             | ("var_expr", "init" | "rest")
             | ("sequence_expr", "rest")
             | ("if_expr", "consequence" | "alternative")
-            | ("while_expr" | "loop_expr", "body")
-            | ("assign_expr", "value")
         ):
             return True
         case (

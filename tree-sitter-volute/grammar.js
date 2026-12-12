@@ -26,7 +26,6 @@ export default grammar({
             "export", "import", "derive", "cfg", "fmt", "include_str",
             "match", "with", "and", "or",
             "if", "then", "else", "true", "false", "extern", "intrinsic", "from",
-            "while", "do", "loop", "break", "continue",
         ],
     },
 
@@ -77,7 +76,7 @@ export default grammar({
             ")",
         ),
 
-        // `cfg(host = browser, arch = wasm32)` selects a definition for matching builds.
+        // `cfg(os = linux, arch = x86_64)` selects a definition for matching builds.
         cfg_list: $ => repeat1($.cfg_attribute),
 
         cfg_attribute: $ => seq(
@@ -214,9 +213,8 @@ export default grammar({
         // As in the yacc grammar for C (doc/c-grammar/c.y), precedence is the
         // shape of the rules: a ladder of tiers, each an expression of the
         // tier just tighter or one of its own forms. `tier` writes a binary
-        // tier. `if`, `match` and closures run as far right as they can, so
-        // none is an operand of an operator, and neither is a loop: an
-        // expression may end in one.
+        // tier. `if` and `match` run as far right as they can, so neither is an
+        // operand of an operator: an expression may end in one.
         //
         // A block is a chain of statements, each a `var` binding or an
         // expression ended by `;`, then a value. A def's body and the inside
@@ -246,50 +244,11 @@ export default grammar({
         ),
 
         _value_expr: $ => choice(
-            $._assign_expr,
-            alias($._assign_then_open, $.assign_expr),
+            $._or_expr,
             $._open_expr,
         ),
 
-        _open_expr: $ => choice($.if_expr, $.match_expr, $._loop),
-
-        // A loop's body is closed, as a rule a block in parentheses, so a loop
-        // is the same in a match arm. `break` leaves the innermost loop, and
-        // `continue` starts its next round.
-        _loop: $ => choice($.while_expr, $.loop_expr, $.break_expr, $.continue_expr),
-
-        // `while i < n do (...)` tests its condition before each round.
-        while_expr: $ => seq(
-            "while",
-            field("condition", $._value_expr),
-            "do",
-            field("body", $._closed_expr),
-        ),
-
-        loop_expr: $ => seq("loop", field("body", $._closed_expr)),
-
-        break_expr: _ => "break",
-
-        continue_expr: _ => "continue",
-
-        // `n = n + 1` sets a local, `p.x = 0` a field and `a[i] = v` an
-        // element; the target is checked, not parsed, to be one of them, so
-        // `a = b = c` sets `a = b`, which is none. `=` binds loosest, and
-        // what it sets may end in an open form: `best = if a > b then a else b`.
-        _assign_expr: $ => choice(
-            $._or_expr,
-            alias($._assign_operation, $.assign_expr),
-        ),
-        _assign_operation: $ => seq(
-            field("target", $._assign_expr),
-            "=",
-            field("value", $._or_expr),
-        ),
-        _assign_then_open: $ => seq(
-            field("target", $._assign_expr),
-            "=",
-            field("value", $._open_expr),
-        ),
+        _open_expr: $ => choice($.if_expr, $.match_expr),
 
         // `&`, `^`, and `|` bind tighter than comparisons, so `x & 1 == 0` and
         // `a | b == c` group the bitwise operation first.
@@ -304,10 +263,10 @@ export default grammar({
         ...tier("additive", choice("+", "-"), "multiplicative"),
         ...tier("multiplicative", choice("*", "/", "%"), "unary"),
 
-        // A unary operator (`-`, `!`, `~`, `&`, `*`).
+        // A unary operator (`-`, `!`, `~`).
         _unary_expr: $ => choice($._closed_expr, $.unary_expr),
         unary_expr: $ => seq(
-            field("operator", choice("-", "!", "~", "&", "*")),
+            field("operator", choice("-", "!", "~")),
             field("operand", $._unary_expr),
         ),
 
@@ -354,7 +313,7 @@ export default grammar({
         match_arm: $ => seq(
             field("pattern", $.pattern),
             "->",
-            field("body", choice($._bit_xor_expr, $._loop)),
+            field("body", $._bit_xor_expr),
         ),
 
         // A case is always written with its enum: `List::Cons { head, tail }`.
@@ -493,13 +452,7 @@ export default grammar({
         //
 
         type: $ => choice(
-            $.id_type, $.primitive_type, $.array_type, $.ptr_type,
-        ),
-
-        // Pointer types: `&T` (strong ARC), `^T` (weak), `*T` (raw C pointer).
-        ptr_type: $ => seq(
-            field("kind", choice("&", "^", "*")),
-            field("target", $.type),
+            $.id_type, $.primitive_type, $.array_type,
         ),
 
         id_type: $ => seq(
@@ -559,7 +512,7 @@ export default grammar({
             ),
             seq(field("name", $.lid), ":", field("value_type", $.type)),
         ),
-        // Scalar comptime value arguments (excluding array/pointer prefixes so `<...>` stays conflict-free LR(1)).
+        // Scalar comptime value arguments (excluding array prefixes so `<...>` stays conflict-free LR(1)).
         ...tier("arg_add", choice("+", "-"), "arg_mul"),
         ...tier("arg_mul", choice("*", "/", "%"), "arg_unary"),
         _arg_unary_expr: $ => choice(
@@ -584,7 +537,6 @@ export default grammar({
         param_list: $ => choice($.self_param_list, $.plain_param_list),
         self_param_list: $ => seq(
             "(",
-            optional(field("self_kind", choice("&", "*"))),
             field("self", "self"),
             optional(choice(
                 field("trailing_comma", ","),

@@ -28,9 +28,9 @@ test: sync
 check: sync
 	uv run --locked ruff check .
 	uv run --locked ruff format --check .
-	uv run --locked basedpyright
-	uv run --locked volute format --check
+	uv run --locked python -m basedpyright
+	uv run --locked volute format --check examples volute/lib
 
 format:
 	uv run --locked ruff format .
-	uv run --locked volute format
+	uv run --locked volute format examples volute/lib

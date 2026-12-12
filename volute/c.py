@@ -7,8 +7,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 
 from . import mir, vocab
-from .c_writer import CWriter, c_string, prototype
-from .excepts import InternalError
+from .c_writer import CWriter, prototype
 
 __all__ = ["Emitter", "FunctionEmitter", "Unit", "emit"]
 
@@ -44,12 +43,10 @@ class Emitter:
     arc_helpers: dict[tuple[mir.ArcPlan, bool], str] = field(
         default_factory=dict, init=False
     )
-    drop_ids: dict[str, int] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         for f in (
             *self.program.functions,
-            *self.program.intrinsics,
             *self.program.externs,
         ):
             stem = re.sub(r"[^A-Za-z0-9]+", "_", f.name).strip("_")
@@ -118,14 +115,9 @@ class Emitter:
 
     def emit(self) -> Unit:
         hdr = self.header()
-        has_alloc = any(i.link_name == "heap_alloc" for i in self.program.intrinsics)
-        has_drop = any(i.link_name == "call_drop" for i in self.program.intrinsics)
 
-        # Emit bodies first so constants, ARC helpers, and drop IDs are populated.
+        # Emit bodies first so constants and helpers are populated.
         bodies = CWriter()
-        for intr in self.program.intrinsics:
-            self.emit_intrinsic(bodies, intr)
-            bodies.blank()
         for ext in self.program.externs:
             self.emit_extern(bodies, ext)
             bodies.blank()
@@ -150,11 +142,8 @@ class Emitter:
         w.line('#include "volute_runtime.h"')
         w.blank()
         w.stmt(
-            f'_Static_assert(sizeof(uintptr_t) == {vocab.ptr_bytes(self.program.arch)}, "wrong target pointer width")'
+            f'_Static_assert(sizeof(uintptr_t) == {mir.PTR_SIZE}, "wrong target pointer width")'
         )
-        if has_alloc:
-            w.blank()
-            self.emit_type_table(w)
         if self.constants:
             w.blank()
             for (data, align), name in self.constants.items():
@@ -162,9 +151,6 @@ class Emitter:
                 w.stmt(
                     f"static _Alignas({align}) const unsigned char {name}[{len(data)}] = {{{values}}}"
                 )
-        if has_drop:
-            w.blank()
-            w.stmt("static void vl_call_drop(uintptr_t p, uint32_t id)")
         if self.helpers:
             w.blank()
             for name in self.helpers:
@@ -176,35 +162,10 @@ class Emitter:
         for helper in self.helpers.values():
             w.blank()
             w.line(helper)
-        if has_drop:
-            w.blank()
-            self.emit_drop_dispatcher(w)
         if bodies.lines:
             w.blank()
             w.line(bodies.render().rstrip("\n"))
         return Unit(source=w.render(), header=hdr)
-
-    def emit_type_table(self, w: CWriter) -> None:
-        names = ", ".join(c_string(n) for n in self.program.type_names) or '""'
-        count = len(self.program.type_names)
-        w.stmt(f"static const char *const vl_type_names[] = {{{names}}}")
-        with w.block(
-            "static inline uintptr_t vl_alloc_typed(uintptr_t size, uintptr_t align, uint32_t type_id)"
-        ):
-            w.stmt(
-                f'const char *name = type_id < {count}u ? vl_type_names[type_id] : "unknown"'
-            )
-            w.stmt("return vl_alloc(size, align, name)")
-
-    def emit_drop_dispatcher(self, w: CWriter) -> None:
-        with w.block("static void vl_call_drop(uintptr_t p, uint32_t id)"):
-            if not self.drop_ids:
-                w.stmt("(void)p; (void)id; abort()")
-                return
-            with w.block("switch (id)"):
-                for name, idx in self.drop_ids.items():
-                    w.line(f"case {idx}u: {name}(p); break;")
-                w.line("default: abort();")
 
     def constant(self, data: bytes, align: int) -> str:
         key = (data, align)
@@ -240,47 +201,6 @@ class Emitter:
             else:
                 w.stmt(f"(void){name}()")
 
-    def emit_intrinsic(self, w: CWriter, intr: mir.IntrinsicFunc) -> None:
-        params = (["uintptr_t out"] if intr.returns_aggregate else []) + [
-            f"{c_type(t)} a{i}" for i, t in enumerate(intr.params)
-        ]
-        sig = prototype("static " + c_type(intr.result), self.names[intr.name], params)
-        with w.block(sig):
-            match intr.link_name:
-                case "heap_alloc":
-                    w.stmt("return vl_alloc_typed(a0, a1, a2)")
-                case "heap_free":
-                    w.stmt("vl_free(a0)")
-                case "mem_copy":
-                    w.stmt("vl_copy(a0, a1, a2)")
-                case "mem_fill":
-                    w.stmt("vl_fill(a0, a1, a2)")
-                case "f32_bits" | "f64_bits":
-                    w.stmt(f"{c_type(intr.result)} bits")
-                    w.stmt("memcpy(&bits, &a0, sizeof bits)")
-                    w.stmt("return bits")
-                case "store2" | "store3":
-                    for i in range(len(intr.params)):
-                        w.stmt(f"vl_put_word(out + {i} * sizeof(uintptr_t), a{i})")
-                case "call_drop":
-                    w.stmt("vl_call_drop(a0, a1)")
-                case "span_drop_fn":
-                    assert intr.span_drop is not None
-                    align, stride, plan = intr.span_drop
-                    drop = self.arc_helper(plan, False)
-                    name = f"vl_span_drop{len(self.helpers)}"
-                    prefix = max(vocab.ptr_bytes(self.program.arch), align)
-                    hw = CWriter()
-                    with hw.block(f"static void {name}(uintptr_t p)"):
-                        hw.stmt("uintptr_t count = vl_get_word(p)")
-                        hw.stmt(
-                            f"for (uintptr_t i = 0; i < count; ++i) {drop}(p + {prefix} + i * {stride})"
-                        )
-                    self.helpers[name] = hw.render().rstrip("\n")
-                    w.stmt(f"return {self.drop_index(name)}u")
-                case _:
-                    raise InternalError(f"unknown C intrinsic {intr.link_name!r}")
-
     def emit_extern(self, w: CWriter, ext: mir.ExternFunc) -> None:
         params = ["uintptr_t out"] if ext.returns_aggregate else []
         args: list[str] = []
@@ -294,7 +214,7 @@ class Emitter:
             else:
                 params.append(f"uintptr_t {arg}")
                 offset = abi.val_offset if isinstance(abi, mir.ExternOptionRef) else 0
-                ref = f"vl_get_ref(vl_get_word({arg} + {offset}) + {mir.ARC_HEADER_SIZE}).value"
+                ref = f"vl_get_ref(vl_get_word({arg} + {offset})).value"
                 arg = (
                     f"(vl_get_u32({arg}) ? {ref} : NULL)"
                     if isinstance(abi, mir.ExternOptionRef)
@@ -310,11 +230,6 @@ class Emitter:
         sig = prototype("static " + result, self.names[ext.name], params)
         with w.block(sig):
             if isinstance(ext.result, mir.ExternRef | mir.ExternOptionRef):
-                hw = CWriter()
-                with hw.block("static void vl_release_host(uintptr_t p)"):
-                    hw.stmt("VoluteHostRef r = vl_get_ref(p)")
-                    hw.stmt("if (r.release) r.release(r.value)")
-                self.helpers["vl_release_host"] = hw.render().rstrip("\n")
                 w.stmt(f"VoluteHostRef r = {raw}")
                 offset = 0
                 if isinstance(ext.result, mir.ExternOptionRef):
@@ -323,22 +238,15 @@ class Emitter:
                     w.stmt("if (!r.value) return")
                 else:
                     w.stmt("if (!r.value) abort()")
-                alloc = self.names["prelude.arc.Arc.alloc"]
-                index = self.drop_index("vl_release_host")
                 w.stmt(
-                    f"uintptr_t ctrl = {alloc}(sizeof r, _Alignof(VoluteHostRef), {index}u, {ext.result.type_id}u)"
+                    'uintptr_t ctrl = vl_alloc(sizeof r, _Alignof(VoluteHostRef), "host_ref")'
                 )
-                w.stmt(f"vl_put_ref(ctrl + {mir.ARC_HEADER_SIZE}, r)")
+                w.stmt("vl_put_ref(ctrl, r)")
                 w.stmt(f"vl_put_word(out + {offset}, ctrl)")
             elif isinstance(ext.result, mir.ExternDirect):
                 w.stmt(f"return {wrap_extern_result(raw, ext.result.prim)}")
             else:
                 w.stmt(raw)
-
-    def drop_index(self, name: str) -> int:
-        if name not in self.drop_ids:
-            self.drop_ids[name] = 1 + len(self.drop_ids)
-        return self.drop_ids[name]
 
     def arc_helper(self, plan: mir.ArcPlan, retain: bool) -> str:
         key = (plan, retain)
@@ -349,11 +257,8 @@ class Emitter:
         w = CWriter()
         with w.block(f"static void {name}(uintptr_t p)"):
             match plan:
-                case mir.ArcWord(offset=off, weak=weak):
-                    operation = "retain" if retain else "release"
-                    kind = "weak" if weak else "strong"
-                    action = self.names[f"prelude.arc.Arc.{operation}_{kind}"]
-                    w.stmt(f"{action}(vl_get_word(p + {off}))")
+                case mir.ArcWord(offset=off):
+                    w.stmt(f"(void)(p + {off})")
                 case mir.ArcFields(fields=fields):
                     for off, child in fields:
                         w.stmt(f"{self.arc_helper(child, retain)}(p + {off})")
@@ -381,26 +286,6 @@ class Emitter:
 class FunctionEmitter:
     module: Emitter
     fn: mir.Function
-    used_breaks: set[int] = field(default_factory=set, init=False)
-    used_continues: set[int] = field(default_factory=set, init=False)
-
-    def __post_init__(self) -> None:
-        self._collect_labels(self.fn.body)
-
-    def _collect_labels(self, stmts: Iterable[mir.Stmt]) -> None:
-        for stmt in stmts:
-            match stmt:
-                case mir.Break(label):
-                    self.used_breaks.add(label)
-                case mir.Continue(label):
-                    self.used_continues.add(label)
-                case mir.If(_, yes, no):
-                    self._collect_labels(yes)
-                    self._collect_labels(no)
-                case mir.Loop(_, body):
-                    self._collect_labels(body)
-                case _:
-                    pass
 
     def emit(self, w: CWriter) -> None:
         params = {*self.fn.param_locals, self.fn.ret_slot}
@@ -427,8 +312,6 @@ class FunctionEmitter:
             self.fn.export is not None and local == self.fn.ret_slot
         ):
             base = f"(uintptr_t){base}"
-        if decl.storage == "arc":
-            offset += max(mir.ARC_HEADER_SIZE, decl.layout.align)
         return f"({base} + {offset})" if offset else base
 
     def statements(self, w: CWriter, stmts: Iterable[mir.Stmt]) -> None:
@@ -456,12 +339,10 @@ class FunctionEmitter:
             case mir.Unary(d, op, s):
                 w.stmt(f"{v(d)} = {narrow(f'{op}{v(s)}', primitive(loc[d]))}")
             case mir.Binary(d, op, a, b):
-                expr = binary(op, primitive(loc[a]), v(a), v(b), mod.program.arch)
+                expr = binary(op, primitive(loc[a]), v(a), v(b))
                 w.stmt(f"{v(d)} = {expr}")
             case mir.Convert(d, s):
-                expr = convert(
-                    primitive(loc[s]), primitive(loc[d]), v(s), mod.program.arch
-                )
+                expr = convert(primitive(loc[s]), primitive(loc[d]), v(s))
                 w.stmt(f"{v(d)} = {expr}")
             case mir.OffsetAddr(d, s, off):
                 w.stmt(f"{v(d)} = {addr(s, off)}")
@@ -472,43 +353,15 @@ class FunctionEmitter:
             case mir.LoadScalar(d, s, off):
                 ty = primitive(loc[d])
                 w.stmt(f"{v(d)} = {narrow(f'vl_get_{MEMORY[ty]}({addr(s, off)})', ty)}")
-            case mir.StoreScalar(d, s, off):
-                w.stmt(f"vl_put_{MEMORY[primitive(loc[s])]}({addr(d, off)}, {v(s)})")
             case mir.CloneMem(d, s):
                 layout = loc[d].layout
                 w.stmt(f"vl_copy({addr(d)}, {addr(s)}, {layout.size})")
                 if layout.arc is not None:
                     w.stmt(f"{mod.arc_helper(layout.arc, True)}({addr(d)})")
-            case mir.OverwriteMem(d, s):
-                layout = loc[s].layout
-                if layout.arc is not None:
-                    w.stmt(f"{mod.arc_helper(layout.arc, False)}({addr(d)})")
-                w.stmt(f"vl_copy({addr(d)}, {addr(s)}, {layout.size})")
-            case mir.BoxArc(d, s, type_id):
-                layout = loc[d].layout
-                index = (
-                    0
-                    if layout.arc is None
-                    else mod.drop_index(mod.arc_helper(layout.arc, False))
-                )
-                alloc = mod.names["prelude.arc.Arc.alloc"]
-                w.stmt(
-                    f"{v(d)} = {alloc}({layout.size}, {layout.align}, {index}u, {type_id}u)"
-                )
-                if s is not None:
-                    self.store_value(w, addr(d), s)
-            case mir.RetainCtrl(d, s):
-                w.stmt(f"{v(d)} = {v(s)}")
-                w.stmt(f"{mod.names['prelude.arc.Arc.retain_strong']}({v(d)})")
-            case mir.ExtractCtrl(d, s, off, data):
-                if data is not None:
-                    w.stmt(f"{v(data)} = vl_get_word({addr(s)})")
-                w.stmt(f"{v(d)} = vl_get_word({addr(s, off)})")
-            case mir.MakeFatPtr(d, data, ctrl, length):
-                words = [data, ctrl] if length is None else [data, length, ctrl]
-                for i, word in enumerate(words):
+            case mir.MakeFatPtr(d, data, length):
+                for i, word in enumerate((data, length, None)):
                     w.stmt(
-                        f"vl_put_word({addr(d, i * vocab.ptr_bytes(mod.program.arch))}, {v(word) if word is not None else '0'})"
+                        f"vl_put_word({addr(d, i * mir.PTR_SIZE)}, {v(word) if word is not None else '0'})"
                     )
             case mir.Assemble(d, tag, fields):
                 if tag is not None:
@@ -516,12 +369,9 @@ class FunctionEmitter:
                 for off, s in fields:
                     self.store_value(w, addr(d, off), s)
             case mir.Drop(s):
-                if loc[s].storage == "arc":
-                    w.stmt(f"{mod.names['prelude.arc.Arc.release_strong']}({v(s)})")
-                else:
-                    plan = loc[s].layout.arc
-                    assert plan is not None
-                    w.stmt(f"{mod.arc_helper(plan, False)}({addr(s)})")
+                plan = loc[s].layout.arc
+                assert plan is not None
+                w.stmt(f"{mod.arc_helper(plan, False)}({addr(s)})")
             case mir.Call(d, callee, args):
                 values = [addr(a) if loc[a].storage == "slot" else v(a) for a in args]
                 prefix = ""
@@ -540,17 +390,6 @@ class FunctionEmitter:
                 if no:
                     with w.else_block():
                         self.statements(w, no)
-            case mir.Loop(label, body):
-                with w.block("for (;;)"):
-                    if label in self.used_continues:
-                        w.label(f"vl_continue{label}")
-                    self.statements(w, body)
-                if label in self.used_breaks:
-                    w.label(f"vl_break{label}")
-            case mir.Break(label):
-                w.stmt(f"goto vl_break{label}")
-            case mir.Continue(label):
-                w.stmt(f"goto vl_continue{label}")
             case mir.Return(s):
                 w.stmt("return" if s is None else f"return {v(s)}")
             case mir.Unreachable():
@@ -581,12 +420,10 @@ def constant(value: int | float, scalar: mir.ValType | None) -> str:
     return f"UINT{width}_C({int(value) % (1 << width)})"
 
 
-def binary(
-    op: vocab.BinaryOperator, ty: vocab.PrimitiveType, a: str, b: str, arch: vocab.Arch
-) -> str:
+def binary(op: vocab.BinaryOperator, ty: vocab.PrimitiveType, a: str, b: str) -> str:
     if ty in vocab.FLOATS:
         return f"{a} {op} {b}"
-    width = int_width(ty, arch)
+    width = vocab.int_bits(ty)
     signed = ty in vocab.SIGNED
     if op in ("/", "%"):
         expr = f"vl_div({a}, {b}, {width}, {int(signed)}, {int(op == '%')})"
@@ -605,28 +442,26 @@ def binary(
     return expr if op in ("==", "!=", "<", "<=", ">", ">=") else narrow(expr, ty)
 
 
-def convert(
-    src: vocab.PrimitiveType, dst: vocab.PrimitiveType, value: str, arch: vocab.Arch
-) -> str:
+def convert(src: vocab.PrimitiveType, dst: vocab.PrimitiveType, value: str) -> str:
     if src in vocab.FLOATS and dst not in vocab.FLOATS:
         expr = (
-            f"vl_trunc_sat({value}, {int_width(dst, arch)}, {int(dst in vocab.SIGNED)})"
+            f"vl_trunc_sat({value}, {vocab.int_bits(dst)}, {int(dst in vocab.SIGNED)})"
         )
     else:
         if src in vocab.SIGNED:
-            value = f"vl_i{64 if int_width(src, arch) == 64 else 32}({value})"
-        vt, _ = mir.prim_layout(dst, arch)
+            value = f"vl_i{64 if vocab.int_bits(src) == 64 else 32}({value})"
+        vt, _ = mir.prim_layout(dst)
         expr = f"({c_type(vt)}){value}"
     return narrow(expr, dst)
 
 
 def narrow(expr: str, ty: vocab.PrimitiveType) -> str:
     if ty in ("Int8", "Int16"):
-        width = vocab.WIDTHS[ty]
+        width = vocab.int_bits(ty)
         sign = 1 << (width - 1)
         return f"(((uint32_t)(uint{width}_t)({expr}) ^ {sign}u) - {sign}u)"
     if ty in ("UInt8", "UInt16"):
-        return f"(uint{vocab.WIDTHS[ty]}_t)({expr})"
+        return f"(uint{vocab.int_bits(ty)}_t)({expr})"
     return expr
 
 
@@ -636,12 +471,6 @@ def wrap_extern_result(expr: str, prim: vocab.PrimitiveType | None) -> str:
     if prim is not None:
         return narrow(expr, prim)
     return expr
-
-
-def int_width(ty: vocab.PrimitiveType, arch: vocab.Arch) -> int:
-    if ty == "USize":
-        return vocab.ptr_bits(arch)
-    return vocab.WIDTHS.get(ty, 64 if ty in ("Int64", "UInt64") else 32)
 
 
 def primitive(decl: mir.LocalDecl) -> vocab.PrimitiveType:
@@ -705,7 +534,7 @@ def host_signature(ext: mir.ExternFunc) -> str:
 
 
 def host_scalar(abi: mir.ExternDirect) -> str:
-    return "uintptr_t" if abi.pointer_sized else c_type(abi.valtype)
+    return c_type(abi.valtype)
 
 
 def drop_result_signature(name: str) -> str:
@@ -797,5 +626,3 @@ def c_type(vt: mir.ValType | None) -> str:
             return "float"
         case "f64":
             return "double"
-        case _:
-            raise InternalError(f"unexpected C scalar {vt}")

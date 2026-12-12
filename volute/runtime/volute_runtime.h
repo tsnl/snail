@@ -26,9 +26,6 @@ typedef struct {
 } VoluteHostRef;
 #endif
 
-_Static_assert(_Alignof(VoluteHostRef) <= 16,
-               "VoluteHostRef alignment exceeds ARC header size");
-
 /* Loads and stores may access fields in unaligned byte storage. */
 #define VL_ACCESS(name, type)                                              \
     static inline type vl_get_##name(uintptr_t addr) {                    \
@@ -100,13 +97,19 @@ static inline void vl_fill(uintptr_t dst, uint32_t value, uintptr_t n) {
     if (n) memset((void *)dst, (int)value, n);
 }
 
-/* Shared tracked aligned heap allocator (defined in volute_runtime_core.c). */
+/* Shared tracked aligned heap allocator (defined in volute_runtime.c). */
 uintptr_t vl_alloc(uintptr_t size, uintptr_t align, const char *type_name);
 void vl_free(uintptr_t ptr);
 size_t vl_report_leaks(void);
 
-/* Core host I/O (defined in volute_runtime_native.c or volute_runtime_browser.c). */
-void volute_runtime__print_utf8(uintptr_t span_ptr);
+/* Core host I/O and text helpers (defined in volute_runtime.c). */
+void volute_runtime__print_utf8(uint64_t span_ptr);
+uint32_t volute_text_eq(uint64_t a_ptr, uint64_t b_ptr);
+void volute_text_concat(uintptr_t out, uint64_t a_ptr, uint64_t b_ptr);
+void volute_format_i64(uintptr_t out, uint64_t value);
+void volute_format_u64(uintptr_t out, uint64_t value);
+void volute_format_f32(uintptr_t out, float value);
+void volute_format_f64(uintptr_t out, double value);
 
 /* Generated entrypoints when a module exports `main`. */
 void volute_run(void);

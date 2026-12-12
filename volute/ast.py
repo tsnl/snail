@@ -1,7 +1,7 @@
 """Minimal desugared core syntax nodes for Volute.
 
-Surface sugar (inline struct/enum methods, derives, `while`, `if`, `and`/`or`,
-`;`, `fmt`, `include_str`, parentheses, and unary/binary value operators) is
+Surface sugar (inline struct/enum methods, derives, `if`, `and`/`or`, `;`,
+`fmt`, `include_str`, parentheses, and unary/binary value operators) is
 desugared during CST -> AST construction in `parser.py`. Formatting works
 directly from the Tree-sitter CST (`formatter.py`), so nothing here carries
 comments or formatting metadata.
@@ -9,23 +9,19 @@ comments or formatting metadata.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
 
 from . import vocab
 from .source import Loc
 
 __all__ = [
-    "AddrOfExpr",
     "ArrayExpr",
     "ArrayType",
-    "AssignExpr",
     "BindPattern",
     "CfgPredicate",
     "ConversionExpr",
     "DataDef",
     "Def",
     "Definition",
-    "DerefExpr",
     "DotExpr",
     "Enum",
     "EnumCase",
@@ -44,12 +40,10 @@ __all__ = [
     "Import",
     "IncludeStrExpr",
     "IndexExpr",
-    "JumpExpr",
     "LidExpr",
     "LiteralExpr",
     "LiteralPattern",
     "LiteralValue",
-    "LoopExpr",
     "MatchArm",
     "MatchExpr",
     "MethodCallExpr",
@@ -57,7 +51,6 @@ __all__ = [
     "PatternNode",
     "PrimitiveType",
     "Program",
-    "PtrType",
     "SpanType",
     "StaticMethodCallExpr",
     "Struct",
@@ -195,7 +188,7 @@ class Def:
     loc: Loc
     name: str
     formals: tuple[Formal, ...] = ()
-    self_kind: vocab.SelfKind | None = None
+    has_self: bool = False
     params: tuple[Param, ...] = ()
     return_type: TypeNode | None = None
     noa: bool = False
@@ -256,37 +249,6 @@ class MatchArm:
     loc: Loc
     pattern: PatternNode
     body: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class LoopExpr:
-    loc: Loc
-    body: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class JumpExpr:
-    loc: Loc
-    kind: Literal["break", "continue"]
-
-
-@dataclass(frozen=True, kw_only=True)
-class AssignExpr:
-    loc: Loc
-    target: ExprNode
-    value: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class AddrOfExpr:
-    loc: Loc
-    operand: ExprNode
-
-
-@dataclass(frozen=True, kw_only=True)
-class DerefExpr:
-    loc: Loc
-    operand: ExprNode
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -362,11 +324,6 @@ type ExprNode = (
     | LidExpr
     | VarExpr
     | MatchExpr
-    | LoopExpr
-    | JumpExpr
-    | AssignExpr
-    | AddrOfExpr
-    | DerefExpr
     | DotExpr
     | IndexExpr
     | ArrayExpr
@@ -409,14 +366,7 @@ class SpanType:
     element: TypeNode
 
 
-@dataclass(frozen=True, kw_only=True)
-class PtrType:
-    loc: Loc
-    kind: vocab.PtrKind
-    target: TypeNode
-
-
-type TypeNode = PrimitiveType | IdType | ArrayType | SpanType | PtrType
+type TypeNode = PrimitiveType | IdType | ArrayType | SpanType
 
 type GenericArg = TypeNode | ExprNode
 
